@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from dit import workflow as dit_workflow
 from dit.workflow import RunContext
 
@@ -235,6 +237,51 @@ def test_run_with_cache_miss_runs_and_writes():
     assert written_row.pipeline == "pipe-gaps"
     # Returns the FRESH FQN (we just computed it).
     assert result == "proj.ds.fresh_bf_table"
+
+
+def test_run_with_cache_records_a_failed_mode_so_cleanup_finds_its_tables():
+    """A job that fails part-way leaves its view and versioned table behind.
+    The row is written with status 'failed' before the error is re-raised, so
+    `make dit-cancel` can drop both (2026-12-02: two such tables were orphaned)."""
+    execute_fn = MagicMock(side_effect=RuntimeError("Dataflow pipeline failed"))
+    with (
+        patch.object(dit_workflow, "read_cache", return_value=None),
+        patch.object(dit_workflow, "write_cache") as mock_write,
+        patch.object(dit_workflow, "expires_at_for",
+                     return_value=datetime(2026, 9, 1, tzinfo=timezone.utc)),
+        pytest.raises(RuntimeError, match="Dataflow pipeline failed"),
+    ):
+        mod._run_with_cache(
+            execute_fn,
+            args=_args(),
+            mode=mod.MODE_BF,
+            output_fqn="proj.ds.fresh_bf_table",
+            execute_kwargs={},
+        )
+    mock_write.assert_called_once()
+    written_row = mock_write.call_args.args[0]
+    assert written_row.status == dit_workflow.STATUS_FAILED
+    assert written_row.output_tables == [
+        "proj.ds.fresh_bf_table", "proj.ds.fresh_bf_table_versioned",
+    ]
+
+
+def test_both_pipe_gaps_workflows_record_failures():
+    """Both adapters pass the shared exception tuple to the generic wrapper."""
+    from workflows.pipe_gaps import outage_recovery, raw_gaps
+
+    for workflow in (mod, outage_recovery):
+        with (
+            patch.object(workflow, "_build_cache_key", return_value=MagicMock()),
+            patch.object(dit_workflow, "run_with_cache",
+                         return_value="proj.ds.v") as mock_rwc,
+        ):
+            workflow._run_with_cache(
+                MagicMock(), args=_args(), mode=mod.MODE_BF,
+                output_fqn="proj.ds.v", execute_kwargs={},
+            )
+        assert mock_rwc.call_args.kwargs["record_failures"] == raw_gaps.RECORDED_FAILURES
+    assert raw_gaps.RECORDED_FAILURES == (Exception,)
 
 
 def test_run_with_cache_empty_output_tables_treats_as_miss():

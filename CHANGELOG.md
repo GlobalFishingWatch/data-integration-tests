@@ -23,9 +23,11 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 #### Added
 - **`--dry-run` on `workflows/pipe_gaps/mode_equivalence.py`**: logs every job of the selected modes and, where pipe-gaps v0.17.x is installed, builds each job's config and DAG offline. `outage_recovery.py`'s `--dry-run` does the same for its four jobs. Neither reads git state, calls the cloud or creates anything.
 - **`workflows/pipe_gaps/raw_gaps.py`**: one pipe-gaps job, shared by both workflows (the two copies of the config builder it replaces had not diverged).
+- **A pipe-gaps mode or stage that fails is recorded** in `dit_runs` with `status='failed'` (`raw_gaps.RECORDED_FAILURES`), so `make dit-cancel` finds its view and versioned table. Before, a failed mode wrote no row, and its tables stayed behind with no expiry.
 
-#### Not verified
-- No Dataflow run on v0.17.1 yet. The temp-dataset hook, the open-gap hand-over between jobs and the view comparison were read and built offline only.
+#### Verified
+- **Mode equivalence on the staging cohort, 2020, on Dataflow** (Cloud Build `92ef74c8`, 2026-12-02): 11 jobs, all three comparisons IDENTICAL, 40,125 gaps each. No `beam_temp_dataset_*` was created, so the temp-dataset hook works. The open-gap hand-over between daily jobs agrees with the single backfill.
+- **Full-year jobs need more memory than the default sizing.** On the default e2-custom-2-3072 (3 GB, production's daily sizing), the full-year `1_bf` and `3_bftruncate` jobs failed with worker timeouts (build `06b2c285`). Pass `--worker-machine-type e2-highmem-2 --disk-size-gb 50`, production's backfill sizing, for full-year runs.
 
 ### 2026-11-25: documentation rewrite
 

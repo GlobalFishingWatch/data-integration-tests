@@ -384,6 +384,8 @@ def _run_with_cache(
         execute_kwargs=execute_kwargs,
         log_label=mode,
         use_cache=not args.no_cache,
+        # A mode that fails part-way is recorded too, so cleanup finds its tables.
+        record_failures=raw_gaps.RECORDED_FAILURES,
     )
 
 

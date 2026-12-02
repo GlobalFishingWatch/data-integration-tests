@@ -58,7 +58,9 @@ reprocessing". That filter is how pipe-gaps fixed the MAP-1676 class
 recovery leaves behind stay in the versioned table and are hidden from the
 view. The comparison reads the views, so it checks what consumers read: a
 regression of the filter shows, leftovers in the versioned table alone do
-not.
+not. That is deliberate (owner decision, 2026-12-02): the versioned table is
+an intermediate output, and only what downstream reads matters, so it is not
+compared.
 
 Total: 3 staged Dataflow jobs + 1 oracle = 4 jobs per run.
 
@@ -789,6 +791,8 @@ def _run_with_cache(
         execute_kwargs=execute_kwargs,
         log_label=mode,
         use_cache=not args.no_cache,
+        # A stage that fails part-way is recorded too, so cleanup finds its tables.
+        record_failures=raw_gaps.RECORDED_FAILURES,
     )
 
 

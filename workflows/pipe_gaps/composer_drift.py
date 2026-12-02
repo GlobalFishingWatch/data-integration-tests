@@ -57,7 +57,9 @@ _STAGING_INPUT = "DIT reads the AIS staging cohort by design (README, Source dat
 #: Production flags the docker-runner argv cannot show or DIT sets otherwise
 #: on purpose, with the reason. The owner decided the min-gap-length and
 #: stabilization entries (2026-11-27). The --no-rich-logging entry extends the
-#: owner's acceptance for port visits (2026-11-19, PR #91) to pipe-gaps.
+#: owner's acceptance for port visits (2026-11-19, PR #91) to pipe-gaps. The
+#: owner confirmed every entry below, including --start-date and
+#: --window-period-d, on 2026-12-02.
 ACCEPTED_DIFFERENCES = {
     **drift.DATAFLOW_ACCEPTED_DIFFERENCES,
     "--runner": _IN_PROCESS,

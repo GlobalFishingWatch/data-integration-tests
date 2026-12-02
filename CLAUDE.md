@@ -88,6 +88,21 @@ Most-recent-first: prepend new entries above the existing ones. Each entry is on
 
 **Owner decisions (2026-11-27).** Port both pipe-gaps workflows to v0.17.1, the version the AIS v5 DAG is configured for (composer origin/main b5c3496e1, task `gaps.detect_raw_gaps`). (1) Drop v0.10.0 entirely, no version switch, as port visits dropped the v4 CLI on 2026-11-19. No flag was removed, so nothing needed a hidden rejecting flag. (2) Keep `--min-gap-length` 1 on the staging cohort; production's 4 is an accepted difference (more gaps and boundary cases on 142 vessels). (3) Segment stabilization off (`--good-seg-stabilization-days 0`; production passes 1); accepted difference, the staging cohort does not change. Also: pass `--eval-last` explicitly, since production's DAG made it a required field.
 
+**First live run and further owner decisions (2026-12-02).**
+- **Owner confirmed the accepted differences.** All of them: `--start-date` read-back, `--window-period-d 2`, `--no-rich-logging`. The owner also decided the versioned table is not compared: it is an intermediate output, and only what downstream reads matters.
+- **First run on the default sizing failed.** Mode equivalence on the staging cohort, 2020, Cloud Build `06b2c285`, run `16330c079b3e`, workers e2-custom-2-3072 (3 GB).
+  - The full-year `1_bf` and `3_bftruncate` jobs failed at `ProcessBoundaries` (the group by ssvid, then `WriteGaps`): "Timed out waiting for an update from the worker" on all four workers, after watchdog resets of the VMs.
+  - Read as memory exhaustion; no out-of-memory line was logged. The `2_bfd` backfill, 2020-01-01 to 12-28, passed on the same workers after about 48 minutes.
+  - This is the risk the 2026-10-23 sizing entry left open: the default mirrors production's daily job, not its backfill.
+- **Rerun with production's backfill sizing passed.** Cloud Build `92ef74c8`, run `f0c151b52558`, workers e2-highmem-2 with 50 GB.
+  - All 11 jobs passed. The full-year jobs took about 13 minutes; the build took 44.
+  - All three comparisons were IDENTICAL, with 40,125 gaps matched in each pair.
+  - No `beam_temp_dataset_*` was created in `world-fishing-827`, so Dataflow honours the temp-dataset hook.
+  - The open-gap hand-over between the daily jobs agrees with the single backfill.
+  - Same window and parameters as the SQL reference-gaps handover of 2026-11-27, which also counted 40,125 gaps. That is a count, not a row comparison.
+- **Failed modes are now recorded.** The first run's two failed modes had written no `dit_runs` row, so `make dit-cancel` could not find their versioned tables, which have no expiry. They were dropped by hand. Both workflows now pass `record_failures=raw_gaps.RECORDED_FAILURES` (`(Exception,)`) to `run_with_cache`. `cancel_run` deletes with `not_found_ok`, so a mode that failed before creating its tables costs nothing.
+- **Since then, the DAG moved on.** composer `origin/main` 38c57d3cc configures the AIS v5 DAG for pipe-gaps v0.18.0 (f1b744aeb, 2026-12-02). v0.18.0 removes `--eval-last` and needs Python 3.13 and Beam 2.78; DIT's venv and ditbox are 3.12. Following it is a separate step.
+
 **Method.** pipe-gaps read with `git show v0.17.1:<path>` in the local checkout (which holds someone's uncommitted work and was not modified). gfw-common 0.24.2 and Beam 2.76.0 read in an installed copy. Then built offline in a throwaway venv in the worktree (pipe-gaps from `git+file://...@v0.17.1`, Beam 2.76.0, gfw-common 0.24.2): the config, the CLI parse, the DAG, and the Beam graph on DirectRunner without running it. Composer read with `git show`, as data. The worker image tag checked with a read-only `gcloud artifacts docker tags list` (v0.17.1 exists, `sha256:f29c4d01f870...`). BigQuery: the outage copies' dry runs only. Nothing ran on Dataflow.
 
 **Decisions.**

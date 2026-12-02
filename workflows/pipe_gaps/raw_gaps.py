@@ -200,6 +200,17 @@ def output_tables(view_fqn: str) -> tuple[str, str]:
     return view_fqn, versioned_table(view_fqn)
 
 
+#: Exceptions after which a mode's run-cache row is still written, with
+#: ``status='failed'`` (``dit.workflow.run_with_cache(record_failures=...)``).
+#: A pipe-gaps job that fails part-way leaves its view and versioned table
+#: behind (a failed Dataflow job raises ``DataflowRuntimeException`` in process,
+#: a failed container ``CalledProcessError``). Without a row, ``make dit-cancel``
+#: cannot find them, and nothing expires them. Any ``Exception`` is recorded:
+#: ``cancel_run`` deletes with ``not_found_ok``, so a mode that failed before
+#: creating its tables costs nothing, and a failed row is never a cache hit.
+RECORDED_FAILURES: tuple[type[BaseException], ...] = (Exception,)
+
+
 def workflow_sha1(workflow_file: str | Path) -> str:
     """The run cache's ``workflow_file_sha1`` for a pipe-gaps workflow.
 
