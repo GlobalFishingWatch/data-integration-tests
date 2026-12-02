@@ -6,17 +6,35 @@ result reaches this file only by a human edit.
 
 The test of step 1 is ``ais.py``'s ``6_parallel`` mode (``--steps
 thin_port_messages --modes 1_bf,6_parallel --slices month``).
+
+``port_visits[incremental]`` is step 2 run with pipe-anchorages PR #184's
+``--incremental`` (``ais.py``'s ``incremental`` visits value). It is declared
+apart from ``port_visits``, because the two run differently: the full rebuild
+replaces its whole table, an incremental run continues the state of the day
+before. Its claim is the PR's, not the owner's. ``ais.py``'s incremental chains
+(``2_bfd:incremental``, ``7_bfdrerun:incremental``) run its jobs in date order,
+as declared; no mode loads its slices in parallel.
 """
 from __future__ import annotations
 
 from dit.orchestration import (
     OWNER_CLAIM_2026_11_24,
     PARALLEL_ALLOWED,
+    PARALLEL_FORBIDDEN,
     PARALLEL_UNKNOWN,
     STATUS_CLAIMED,
     STATUS_UNTESTED,
     PipelineOrchestration,
     StepOrchestration,
+)
+
+#: The declaration name of step 2 run incrementally (ais.py's ``incremental``
+#: visits value). Not a ``--steps`` value: the step is ``port_visits`` either way.
+INCREMENTAL_STEP = "port_visits[incremental]"
+
+#: The source of the incremental step's claim.
+PR_184_CLAIM = (
+    "pipe-anchorages PR #184 (PIPELINE-4845), head 2bc6bde, read 2026-12-02; not verified"
 )
 
 ORCHESTRATION = PipelineOrchestration(
@@ -53,6 +71,23 @@ ORCHESTRATION = PipelineOrchestration(
                 "whole output table with WRITE_TRUNCATE (port_visits/main.py), so slices "
                 "would each replace the table. DIT does not run it in slices "
                 "(ais.py refuses 6_parallel with this step)."
+            ),
+        ),
+        StepOrchestration(
+            step=INCREMENTAL_STEP,
+            command="port-visits --incremental",
+            parallel_slices=PARALLEL_FORBIDDEN,
+            depends_on_previous_run=True,
+            status=STATUS_CLAIMED,
+            source=PR_184_CLAIM,
+            reason=(
+                "PR #184's own contract, read and not run at its head: an incremental run "
+                "starts from the state of the day before its range (dag.py, read_state), "
+                "verify_prior_state_hook refuses it when that state is missing but earlier "
+                "visits exist, and a run writes the state of its last day only (main.py). "
+                "So runs go in date order, one at a time. The PR: rerunning the past means "
+                "rerunning up to the present (ais.py's check_chain and check_state_chain "
+                "enforce this before a run)."
             ),
         ),
     ),
