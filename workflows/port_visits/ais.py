@@ -138,8 +138,8 @@ Steps (``--steps``, default both, in pipeline order):
 
 ``--steps port_visits`` skips step 1 and requires ``--thinned-message-table``
 as step 2's input, e.g. production's ``raw_port_events`` for a change that
-lives in step 2 only, or ``--thin-once`` (step 1 once for every variant). ``--steps thin_port_messages`` runs step 1 alone. The
-modes compare the output of the LAST selected step: visits on ``visit_id``,
+lives in step 2 only, or ``--thin-once`` (step 1 once for every variant).
+``--steps thin_port_messages`` runs step 1 alone. The modes compare the output of the LAST selected step: visits on ``visit_id``,
 or thinned messages on ``(identifier, timestamp)``. That key was unique in
 every mode of the 2026-10-22 staging smoke; it is not guaranteed (a segment
 could hold two messages in one second), but it serves for QA.
@@ -344,6 +344,14 @@ SIDE_BASE = "base"
 #: reference.
 SIDES = (SIDE_BASE, SIDE_HEAD)
 SIDE_SEPARATOR = "@"
+
+#: This workflow's flags for variants. ``cross_version_ais.py`` refuses them,
+#: and refuses ``mode:visits`` and ``@base`` entries in its ``--modes``: its
+#: bindings run plain variants only, and it would otherwise hand the flags to
+#: every binding, which would fail only after the sources are pinned.
+VARIANT_FLAGS = (
+    "--visits", "--base-image", "--compare", "--assume-incremental-support", "--thin-once",
+)
 
 
 # --------------------------------------------------------------------------
@@ -1753,9 +1761,42 @@ def _state_view_role(end: date) -> str:
     return f"state_{end:%Y%m%d}"
 
 
-def compare_state(args: argparse.Namespace, suffix: str) -> int:
+#: A comparison's verdict, from ``dit.compare.compare_tables``'s return value:
+#: 0 identical, 1 different (row counts from table-check's JSON), anything else
+#: an error (table-check wrote no summary; it exits 2 on errors since v0.3.0).
+VERDICT_IDENTICAL = "IDENTICAL"
+VERDICT_DIFFERENT = "DIFFERENT"
+VERDICT_ERROR = "ERROR"
+
+
+def verdict_of(rc: int) -> str:
+    """The verdict of one ``compare_tables`` return value. Pure."""
+    return {0: VERDICT_IDENTICAL, 1: VERDICT_DIFFERENT}.get(rc, VERDICT_ERROR)
+
+
+#: Why a state verdict is weaker evidence than a visits verdict. ``open_visits``
+#: is a REPEATED RECORD whose rows hold a REPEATED ``events`` record, and
+#: table-check documents order-free (multiset) comparison only for arrays of
+#: structs of scalars; the state's timestamps also round-trip through float
+#: seconds (``vessel_state.to_seconds`` at PR #184's head). Neither has been
+#: run against table-check.
+STATE_COMPARE_CAVEAT = (
+    "the state table's open_visits is a REPEATED RECORD holding a REPEATED events "
+    "record, which table-check documents no order-free comparison for, and its "
+    "timestamps round-trip through float seconds; an ERROR after identical visits is a "
+    "DIT/table-check matter, not a pipeline finding, and a DIFFERENT must be read row by "
+    "row (array order, float precision) before it counts as one"
+)
+
+#: (label a, label b) -> verdict of the state comparison of that pair.
+StateVerdicts = dict[tuple[str, str], str]
+
+
+def compare_state(args: argparse.Namespace, suffix: str) -> StateVerdicts:
     """Compare the state of the window's last day between the variants that
-    write state (:func:`state_variants`), on ``STATE_COMPARE_KEYS``.
+    write state (:func:`state_variants`), on ``STATE_COMPARE_KEYS``, and return
+    each pair's verdict. Logged apart from the visits comparisons (``compare
+    state ...``), so a state result is never read as a visits result.
 
     A multi-job variant's state table holds the last day of each of its jobs;
     only the window's last day is the same for every variant, so each table is
@@ -1765,17 +1806,18 @@ def compare_state(args: argparse.Namespace, suffix: str) -> int:
     requires (``require_partition_filter``).
 
     The base side writes no state, so the plain full variants and the base are
-    compared on visits only.
+    compared on visits only. See ``STATE_COMPARE_CAVEAT`` for how far a state
+    verdict goes.
     """
     writers = state_variants(args.variants)
     if len(writers) < 2:
         if writers:
             logger.info("only one variant writes state (%s): no state comparison",
                         writers[0].label)
-        return 0
+        return {}
     end = _parse_date(args.end)
     views = {
-        variant.tag: dit_bq.derived_source_into_experiment(
+        variant.label: dit_bq.derived_source_into_experiment(
             _state_table(args, suffix, variant.tag),
             experiment_id=args.experiment_id,
             role=_state_view_role(end),
@@ -1784,10 +1826,43 @@ def compare_state(args: argparse.Namespace, suffix: str) -> int:
         )
         for variant in writers
     }
-    logger.info("state of %s compared on %s (%s)", end, ",".join(STATE_COMPARE_KEYS),
-                args.compare)
-    return compare_all(views, [v.tag for v in writers], keys=STATE_COMPARE_KEYS,
-                       compare=args.compare)
+    logger.info("state of %s compared on %s (%s); caveat: %s", end,
+                ",".join(STATE_COMPARE_KEYS), args.compare, STATE_COMPARE_CAVEAT)
+    verdicts: StateVerdicts = {}
+    for a, b in comparison_pairs([v.label for v in writers], args.compare):
+        rc = dit_compare.compare_tables(
+            views[a], views[b], keys=STATE_COMPARE_KEYS, view_suffix=COMPARE_VIEW_SUFFIX,
+        )
+        verdicts[(a, b)] = verdict_of(rc)
+        logger.info("compare state %s vs %s -> %s (rc=%s)", a, b, verdicts[(a, b)], rc)
+    return verdicts
+
+
+def summarize_comparisons(
+    *, visits_pairs: int, visits_rc: int, state: StateVerdicts, end: str,
+) -> list[str]:
+    """The exit summary: the visits verdict and the state verdicts, apart. Pure.
+
+    A state ERROR or DIFFERENT after identical visits gets its own line saying
+    what it is likely to be (``STATE_COMPARE_CAVEAT``), so it is not reported as
+    a pipeline finding."""
+    lines = ["comparison summary:"]
+    if visits_pairs:
+        lines.append(f"  visits ({visits_pairs} pair(s)): "
+                     + ("IDENTICAL" if visits_rc == 0 else
+                        f"NOT IDENTICAL (rc={visits_rc}; see the 'compare ... vs ...' lines)"))
+    if state:
+        counts = {v: sum(x == v for x in state.values())
+                  for v in (VERDICT_IDENTICAL, VERDICT_DIFFERENT, VERDICT_ERROR)}
+        lines.append(f"  state of {end} ({len(state)} pair(s)): "
+                     + ", ".join(f"{n} {v}" for v, n in counts.items() if n))
+        lines += [f"    {a} vs {b}: {v}" for (a, b), v in state.items()]
+        if visits_rc == 0 and counts[VERDICT_ERROR]:
+            lines.append("  the visits agree and the state comparison FAILED TO RUN: a "
+                         "DIT/table-check matter, not a pipeline finding")
+        if counts[VERDICT_DIFFERENT] or counts[VERDICT_ERROR]:
+            lines.append(f"  state caveat: {STATE_COMPARE_CAVEAT}")
+    return lines
 
 
 # --------------------------------------------------------------------------
@@ -2188,7 +2263,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                 _make_job_name(args, step=step, mode=variant.tag,
                                iteration=len(slices), total_iterations=len(slices))
         except ValueError as exc:
-            raise SystemExit(f"error: {variant.label}: {exc}") from None
+            hint = (
+                f"\nhint: {MODE_BFTRUNCATE} cannot run incrementally (the default --modes holds "
+                f"it); pass --modes {MODE_BF},{MODE_BFD},{MODE_BFDRERUN} for the incremental "
+                f"rerun test"
+                if variant.incremental and variant.mode == MODE_BFTRUNCATE else ""
+            )
+            raise SystemExit(f"error: {variant.label}: {exc}{hint}") from None
     if args.reuse_pin is not None:
         if not pins_thinned_input(args):
             raise SystemExit(
@@ -2429,7 +2510,13 @@ def image_version(image: str) -> Optional[tuple[int, int, int]]:
 
 def image_knows_incremental(image: str) -> bool:
     """Whether ``image`` is known to hold PR #184's flags: its tag names a commit of
-    ``INCREMENTAL_COMMITS``, or a release at or after ``INCREMENTAL_SINCE``."""
+    ``INCREMENTAL_COMMITS``, or a release at or after ``INCREMENTAL_SINCE``.
+
+    It trusts the tag's text. ``build.sh`` builds ``git archive <commit>`` and puts
+    that commit's first seven characters in the tag, so a tag DIT built names the
+    code the image holds; a tag written by hand could lie. The image's
+    ``dit.pipeline_commit`` label, which holds the full commit, is not read: that
+    would need a registry or docker call before any check could run."""
     commit = image_commit(image)
     if commit and any(known.startswith(commit) for known in INCREMENTAL_COMMITS):
         return True
@@ -2843,7 +2930,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     compare=args.compare)
         if len(sequential) > 1 or MODE_PARALLEL not in args.modes else 0
     )
-    state_rc = compare_state(args, suffix)
+    state = compare_state(args, suffix)
+    # A state difference or error fails the run too, but the summary keeps it
+    # apart from the visits verdict (STATE_COMPARE_CAVEAT).
+    state_rc = int(any(verdict != VERDICT_IDENTICAL for verdict in state.values()))
+    if state or any(not v.plain for v in args.variants):
+        summary = summarize_comparisons(
+            visits_pairs=len(comparison_pairs(sequential, args.compare)),
+            visits_rc=sequential_rc, state=state, end=args.end,
+        )
+        log = logger.warning if sequential_rc or state_rc else logger.info
+        for line in summary:
+            log("%s", line)
     return sequential_rc or state_rc or parallel_rc
 
 

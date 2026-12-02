@@ -955,10 +955,6 @@ def require_pinned_source(dest_table: str, *, project: str = DEFAULT_PROJECT) ->
 
 
 # --------------------------------------------------------------------------
-# Source pinning by time-travel view
-# --------------------------------------------------------------------------
-#
-# --------------------------------------------------------------------------
 # Output tables that must start empty
 # --------------------------------------------------------------------------
 #
@@ -1006,6 +1002,10 @@ def require_empty_tables(
         )
 
 
+# --------------------------------------------------------------------------
+# Source pinning by time-travel view
+# --------------------------------------------------------------------------
+#
 # A copy pins a source as of "now". A production-baseline test (PIPELINE-4703)
 # must pin a source as of a moment in the PAST: the moment production read its
 # inputs, and the moment it finished writing its output. A view over

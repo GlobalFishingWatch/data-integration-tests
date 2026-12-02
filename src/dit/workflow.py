@@ -785,8 +785,15 @@ COMPARE_CHOICES = (COMPARE_REFERENCE, COMPARE_ALL_PAIRS)
 def comparison_pairs(variants: Sequence[Any], compare: str = COMPARE_REFERENCE) -> list[tuple]:
     """The pairs compared: each variant with the reference (the first), or
     every pair with the reference's pairs first. Empty for fewer than two.
-    Pure; works on any sequence (variants, labels, table names)."""
+    Pure; works on any sequence (variants, labels, table names).
 
+    Two edge cases differ from the copy in ``workflows/pipe_segment/ais.py``
+    this was lifted from, neither reachable through that workflow's argparse
+    (its ``--modes`` refuses an empty selection, ``--compare`` has ``choices``):
+    an empty ``variants`` returns ``[]`` with ``reference`` (the copy raised
+    ``ValueError`` unpacking it), and an unknown ``compare`` raises
+    ``ValueError`` (the copy treated any value but ``all-pairs`` as
+    ``reference``)."""
     if compare not in COMPARE_CHOICES:
         raise ValueError(f"compare {compare!r}; valid: {', '.join(COMPARE_CHOICES)}")
     if compare == COMPARE_ALL_PAIRS:

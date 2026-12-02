@@ -238,6 +238,11 @@ def test_3_bftruncate_incremental_is_refused_with_the_reason() -> None:
     assert "3_bftruncate:incremental: job 2 [2020-12-29, 2020-12-29] needs the state of " \
            "2020-12-28" in message
     assert "writes the state of its last day only" in message
+    assert message.endswith("pass --modes 1_bf,2_bfd,7_bfdrerun for the incremental rerun test")
+    # The hint also comes when --visits incremental meets the default --modes.
+    with pytest.raises(SystemExit, match="hint: 3_bftruncate cannot run incrementally"):
+        mod.parse_args(["--steps", "port_visits", "--thin-once", "--visits", "incremental",
+                        *IMAGES[:4]])
     # 3_bftruncate:full-state recomputes from --start in every job: allowed.
     mod.parse_args(["--steps", "port_visits", "--thin-once",
                     "--modes", "3_bftruncate:full-state", *IMAGES[:4]])
@@ -544,8 +549,13 @@ def test_state_is_compared_among_head_variants_through_views_of_the_last_day() -
         patch.object(mod.dit_compare, "compare_tables",
                      side_effect=lambda a, b, **k: compared.append((a, b, k["keys"])) or 0),
     ):
-        assert mod.compare_state(args, "sfx") == 0
+        verdicts = mod.compare_state(args, "sfx")
 
+    assert verdicts == {
+        ("1_bf:full-state", "1_bf:incremental"): "IDENTICAL",
+        ("1_bf:full-state", "2_bfd:incremental"): "IDENTICAL",
+        ("1_bf:full-state", "7_bfdrerun:incremental"): "IDENTICAL",
+    }
     assert [s.rsplit(".", 1)[1] for s, _ in views] == [
         "port_visits_state_sfx_1_bf_fs", "port_visits_state_sfx_1_bf_inc",
         "port_visits_state_sfx_2_bfd_inc", "port_visits_state_sfx_7_bfdrerun_inc"]
@@ -559,8 +569,69 @@ def test_state_is_compared_among_head_variants_through_views_of_the_last_day() -
 
 def test_no_state_comparison_without_two_writers() -> None:
     with patch.object(mod.dit_bq, "derived_source_into_experiment") as derive:
-        assert mod.compare_state(_args(), "sfx") == 0
+        assert mod.compare_state(_args(), "sfx") == {}
     derive.assert_not_called()
+
+
+@pytest.mark.parametrize(("rc", "verdict"), [(0, "IDENTICAL"), (1, "DIFFERENT"), (2, "ERROR"),
+                                             (127, "ERROR")])
+def test_verdict_of_a_comparison(rc, verdict) -> None:
+    assert mod.verdict_of(rc) == verdict
+
+
+def test_a_state_error_after_identical_visits_is_not_a_pipeline_finding() -> None:
+    lines = mod.summarize_comparisons(
+        visits_pairs=5, visits_rc=0, end="2020-12-31",
+        state={("1_bf:full-state", "1_bf:incremental"): "IDENTICAL",
+               ("1_bf:full-state", "2_bfd:incremental"): "ERROR"},
+    )
+    text = "\n".join(lines)
+    assert "visits (5 pair(s)): IDENTICAL" in text
+    assert "state of 2020-12-31 (2 pair(s)): 1 IDENTICAL, 1 ERROR" in text
+    assert "1_bf:full-state vs 2_bfd:incremental: ERROR" in text
+    assert "a DIT/table-check matter, not a pipeline finding" in text
+    assert "open_visits" in text and "float" in text
+
+
+def test_the_summary_keeps_visits_and_state_apart() -> None:
+    clean = mod.summarize_comparisons(
+        visits_pairs=5, visits_rc=0, end="2020-12-31",
+        state={("a", "b"): "IDENTICAL"},
+    )
+    assert not any("caveat" in line for line in clean)
+    differing = "\n".join(mod.summarize_comparisons(
+        visits_pairs=5, visits_rc=1, end="2020-12-31", state={("a", "b"): "DIFFERENT"},
+    ))
+    assert "visits (5 pair(s)): NOT IDENTICAL" in differing
+    assert "1 DIFFERENT" in differing and "state caveat" in differing
+    assert "FAILED TO RUN" not in differing
+
+
+def test_a_state_difference_fails_the_run_and_is_named_as_state(caplog) -> None:
+    """main() with every boundary patched; visits identical, one state pair errors."""
+    def compare(a, b, **kwargs):
+        return 2 if "port_visits_state_" in a and "2_bfd_inc" in b else 0
+
+    with (
+        patch.object(dit_workflow, "resolve_pipeline_commit", return_value=("2bc6bde", True)),
+        patch.object(dit_workflow, "snapshot_parent", return_value=None),
+        patch.object(dit_workflow, "dit_commit", return_value="ditsha0"),
+        patch.object(dit_workflow, "resolve_worker_image_to_digest", side_effect=lambda i: i),
+        patch.object(mod, "resolve_worker_image_to_digest", side_effect=lambda i: i),
+        patch.object(mod.dit_workflow, "run_with_cache",
+                     side_effect=lambda f, **k: k["output_fqn"]),
+        patch.object(mod.dit_bq, "nonempty_tables", return_value=[]),
+        patch.object(mod.dit_bq, "derived_source_into_experiment",
+                     side_effect=lambda source, **k: f"v.{source}"),
+        patch.object(mod.dit_compare, "compare_tables", side_effect=compare),
+        caplog.at_level("INFO"),
+    ):
+        rc = mod.main([*PR184, "--compare", "reference", "--experiment-id", "pr184"])
+
+    assert rc == 1
+    assert "compare state 1_bf:full-state vs 2_bfd:incremental -> ERROR (rc=2)" in caplog.text
+    assert "visits (5 pair(s)): IDENTICAL" in caplog.text
+    assert "a DIT/table-check matter, not a pipeline finding" in caplog.text
 
 
 # --------------------------------------------------------------------------
