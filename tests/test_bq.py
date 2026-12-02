@@ -1219,3 +1219,59 @@ def test_check_time_travel_rejects_naive_and_future_times() -> None:
         _check(_dataset_client(48), as_of=datetime(2026, 6, 7, 7, 46, 26))
     with pytest.raises(ValueError, match="in the future"):
         _check(_dataset_client(48), as_of=datetime(2026, 6, 9, tzinfo=timezone.utc))
+
+
+# --- output tables that must start empty (lifted from pipe_segment/ais.py) -------------
+
+class _MetadataClient:
+    """``get_table`` only: ``missing`` raises NotFound, ``held`` has 7 rows."""
+
+    def __init__(self, project):
+        self.project = project
+        self.queries = []
+
+    def get_table(self, fqn):
+        from google.cloud.exceptions import NotFound
+
+        if fqn.endswith("missing"):
+            raise NotFound("no such table")
+        return SimpleNamespace(num_rows=7 if fqn.endswith("held") else 0)
+
+    def query(self, sql):  # pragma: no cover - must never be called
+        raise AssertionError("nonempty_tables must not run a query")
+
+
+def test_nonempty_tables_reads_metadata_only_and_keeps_order() -> None:
+    from dit import bq as dit_bq
+
+    with patch.object(bigquery, "Client", _MetadataClient):
+        assert dit_bq.nonempty_tables(
+            ["p.d.b_held", "p.d.missing", "p.d.empty", "p.d.a_held"],
+        ) == ["p.d.b_held", "p.d.a_held"]
+
+
+def test_require_empty_tables_lists_the_tables_and_says_why() -> None:
+    from dit import bq as dit_bq
+
+    seen = []
+
+    def finder(fqns, **kwargs):
+        seen.append((list(fqns), kwargs))
+        return [fqn for fqn in fqns if fqn.endswith("held")]
+
+    with pytest.raises(SystemExit) as exc:
+        dit_bq.require_empty_tables(["p.d.x", "p.d.y_held"], why="Because.", nonempty=finder)
+    assert str(exc.value) == "error: these output tables already hold rows:\n  p.d.y_held\nBecause."
+    assert seen == [(["p.d.x", "p.d.y_held"], {"project": "world-fishing-827"})]
+    # Nothing held: no error.
+    dit_bq.require_empty_tables(["p.d.x"], why="Because.", nonempty=finder)
+
+
+def test_require_empty_tables_defaults_to_the_metadata_read() -> None:
+    from dit import bq as dit_bq
+
+    with (
+        patch.object(bigquery, "Client", _MetadataClient),
+        pytest.raises(SystemExit, match="p.d.held"),
+    ):
+        dit_bq.require_empty_tables(["p.d.held", "p.d.missing"], why="w")

@@ -793,3 +793,28 @@ def test_run_with_cache_empty_output_tables_treated_as_miss() -> None:
     execute_fn.assert_called_once()
     mock_write.assert_called_once()
     assert result == "proj.ds.fresh_table"
+
+
+# --------------------------------------------------------------------------
+# comparison_pairs (lifted from workflows/pipe_segment/ais.py)
+# --------------------------------------------------------------------------
+
+def test_comparison_pairs_reference_and_all_pairs() -> None:
+    items = ["ref", "a", "b"]
+    assert dit_workflow.comparison_pairs(items) == [("ref", "a"), ("ref", "b")]
+    assert dit_workflow.comparison_pairs(items, dit_workflow.COMPARE_REFERENCE) == [
+        ("ref", "a"), ("ref", "b")]
+    assert dit_workflow.comparison_pairs(items, dit_workflow.COMPARE_ALL_PAIRS) == [
+        ("ref", "a"), ("ref", "b"), ("a", "b")]
+    assert dit_workflow.comparison_pairs(["only"]) == []
+    assert dit_workflow.comparison_pairs([]) == []
+    with pytest.raises(ValueError, match="valid: reference, all-pairs"):
+        dit_workflow.comparison_pairs(items, "some")
+
+
+def test_pipe_segment_uses_the_library_comparison_pairs() -> None:
+    from workflows.pipe_segment import ais as segment
+
+    assert segment.comparison_pairs is dit_workflow.comparison_pairs
+    assert segment.COMPARE_CHOICES == dit_workflow.COMPARE_CHOICES
+    assert segment.DEFAULT_COMPARE == dit_workflow.COMPARE_REFERENCE

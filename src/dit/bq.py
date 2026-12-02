@@ -958,6 +958,54 @@ def require_pinned_source(dest_table: str, *, project: str = DEFAULT_PROJECT) ->
 # Source pinning by time-travel view
 # --------------------------------------------------------------------------
 #
+# --------------------------------------------------------------------------
+# Output tables that must start empty
+# --------------------------------------------------------------------------
+#
+# A workflow whose jobs read their own output tables as history (an
+# incremental chain reading the state of the day before) must start each chain
+# from empty tables: rows left by another run would be read as this run's
+# history. Lifted from workflows/pipe_segment/ais.py (2026-12-02) when port
+# visits' incremental mode became the second consumer.
+
+
+def nonempty_tables(fqns: Sequence[str], *, project: str = DEFAULT_PROJECT) -> list[str]:
+    """Those of ``fqns`` that exist and hold rows, in the given order. Free
+    metadata reads (``get_table``), no query."""
+    from google.cloud.exceptions import NotFound
+
+    client = bigquery.Client(project=project)
+
+    def rows(fqn: str) -> int:
+        try:
+            return client.get_table(fqn).num_rows or 0
+        except NotFound:
+            return 0
+
+    return [fqn for fqn in fqns if rows(fqn) > 0]
+
+
+def require_empty_tables(
+    fqns: Sequence[str],
+    *,
+    why: str,
+    nonempty=None,
+    project: str = DEFAULT_PROJECT,
+) -> None:
+    """Raise ``SystemExit`` listing those of ``fqns`` that already hold rows,
+    followed by ``why`` (what reads them, and how to get out of it).
+
+    ``nonempty`` finds the tables holding rows; default :func:`nonempty_tables`.
+    A caller passes its own module-level name when its tests patch it there.
+    """
+    found = (nonempty or nonempty_tables)(fqns, project=project)
+    if found:
+        raise SystemExit(
+            "error: these output tables already hold rows:\n  " + "\n  ".join(found)
+            + "\n" + why
+        )
+
+
 # A copy pins a source as of "now". A production-baseline test (PIPELINE-4703)
 # must pin a source as of a moment in the PAST: the moment production read its
 # inputs, and the moment it finished writing its output. A view over
