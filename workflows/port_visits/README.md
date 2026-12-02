@@ -191,6 +191,7 @@ The test runs step 2 alone (`--steps port_visits`), so the inputs are the same f
 
 - **Visits** of every sequential variant, on `visit_id`. `--compare reference` compares each with the first selected (the reference, `1_bf:full@base` when selected); `--compare all-pairs`, the default, every pair, as this workflow always did. The verdict is the same either way.
 - **State** of the window's last day, on `(ssvid, vessel_id, as_of_date)`, among the variants that write it (head only: the base has no state). Each state table holds the last day of each of its jobs, so it is read through a view of `as_of_date = --end` (`dit.bq.derived_source_into_experiment`, a view in `tech_great_expectations` with a 7-day expiry). The key is unique by construction, read from the PR: one state row per `(ssvid, vessel_id)` key per run, every row of a run dated `end_date - 1`, and the run deletes that day first.
+- **A state verdict is weaker evidence than a visits verdict.** `open_visits` is a REPEATED RECORD whose rows hold a REPEATED `events` record. table-check documents order-free (multiset) comparison only for arrays of structs of scalars, and the state's timestamps round-trip through float seconds (`vessel_state.to_seconds` at the PR head). Neither has been run against table-check. The state comparisons are therefore logged on their own (`compare state <a> vs <b> -> IDENTICAL|DIFFERENT|ERROR`), and the run ends with a summary that keeps the visits verdict and the state verdicts apart. **A state ERROR after identical visits is a DIT/table-check matter, not a pipeline finding.** Read a state DIFFERENT row by row (array order, float precision) before counting it as one. A state difference or error still fails the run (exit 1). Whether table-check handles this shape will be settled by a separate synthetic check.
 - Any difference fails the run. **A known difference**, stated by the PR's author: vessels with records of several segments at the same instant keep the record of the segment with the most records in the range walked, so incremental day by day can differ from a full rebuild (22 of 387 M closed visits on production data, the author's figure). On the 142-vessel staging cohort it may not occur. If a difference appears, check this first; it is not accepted beforehand.
 
 ### Running the PR #184 test
@@ -286,6 +287,7 @@ Run it as your own account (the empty `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT
 ### Reading the result
 
 - Each pair logs `compare <a> vs <b> -> rc=<n>`. `rc=0` is identical; anything else is a difference, and the workflow exits non-zero.
+- A run with variants also logs `compare state <a> vs <b> -> <verdict>` and ends with a comparison summary, visits and state apart (see "Incremental port visits", What is compared).
 - A single mode logs "no pair to compare" and exits 0. That is not a pass.
 - `6_parallel` logs its verdict, the declaration it was judged against, and how Airflow may schedule the step as declared.
 - Before reading IDENTICAL as a pass, check the window had rows: an empty table compares identical to another empty table.
@@ -304,6 +306,8 @@ What is pinned depends on `--steps` (copies in `tech_great_expectations`, defaul
 Every copy's name ends in the pin stamp. The run logs it; `--reuse-pin <stamp>` reruns on the same copies.
 
 The wrapper owns the inputs, dates, modes, steps, suffix and experiment id of every binding. The same flags passed as extras are dropped, so no binding can read an unpinned table.
+
+Its bindings run plain modes only. `ais.py`'s variant flags (`--visits`, `--base-image`, `--compare`, `--assume-incremental-support`, `--thin-once`), `mode:visits` and `@base` entries in `--modes`, and `7_bfdrerun` are refused at argument parsing, before anything is pinned. Passed through, they would have reached every binding and failed only after the copies. `7_bfdrerun` adds nothing here: the bindings rebuild from `--start` in every job.
 
 **Each binding needs its own image to test its own code.** A binding without `--binding-image-tag` / `--binding-worker-image` runs `ais.py`'s default image, v5.0.1, whatever its ref. Two such bindings run the same code, and their diff is empty by construction. A binding whose ref is not merged and that would run the default image fails at its start (sources already pinned; rerun with `--reuse-pin`).
 

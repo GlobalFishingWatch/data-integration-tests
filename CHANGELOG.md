@@ -66,8 +66,13 @@ Built against the PR head 2bc6bde, with its base main a9a9d4c (v5.1.1). Nothing 
 - **`temp_dataset_incremental.patch`**, the overlay's second patch generation, for the PR head (it covers the reads of the new `pipelines/port_visits/dag.py`). `build.sh` applies the first patch that fits; `verify_overlay.py --patch <name>` counts the reads of the whole package; the static half runs in `tests/test_port_visits_overlay.py`. The build commands and expected tags of the two images the test needs are in the overlay README.
 - **Library**, lifted from `workflows/pipe_segment/ais.py` (same names there, same behaviour): `dit.slices.check_chain`, `dit.bq.nonempty_tables` and `dit.bq.require_empty_tables`, `dit.workflow.comparison_pairs` with `COMPARE_REFERENCE` / `COMPARE_ALL_PAIRS`.
 
+- **The state comparison is reported apart from the visits comparison**: `compare state <a> vs <b> -> IDENTICAL|DIFFERENT|ERROR`, and a closing summary. A state ERROR after identical visits is a DIT/table-check matter, not a pipeline finding: table-check documents no order-free comparison of `open_visits`' nested arrays, and its timestamps round-trip through floats. A state difference or error still fails the run.
+
+#### Changed
+- `workflows/port_visits/cross_version_ais.py` refuses `ais.py`'s variant flags (`--visits`, `--base-image`, `--compare`, `--assume-incremental-support`, `--thin-once`), `mode:visits` and `@base` entries in `--modes`, and `7_bfdrerun`. They are refused at argument parsing, before anything is pinned.
+
 #### Unchanged, on purpose
-- A run without the new flags: the head's `full` variant of a mode keeps its tables, job names, labels, argv (pinned by a test) and cache key. The drift report of port visits is byte-identical to main's.
+- A run without the new flags: the head's `full` variant of a mode keeps its tables, job names, labels and argv (pinned by a test), and its cache params. Every mode misses the cache once, because the workflow file's sha1 is part of the key. A plain variant in a run with a pinned thinned copy or `--thin-once` keys on that run-specific input table. With a pinned copy it hits only on a `--reuse-pin` rerun. With `--thin-once` it hits only when the `--thin-once` job itself was a cache hit, which hands back the earlier run's input table. The drift report of port visits is byte-identical to main's.
 - `--tail-days` below 0 is still refused, now at argument parsing.
 
 ### 2026-11-27: pipe-gaps workflows on v0.17.1
