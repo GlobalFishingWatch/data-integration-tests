@@ -152,6 +152,7 @@ What exists today. One line each; the linked doc has the detail. This section an
 | Drift check for every workflow, with frozen specs for older versions | `dit.drift`, `workflows/composer_drift.py` | 2026-11-19; frozen 2026-11-24 | [`composer-drift.md`](docs/composer-drift.md) |
 | Per-side adjustments in cross-version runs; preflight against the ref's source. Not yet used in a run. | `dit.adjust` | 2026-11-24 | [`framework.md`](docs/framework.md) § 10 |
 | Orchestration declarations per step; date slices; a parallel-slices mode. Not yet run. | `dit.orchestration`, `dit.slices` | 2026-11-24 | § 11 |
+| Variant helpers shared by two workflows: the chain check of a sequence of jobs, the refusal of output tables that already hold rows, the pairs a run compares (`--compare reference\|all-pairs`) | `dit.slices.check_chain`, `dit.bq.require_empty_tables`, `dit.workflow.comparison_pairs` | 2026-12-02 (lifted from `pipe_segment/ais.py`) | [`workflows/README.md`](workflows/README.md) |
 | Pipeline integration contract and adoption matrix | [`docs/pipeline-contract.md`](docs/pipeline-contract.md) | | [`framework.md`](docs/framework.md) § 12 |
 
 ### Workflows
@@ -162,7 +163,7 @@ Ten workflows across five pipelines. What each one does, how to run it and what 
 |---|---|---|---|
 | pipe-gaps | `pipe_gaps/mode_equivalence.py` | Mode equivalence | Yes, at v0.17.1 (ported 2026-11-27; not yet run live) |
 | pipe-gaps | `pipe_gaps/outage_recovery.py` | A staged outage and recovery against one full run | Runs the same job as `mode_equivalence.py`; no spec of its own |
-| Port visits | `port_visits/ais.py` | Mode equivalence; parallel slices for step 1 | Yes |
+| Port visits | `port_visits/ais.py` | Mode equivalence; parallel slices for step 1; since 2026-12-02 variants for pipe-anchorages PR #184's incremental mode (full, full with state, incremental; a base version with `@base`), not yet run | Yes |
 | Port visits | `port_visits/cross_version_ais.py` | Cross-version; production baseline | Runs `ais.py` |
 | Fishing events | `pipe_events/fishing.py` | Mode equivalence | No: older version and command line |
 | Fishing events | `pipe_events/cross_version_fishing.py` | Cross-version | Runs `fishing.py` |

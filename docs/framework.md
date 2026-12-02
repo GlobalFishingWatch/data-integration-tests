@@ -636,6 +636,8 @@ A forbidden step is still run, as a negative test. A failed job is only weak evi
 
 `check_partition` checks that the slices cover the window exactly once. That is what slices loaded in parallel must satisfy to be comparable with one job.
 
+`check_chain` is the counterpart for jobs that run one after the other, each continuing what the jobs before it wrote: the first starts the window, there is no gap, and the last ends the window, so a rerun continues to the end. The incremental variants of `workflows/pipe_segment/ais.py` and `workflows/port_visits/ais.py` (pipe-anchorages PR #184) check every plan with it before anything runs.
+
 One consumer today: mode `6_parallel` of `workflows/port_visits/ais.py`, for its first step. It has not been run.
 
 ---

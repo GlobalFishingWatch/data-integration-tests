@@ -218,9 +218,12 @@ def explicit(pairs) -> tuple[Slice, ...]: ...
 def parse_spec(text: str) -> SliceSpec: ...   # "day" | "week" | "month" | "<N>d" | JSON [[first, last], ...]
 def plan(spec: SliceSpec, start: date, end: date) -> tuple[Slice, ...]: ...
 def check_partition(slices, *, start: date, end: date) -> None: ...  # covers the window exactly once
+def check_chain(slices, *, start: date, end: date) -> None: ...      # jobs in order: no gap, ends on end (2026-12-02)
 ```
 
-Pure; inclusive dates. Weeks are calendar weeks (Monday to Sunday), months calendar months, both cut at the window's ends. Consumers: pipe-segment's `4_daily` and daily tails, port visits' daily tails and its `--slices`.
+Pure; inclusive dates. Weeks are calendar weeks (Monday to Sunday), months calendar months, both cut at the window's ends. Consumers: pipe-segment's `4_daily` and daily tails, port visits' daily tails and its `--slices`. `check_chain` (lifted from `workflows/pipe_segment/ais.py` on 2026-12-02, with port visits' incremental variants as the second consumer): the first job starts the window, every later job starts no later than the day after the last day written, the last ends the window. It is the reprocess contract of the incremental pipelines DIT drives (pipe-segment PR #227, pipe-anchorages PR #184).
+
+Lifted at the same time, for the same reason: `dit.bq.nonempty_tables(fqns)` (free metadata reads) and `dit.bq.require_empty_tables(fqns, *, why, nonempty=None)` (refuses tables that already hold rows), and `dit.workflow.comparison_pairs(variants, compare)` with `COMPARE_REFERENCE` / `COMPARE_ALL_PAIRS`. The variant types and their parsing stay in each workflow (copied, not lifted): the second axis differs (segmenter, visits).
 
 ### `dit.orchestration` (2026-11-24)
 

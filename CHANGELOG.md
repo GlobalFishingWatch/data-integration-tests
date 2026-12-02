@@ -48,6 +48,28 @@ Read from composer `origin/main` 38c57d3cc as data; nothing ran.
 #### Verified
 - The drift check of port visits exits 0 at composer 38c57d3cc and at ed73c1b2c (`git show` only). At 38c57d3cc pipe-gaps (v0.18.0) and pipe-segment (v6.1.0) drift; known, not addressed here.
 
+### 2026-12-02: incremental port visits (pipe-anchorages PR #184)
+
+Built against the PR head 2bc6bde, with its base main a9a9d4c (v5.1.1). Nothing has run: no image is built, no Dataflow job submitted, no table written. A `--dry-run` of the planned test lists its 16 jobs.
+
+#### Added
+- **Variants in `workflows/port_visits/ais.py`**, modelled on the segmenter's mode-equivalence workflow. A `--modes` entry is `mode[:visits][@base]`:
+  - `--visits full|full-state|incremental` (default `full`): today's rebuild; the same rebuild writing the state of its last day (the PR's bootstrap); each job over its own slice from the state of the day before (`--incremental`).
+  - `@base` runs on `--base-image` (submitter and worker), e.g. the PR's base.
+  - `--compare reference|all-pairs` (default `all-pairs`, as before).
+  - The state of the window's last day is compared among the variants that write it, on `(ssvid, vessel_id, as_of_date)`, through a view of that day in `tech_great_expectations`.
+- **Mode `7_bfdrerun`** (opt-in): `2_bfd`, then the tail days rerun in order. The rerun test of the incremental variant.
+- **`--thin-once`**: with `--steps port_visits`, step 1 runs once for every variant to read (`port_events_<suffix>_input`). The staging cohort's `raw_port_events` exists only as date-sharded tables.
+- **A run with variants pins `--thinned-message-table` by copy** at run start; `--reuse-pin`, `--pin-expiration-days`, `--pin-max-gb`. A run of plain variants reads it as given, as before.
+- **Checks before any cloud call**: every non-plain plan chains; an incremental job finds the state of the day before (so `3_bftruncate:incremental` is refused: the PR writes a job's last day only); `full-state` and `incremental` need an image known to hold the PR's flags (its tag names the PR head's commit, or `--assume-incremental-support`), because pipe-anchorages ignores unknown flags. At run start, the tables of every variant that writes state must be empty.
+- **`port_visits[incremental]`** in `workflows/port_visits/orchestration.py`: parallel slices forbidden, depends on the previous run, claimed by the PR.
+- **`temp_dataset_incremental.patch`**, the overlay's second patch generation, for the PR head (it covers the reads of the new `pipelines/port_visits/dag.py`). `build.sh` applies the first patch that fits; `verify_overlay.py --patch <name>` counts the reads of the whole package; the static half runs in `tests/test_port_visits_overlay.py`. The build commands and expected tags of the two images the test needs are in the overlay README.
+- **Library**, lifted from `workflows/pipe_segment/ais.py` (same names there, same behaviour): `dit.slices.check_chain`, `dit.bq.nonempty_tables` and `dit.bq.require_empty_tables`, `dit.workflow.comparison_pairs` with `COMPARE_REFERENCE` / `COMPARE_ALL_PAIRS`.
+
+#### Unchanged, on purpose
+- A run without the new flags: the head's `full` variant of a mode keeps its tables, job names, labels, argv (pinned by a test) and cache key. The drift report of port visits is byte-identical to main's.
+- `--tail-days` below 0 is still refused, now at argument parsing.
+
 ### 2026-11-27: pipe-gaps workflows on v0.17.1
 
 #### Changed
