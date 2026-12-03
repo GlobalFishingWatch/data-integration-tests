@@ -9,7 +9,8 @@ whatever ``origin/main`` it last fetched.
 They assert structure and one verdict, never production's values:
 
 * every spec's snapshot and task ids exist, so every spec can be read;
-* port visits, the one workflow expected in sync, has no drift;
+* port visits has no drift. Other specs are expected in sync too (pipe-gaps,
+  pipe-segment); the runner (``workflows/composer_drift.py``) reports theirs;
 * every frozen spec (a workflow's layer for an older pipeline version) is in
   sync at its own composer commit. It skips when the checkout lacks that
   commit. A failure there is a change in DIT, since production cannot move a
@@ -68,7 +69,11 @@ def test_port_visits_is_in_sync_with_production(live) -> None:
     assert report.spec.in_sync
     assert [f.field for f in report.fields if not f.matches] == []
     assert [s.spec.step for s in report.steps if s.drift] == []
-    assert drift.exit_code(reports, ()) == 0
+    # Port visits' verdict only. When this test was written (2026-11-19) port
+    # visits was the one spec expected in sync, so the exit code over every
+    # report was its verdict; since then pipe-segment and pipe-gaps are expected
+    # in sync too, and their drift is the runner's to report, not this test's.
+    assert drift.exit_code([report], ()) == 0
 
 
 def _has_commit(commit: str) -> bool:

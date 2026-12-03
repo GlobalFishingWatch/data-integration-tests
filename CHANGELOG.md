@@ -6,6 +6,22 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-03: port visits follows production's DAG of 2026-12-01/02
+
+Read from composer `origin/main` 38c57d3cc as data; nothing ran.
+
+#### Changed
+- **`ais.py`'s default worker sizing mirrors production's daily AIS run per step**: e2-custom-4-10496 for `thin_port_messages`, e2-custom-4-10752 for `port_visits`, 50 GB disks (e2-highmem-4 on both before). Production now sizes workers by the data volume its DAG gives a stage (composer PR #3172); the daily AIS DAG gives port visits MEDIUM, its backfill HIGH (e2-highmem-4). DIT mirrors MEDIUM for every job, since the backfill's step 2 spans the same history as the daily's: job length cannot tell the two apart. `--worker-machine-type` / `--disk-size-gb` still win, field by field.
+- **The production-baseline target `ais-v5-datalake` reads `segment_info` from `gfw-int-ais-datalake.segments_v1.segment_info`**, which the AIS v5 DAG builds itself since composer PR #3175 (2026-12-01); before, `global-fishing-watch.pipe_ais_v3_published.segment_info`. Its sizing is the daily run's, e2-custom-4-10752. That dataset keeps 168 hours of time travel, so a production-baseline run is no longer bound by the v3 dataset's 48 hours. A baseline for a day whose production job ran before the change read the v3 table, which the target no longer describes.
+- `tests/test_composer_drift_live.py::test_port_visits_is_in_sync_with_production` checks port visits' verdict only; the drift of other specs expected in sync is the runner's to report.
+
+#### Unchanged, on purpose
+- A default port-visits run still reads the staging cohort, `segment_info` included. The drift spec configures step 2 as the production baseline does (the target's tables), so production's `segment_info` needs no accepted difference.
+- Worker caps.
+
+#### Verified
+- The drift check of port visits exits 0 at composer 38c57d3cc and at ed73c1b2c (`git show` only). At 38c57d3cc pipe-gaps (v0.18.0) and pipe-segment (v6.1.0) drift; known, not addressed here.
+
 ### 2026-11-27: pipe-gaps workflows on v0.17.1
 
 #### Changed

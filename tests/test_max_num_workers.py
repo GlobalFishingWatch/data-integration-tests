@@ -281,7 +281,7 @@ def test_port_visits_default_options_are_unchanged():
         "--subnetwork=net",
         "--no_use_public_ips",  # added 2026-10-23, tests/test_worker_ips_and_sizing.py
         "--max_num_workers=4",
-        "--worker_machine_type=e2-highmem-4",  # production's sizing, ditto
+        "--worker_machine_type=e2-custom-4-10496",  # production's daily AIS sizing (2026-12-03)
         "--disk_size_gb=50",
         f"--sdk_container_image={port_visits.DEFAULT_WORKER_IMAGE}",
         "--job_name=dit-anchorages-pipeline-thin-exp-1-bf-1-1",

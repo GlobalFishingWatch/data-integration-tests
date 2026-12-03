@@ -299,7 +299,7 @@ A port of a workflow to a new CLI generation rewrites the spec's flag names with
 
 Read at composer `origin/main` df5c973c7. The check exits 0: the workflows marked in sync have no drift. That was port visits alone at first, and pipe-segment as well once its flags were fixed the same day (re-read at `origin/main` 2773dab18). `--strict` exits 1.
 
-- **Port visits: in sync.** All twelve `ProductionTarget` fields match. Both steps run pipe-anchorages v5.0.1 and the same commands. No flag differs outside the expected set.
+- **Port visits: in sync.** All twelve `ProductionTarget` fields match. Both steps run pipe-anchorages v5.0.1 and the same commands. No flag differs outside the expected set. (Update 2026-12-03: at composer `origin/main` 38c57d3cc port visits drifted on two fields and the matching flags, `segment_info` (composer PR #3175, the datalake table) and the machine type (PR #3172, sizing by data volume). DIT followed both and is in sync there again; see `workflows/port_visits/README.md`.)
 - **Encounters, AIS and VMS: drift on all three levels.**
   - Version: DIT's default image is v4.4.0, production's v5 DAGs run v5.0.0.
   - Command: DIT runs `create_raw_encounters` and `merge_encounters`; production runs `partial-encounters` and `encounters`.

@@ -100,8 +100,9 @@ runner, which only owns the docker process; gfw-common's ``Pipeline`` waits
 for the batch job.
 
 Dataflow jobs always run with private worker IPs (``--no_use_public_ips``,
-as production). The worker sizing mirrors production's by default
-(``STEP_WORKER_SIZING``, e2-highmem-4 and 50 GB on both steps), in place of
+as production). The worker sizing mirrors production's daily AIS run by
+default (``STEP_WORKER_SIZING``: e2-custom-4-10496 for step 1, e2-custom-4-10752
+for step 2, 50 GB on both), in place of
 gfw-common's default (e2-standard-2 and 25 GB). ``--worker-machine-type`` /
 ``--disk-size-gb`` override it; a run on the staging cohort logs a hint to do
 so, since production machine types cost more per worker-hour than it needs.
@@ -282,18 +283,33 @@ DEFAULT_TAIL_DAYS = 3
 # follow-up under the DIT epic PIPELINE-4698.
 DEFAULT_MAX_NUM_WORKERS = 4
 
-# Worker sizing per step, mirroring production (owner rule 2026-10-23; the cap
-# above does not follow it). composer-dags-production origin/main 9f214877b
-# (2026-11-19), rendered snapshots: core_ais_v5.py tasks
-# port_visits.detect_port_events (step 1) and port_visits.detect_port_visits
-# (step 2), both --worker_machine_type=e2-highmem-4 --disk_size_gb=50;
-# core_vms_v5_daily.py agrees. From PortVisitsConfig.worker_machine_type
-# (gfw/pipes/core/anchorages/v5.py) and DataflowConfig.disk_size_gb
-# (gfw/common/config/dataflow.py). Hand-written until PIPELINE-4700 reads them
-# from composer.
+# Worker sizing per step, mirroring production's daily AIS run (owner rule
+# 2026-10-23; the cap above does not follow it). composer-dags-production
+# origin/main 38c57d3cc (2026-12-02, PR #3172), read as data:
+#
+# * Production sizes a task's workers by the data volume its DAG gives the
+#   stage (gfw/common/config/sizing.py, ``DataVolume``): ``TaskConfig.machine_types``
+#   maps each volume to a machine type. For port visits
+#   (gfw/pipes/core/anchorages/v5.py): PortStateTransitionsTaskConfig LOW
+#   e2-custom-4-9216, MEDIUM e2-custom-4-10496, HIGH e2-highmem-4;
+#   PortVisitsTaskConfig LOW e2-custom-4-5120, MEDIUM e2-custom-4-10752, HIGH
+#   e2-highmem-4. Disk stays DataflowConfig's 50 GB.
+# * core.ais.v5 (daily) gives port visits MEDIUM, core.ais.v5.backfill HIGH,
+#   core.vms.v5.daily LOW. Rendered snapshots: core_ais_v5.py tasks
+#   port_visits.detect_port_events (one day) and port_visits.detect_port_visits
+#   (2012-01-01 to the run's day, a full rebuild) pass the MEDIUM types.
+#
+# DIT mirrors the daily AIS choice, MEDIUM, for every job: its staging cohort is
+# AIS, and the production baseline's target is the daily run. Production's choice
+# is the DAG's, not the job's: the backfill's step 2 spans the same history as
+# the daily's and still gets HIGH, so the length of a DIT job cannot tell which
+# to mirror. HIGH is also, by composer's own docstring, the machine types from
+# before the sizing, not measured. A long step-1 job on production data can pass
+# --worker-machine-type e2-highmem-4, the backfill's. Hand-written until
+# PIPELINE-4700 reads it from composer.
 STEP_WORKER_SIZING = {
-    STEP_THIN: WorkerSizing(machine_type="e2-highmem-4", disk_size_gb=50),
-    STEP_VISITS: WorkerSizing(machine_type="e2-highmem-4", disk_size_gb=50),
+    STEP_THIN: WorkerSizing(machine_type="e2-custom-4-10496", disk_size_gb=50),
+    STEP_VISITS: WorkerSizing(machine_type="e2-custom-4-10752", disk_size_gb=50),
 }
 
 #: The pipe-anchorages version production runs (core.ais.v5: Versions.ANCHORAGES

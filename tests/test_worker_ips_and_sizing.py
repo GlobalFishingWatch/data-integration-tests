@@ -72,6 +72,12 @@ GAPS_DAILY = WorkerSizing("e2-custom-2-3072", 25)
 #: Production's backfill sizing, the default for jobs of BACKFILL_SIZING_MIN_DAYS or more.
 GAPS_BACKFILL = WorkerSizing("e2-highmem-2", 50)
 E2_HIGHMEM_4_TOKENS = ["--worker_machine_type=e2-highmem-4", "--disk_size_gb=50"]
+#: Port visits mirrors production's daily AIS run (DataVolume.MEDIUM) per step, from
+#: composer-dags-production origin/main 38c57d3cc (PR #3172).
+PV_THIN = WorkerSizing("e2-custom-4-10496", 50)
+PV_VISITS = WorkerSizing("e2-custom-4-10752", 50)
+PV_THIN_TOKENS = ["--worker_machine_type=e2-custom-4-10496", "--disk_size_gb=50"]
+PV_VISITS_TOKENS = ["--worker_machine_type=e2-custom-4-10752", "--disk_size_gb=50"]
 
 #: Every parser that takes the sizing flags: (parse_args, argv for its required flags).
 PARSERS = {
@@ -294,20 +300,20 @@ def _port_visits_argvs(*cli):
 
 def test_port_visits_steps_mirror_production():
     assert port_visits.STEP_WORKER_SIZING == {
-        port_visits.STEP_THIN: E2_HIGHMEM_4, port_visits.STEP_VISITS: E2_HIGHMEM_4,
+        port_visits.STEP_THIN: PV_THIN, port_visits.STEP_VISITS: PV_VISITS,
     }
-    # The production-baseline target records the same sizing.
-    assert cross_version.PRODUCTION_TARGETS["ais-v5-datalake"].worker_sizing == E2_HIGHMEM_4
+    # The production-baseline target records the daily run's step-2 sizing.
+    assert cross_version.PRODUCTION_TARGETS["ais-v5-datalake"].worker_sizing == PV_VISITS
 
 
 def test_port_visits_dataflow_jobs_get_private_ips_and_production_sizing():
     argvs = _port_visits_argvs()
     assert len(argvs) == 2
-    for argv in argvs:
+    for argv, tokens in zip(argvs, (PV_THIN_TOKENS, PV_VISITS_TOKENS)):
         assert _ip_tokens(argv) == [NO_PUBLIC_IPS_OPTION]
         assert argv[argv.index("--subnetwork=net") + 1] == NO_PUBLIC_IPS_OPTION
         cap = argv.index("--max_num_workers=4")
-        assert argv[cap + 1:cap + 3] == E2_HIGHMEM_4_TOKENS
+        assert argv[cap + 1:cap + 3] == tokens
 
 
 def test_port_visits_direct_runner_gets_no_dataflow_options():
@@ -321,8 +327,9 @@ def test_port_visits_flags_override_production_field_by_field():
         assert argv[cap + 1:cap + 3] == SIZING_TOKENS
     only_disk = _port_visits_argvs("--disk-size-gb", "60")
     assert [_sizing_tokens(argv) for argv in only_disk] == [
-        ["--worker_machine_type=e2-highmem-4", "--disk_size_gb=60"]
-    ] * 2
+        ["--worker_machine_type=e2-custom-4-10496", "--disk_size_gb=60"],
+        ["--worker_machine_type=e2-custom-4-10752", "--disk_size_gb=60"],
+    ]
 
 
 def _port_visits_main(*cli):
@@ -707,8 +714,8 @@ def test_gaps_job_default_sizing_follows_the_job_length(days, expected):
 @pytest.mark.parametrize("argv, expected", [
     (CROSS_VERSION_ARGV, WorkerSizing()),  # each binding's ais.py default applies
     ([*CROSS_VERSION_ARGV, *SIZING_ARGV], WorkerSizing("n2-standard-8", 100)),
-    (PRODUCTION_ARGV, E2_HIGHMEM_4),
-    ([*PRODUCTION_ARGV, "--disk-size-gb", "100"], WorkerSizing("e2-highmem-4", 100)),
+    (PRODUCTION_ARGV, PV_VISITS),
+    ([*PRODUCTION_ARGV, "--disk-size-gb", "100"], WorkerSizing("e2-custom-4-10752", 100)),
     ([*PRODUCTION_ARGV, "--worker-machine-type", "n2-standard-8"],
      WorkerSizing("n2-standard-8", 50)),
     ([*PRODUCTION_ARGV, *SIZING_ARGV], WorkerSizing("n2-standard-8", 100)),
@@ -768,12 +775,15 @@ def _cross_version_main(argv):
 
 
 @pytest.mark.parametrize("argv, expected_tokens", [
-    (CROSS_VERSION_ARGV, E2_HIGHMEM_4_TOKENS),  # ais.py's own production default
+    # ais.py's own production default, per step (thin, visits)
+    (CROSS_VERSION_ARGV, [PV_THIN_TOKENS, PV_VISITS_TOKENS]),
     ([*CROSS_VERSION_ARGV, "--disk-size-gb", "20"],
-     ["--worker_machine_type=e2-highmem-4", "--disk_size_gb=20"]),
-    (PRODUCTION_ARGV, E2_HIGHMEM_4_TOKENS),
+     [["--worker_machine_type=e2-custom-4-10496", "--disk_size_gb=20"],
+      ["--worker_machine_type=e2-custom-4-10752", "--disk_size_gb=20"]]),
+    # The production baseline runs step 2 only, on the target's sizing
+    (PRODUCTION_ARGV, [PV_VISITS_TOKENS]),
     ([*PRODUCTION_ARGV, "--disk-size-gb", "100"],
-     ["--worker_machine_type=e2-highmem-4", "--disk_size_gb=100"]),
+     [["--worker_machine_type=e2-custom-4-10752", "--disk_size_gb=100"]]),
 ])
 def test_every_binding_runs_on_the_resolved_sizing(argv, expected_tokens, caplog):
     """Through main(): the binding's ais.py argv, parsed by ais.py, emits the
@@ -781,10 +791,10 @@ def test_every_binding_runs_on_the_resolved_sizing(argv, expected_tokens, caplog
     caplog.set_level(logging.INFO, logger="dit.workflow")
     argvs = _port_visits_argvs(*_cross_version_main(argv))
 
-    assert len(argvs) == (1 if "--baseline-production" in argv else 2)
-    for step_argv in argvs:
+    assert len(argvs) == len(expected_tokens)
+    for step_argv, tokens in zip(argvs, expected_tokens):
         assert _ip_tokens(step_argv) == [NO_PUBLIC_IPS_OPTION]
-        assert _sizing_tokens(step_argv) == expected_tokens
+        assert _sizing_tokens(step_argv) == tokens
     assert any(m.startswith("Dataflow worker sizing: every binding's") for m in caplog.messages)
 
 

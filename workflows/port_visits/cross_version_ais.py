@@ -239,13 +239,25 @@ class ProductionTarget:
 #: dags/core/ais/v5.py (project, tables, Versions.ANCHORAGES = v5.0.1, history
 #: start) and gfw/pipes/core/anchorages/v5.py (PortVisitsConfig: the
 #: port-visits task runs over [2012-01-01, D+1), a full load; the pipeline
-#: writes it with WRITE_TRUNCATE). Worker sizing from the rendered snapshot
-#: tests/render_dags/snapshots/core_ais_v5.py, task
-#: port_visits.detect_port_visits (--worker_machine_type=e2-highmem-4,
-#: --disk_size_gb=50): PortVisitsConfig.worker_machine_type in
-#: gfw/pipes/core/anchorages/v5.py and DataflowConfig.disk_size_gb in
-#: gfw/common/config/dataflow.py. composer_drift.py checks every field against
-#: the snapshot.
+#: writes it with WRITE_TRUNCATE). Updated from origin/main 38c57d3cc
+#: (2026-12-02):
+#:
+#: * segment_info: the datalake table ``segments_v1.segment_info``, which
+#:   core.ais.v5 builds itself since composer PR #3175 (merged 2026-12-01: the
+#:   DAG runs the segmenter, and port visits reads
+#:   ``segment_config.outputs.segment_info``). Before, the v3 table in
+#:   ``global-fishing-watch.pipe_ais_v3_published``. Table metadata, read
+#:   2026-12-03: the datalake table was created 2026-12-01 and last modified
+#:   2026-12-03; the v3 table was last modified 2026-12-01. Which table
+#:   production's port-visits jobs read was not checked in the job history.
+#: * Worker sizing: core.ais.v5 gives port visits ``DataVolume.MEDIUM``, so
+#:   PortVisitsTaskConfig.machine_types[MEDIUM], e2-custom-4-10752 (composer PR
+#:   #3172; the rendered snapshot tests/render_dags/snapshots/core_ais_v5.py,
+#:   task port_visits.detect_port_visits, passes
+#:   --worker_machine_type=e2-custom-4-10752 --disk_size_gb=50). Before,
+#:   PortVisitsConfig.worker_machine_type, e2-highmem-4.
+#:
+#: composer_drift.py checks every field against the snapshot.
 PRODUCTION_TARGETS = {
     target.name: target
     for target in (
@@ -256,11 +268,11 @@ PRODUCTION_TARGETS = {
             job_name_prefix="core-ais-v5--port-visits-detect-port-visits--",
             output_table="gfw-int-ais-datalake.port_visits_v1.port_visits",
             thinned_table="gfw-int-ais-datalake.port_visits_v1.raw_port_events",
-            segment_info_table="global-fishing-watch.pipe_ais_v3_published.segment_info",
+            segment_info_table="gfw-int-ais-datalake.segments_v1.segment_info",
             segs_activity_table="gfw-int-ais-datalake.summarized_positions_v1.segs_activity",
             history_start=date(2012, 1, 1),
             deployed_version="pipe-anchorages v5.0.1",
-            worker_machine_type="e2-highmem-4",
+            worker_machine_type="e2-custom-4-10752",
             disk_size_gb=50,
         ),
     )

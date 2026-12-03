@@ -380,7 +380,7 @@ The ceiling only lowers a default. Each run logs its cap and where it came from.
 
 | Workflow | Default worker cap | Default sizing |
 |---|---|---|
-| Port visits | 4 (`DEFAULT_MAX_NUM_WORKERS`, `workflows/port_visits/ais.py`) | e2-highmem-4, 50 GB (`STEP_WORKER_SIZING`, same file) |
+| Port visits | 4 (`DEFAULT_MAX_NUM_WORKERS`, `workflows/port_visits/ais.py`) | e2-custom-4-10496 (step 1) and e2-custom-4-10752 (step 2), 50 GB: production's daily AIS sizing (`STEP_WORKER_SIZING`, same file) |
 | Encounters (AIS, VMS) | 50 (`DEFAULT_MAX_NUM_WORKERS`, `workflows/encounters/ais.py`; `vms.py` reuses it) | e2-highmem-4, 50 GB (`STEP_WORKER_SIZING`, same file) |
 | pipe-gaps | 50 (`DEFAULT_MAX_NUM_WORKERS`, `workflows/pipe_gaps/mode_equivalence.py`; `outage_recovery.py` imports it) | e2-custom-2-3072, 25 GB (`DEFAULT_WORKER_SIZING`, wrapped as `STEP_WORKER_SIZING`, in `workflows/pipe_gaps/raw_gaps.py`) |
 | pipe-segment, cross-version | 50 per Beam step (`STEP_MAX_NUM_WORKERS`, `workflows/pipe_segment/identity_match_key.py`) | e2-standard-4, 50 GB (`STEP_WORKER_SIZING`, same file) |
