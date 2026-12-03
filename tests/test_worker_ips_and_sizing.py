@@ -270,6 +270,63 @@ def test_a_partial_override_still_hints_about_the_mirrored_field():
     assert hint is not None and "e2-highmem-4" in hint
 
 
+def _memory_hint(cli=WorkerSizing(), sizing=PV_THIN, sources=(PROD_TABLE,), days=366):
+    return dit_workflow.long_job_memory_hint(
+        cli, step="thin", sizing=sizing, data_sources=list(sources),
+        longest_job_days=days, sized_for_days=1, suggested_machine_type="e2-highmem-4",
+    )
+
+
+def test_memory_hint_for_a_long_job_on_production_data_on_the_mirrored_type():
+    hint = _memory_hint(sources=(None, STAGING_TABLE, PROD_TABLE))
+
+    assert hint is not None and hint.startswith("memory hint: thin runs a job of 366 days")
+    assert PROD_TABLE in hint and "e2-custom-4-10496" in hint
+    assert "--worker-machine-type e2-highmem-4" in hint
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"days": 1},                                    # a daily job: what the type is sized for
+    {"sources": (STAGING_TABLE,)},                  # the staging cohort
+    {"sources": (None,)},                           # nothing read
+    {"cli": WorkerSizing("e2-highmem-4", None)},    # machine type given
+    {"sizing": WorkerSizing(None, 50)},             # no mirrored machine type
+])
+def test_no_memory_hint_otherwise(kwargs):
+    assert _memory_hint(**kwargs) is None
+
+
+def test_a_disk_flag_alone_keeps_the_memory_hint():
+    assert _memory_hint(cli=WorkerSizing(None, 100)) is not None
+
+
+def _pv_args(*cli):
+    return port_visits.parse_args([*INFRA_ARGV, *cli])
+
+
+def test_port_visits_warns_for_a_long_step_1_job_on_production_messages():
+    hint = port_visits.step1_memory_hint(_pv_args("--source-messages-fqn", PROD_TABLE))
+
+    assert hint is not None and "runs a job of 366 days" in hint  # 1_bf over 2020
+    assert "e2-custom-4-10496" in hint and "--worker-machine-type e2-highmem-4" in hint
+
+
+@pytest.mark.parametrize("cli", [
+    [],                                                                   # staging messages
+    ["--source-messages-fqn", PROD_TABLE, "--worker-machine-type", "n2-standard-8"],
+    ["--source-messages-fqn", PROD_TABLE, "--runner", "docker"],
+    ["--source-messages-fqn", PROD_TABLE, "--steps", "thin_port_messages",
+     "--start", "2020-03-01", "--end", "2020-03-01", "--modes", "1_bf"],  # one day
+])
+def test_port_visits_memory_hint_stays_quiet_otherwise(cli):
+    assert port_visits.step1_memory_hint(_pv_args(*cli)) is None
+
+
+def test_port_visits_memory_hint_ignores_step_2_alone():
+    args = _pv_args("--steps", "port_visits", "--thinned-message-table", PROD_TABLE)
+    assert port_visits.step1_memory_hint(args) is None
+
+
 def test_the_hint_is_a_warning_and_nothing_more(caplog):
     caplog.set_level(logging.INFO, logger="dit.workflow")
     assert dit_workflow.log_production_sizing_hint(

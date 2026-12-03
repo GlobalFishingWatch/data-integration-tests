@@ -145,6 +145,7 @@ from dit.workflow import (
     add_worker_sizing_args,
     log_production_sizing_hint,
     log_worker_caps,
+    long_job_memory_hint,
     log_worker_sizings,
     max_num_workers_options,
     parse_choice_list,
@@ -311,6 +312,13 @@ STEP_WORKER_SIZING = {
     STEP_THIN: WorkerSizing(machine_type="e2-custom-4-10496", disk_size_gb=50),
     STEP_VISITS: WorkerSizing(machine_type="e2-custom-4-10752", disk_size_gb=50),
 }
+
+#: Step 1's mirrored machine type is production's daily one: sized for a job of
+#: one day (composer's comment: a peak of 7.7 GB of its 10.25 GB, AIS). A longer
+#: step-1 job on data outside the staging cohort logs a warning suggesting the
+#: backfill's machine type (``step1_memory_hint``).
+STEP1_SIZED_FOR_DAYS = 1
+BACKFILL_MACHINE_TYPE = "e2-highmem-4"
 
 #: The pipe-anchorages version production runs (core.ais.v5: Versions.ANCHORAGES
 #: in composer-dags-production's dags/core/ais/v5.py, v5.0.1 since 2026-11-04)
@@ -1528,6 +1536,32 @@ def check_images(args: argparse.Namespace, pipeline_commit: str, unreviewed: boo
     )
 
 
+def step1_memory_hint(args: argparse.Namespace) -> Optional[str]:
+    """The memory warning for this run's step 1, or ``None``
+    (``dit.workflow.long_job_memory_hint``). Pure on ``args``.
+
+    Only for Dataflow runs that select step 1. The data is the messages table;
+    the named anchorages are a production reference table even in a default
+    run, so they do not count. The job length is the longest step-1 slice of
+    the selected modes."""
+    if args.runner != "dataflow" or STEP_THIN not in args.steps:
+        return None
+    longest = max(
+        (last - first).days + 1
+        for mode in args.modes
+        for first, last in _slices_of(args, mode)
+    )
+    return long_job_memory_hint(
+        args.cli_worker_sizing,
+        step=STEP_THIN,
+        sizing=args.worker_sizings[STEP_THIN],
+        data_sources=[_messages_table(args)],
+        longest_job_days=longest,
+        sized_for_days=STEP1_SIZED_FOR_DAYS,
+        suggested_machine_type=BACKFILL_MACHINE_TYPE,
+    )
+
+
 def _source_tables_read(args: argparse.Namespace) -> list[str | None]:
     """The tables the selected steps read (for the staging-cost hint)."""
     return [
@@ -1694,6 +1728,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         log_production_sizing_hint(
             args.cli_worker_sizing, selected_sizings, _source_tables_read(args),
         )
+        memory_hint = step1_memory_hint(args)
+        if memory_hint:
+            logger.warning(memory_hint)
 
     # Per-mode FQN to compare. Default to this run's freshly-suffixed output
     # tables (the last step's); the cache wrapper overwrites each with the

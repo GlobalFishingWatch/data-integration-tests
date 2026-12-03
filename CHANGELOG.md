@@ -15,6 +15,10 @@ Read from composer `origin/main` 38c57d3cc as data; nothing ran.
 - **The production-baseline target `ais-v5-datalake` reads `segment_info` from `gfw-int-ais-datalake.segments_v1.segment_info`**, which the AIS v5 DAG builds itself since composer PR #3175 (2026-12-01); before, `global-fishing-watch.pipe_ais_v3_published.segment_info`. Its sizing is the daily run's, e2-custom-4-10752. That dataset keeps 168 hours of time travel, so a production-baseline run is no longer bound by the v3 dataset's 48 hours. A production job that started before 2026-12-02 read the v3 table, so `--baseline-production` refuses it before anything is pinned, naming the date and the v3 table (`ProductionTarget.segment_info_since`).
 - `tests/test_composer_drift_live.py::test_port_visits_is_in_sync_with_production` checks port visits' verdict only; the drift of other specs expected in sync is the runner's to report.
 
+#### Added
+- **A memory warning for long step-1 jobs on production data** (`workflows/port_visits/ais.py`): a Dataflow run whose step-1 messages table is outside the staging cohort, with a step-1 job longer than one day and step 1 on its mirrored machine type (no `--worker-machine-type`), logs one `memory hint:` warning suggesting `--worker-machine-type e2-highmem-4`, the backfill's choice. Never blocks. Pure helper `dit.workflow.long_job_memory_hint`, next to `production_sizing_hint`.
+- `tests/test_composer_drift_live.py` checks every spec declared `in_sync=True`. The ones that drift today (pipe-gaps at v0.18.0; both pipe-segment specs at v6.1.0) are strict xfails with their reason, so a port that brings one back in sync fails until its entry is removed.
+
 #### Unchanged, on purpose
 - A default port-visits run still reads the staging cohort, `segment_info` included. The drift spec configures step 2 as the production baseline does (the target's tables), so production's `segment_info` needs no accepted difference.
 - Worker caps.
