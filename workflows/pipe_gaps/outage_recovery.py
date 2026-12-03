@@ -1092,7 +1092,8 @@ def _base_cfg(
         worker_image=args.worker_image or None,
         labels=list(labels),
         max_num_workers=args.max_num_workers,
-        worker_sizing=args.worker_sizing,
+        # Explicit flags only: each job resolves its default by its length.
+        worker_sizing=args.cli_worker_sizing,
     )
 
 
@@ -1188,10 +1189,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.info("experiment_id: %s", args.experiment_id)
     logger.info("Run suffix: %s", suffix)
     log_worker_caps({"every job": args.worker_cap})
-    log_worker_sizings({"every job": args.worker_sizing})
+    log_worker_sizings(raw_gaps.describe_default_sizings(args.cli_worker_sizing))
     if args.runner == "dataflow":
         log_production_sizing_hint(
-            args.cli_worker_sizing, {"every job": args.worker_sizing},
+            args.cli_worker_sizing, raw_gaps.describe_default_sizings(args.cli_worker_sizing),
             [args.source_messages, args.source_segments],
         )
     logger.info("Stage 1 (initial backfill):           [%s, %s]", start, backfill_end)

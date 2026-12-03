@@ -139,7 +139,7 @@ dit run $DIT/workflows/pipe_gaps/mode_equivalence.py --runner dataflow --modes 1
 dit run $DIT/workflows/pipe_gaps/outage_recovery.py --synthetic-outage --dry-run
 ```
 
-Useful flags: `--experiment-id` (groups runs), `--worker-image` (a worker image built from your change; workers cannot see the laptop's tree), `--max-num-workers` (default 50), `--worker-machine-type` / `--disk-size-gb` (default e2-custom-2-3072 / 25 GB, production's daily raw-gaps task; on the staging cohort a smaller machine is cheaper), `--skip-pipelines` / `--skip-comparisons`.
+Useful flags: `--experiment-id` (groups runs), `--worker-image` (a worker image built from your change; workers cannot see the laptop's tree), `--max-num-workers` (default 50), `--worker-machine-type` / `--disk-size-gb` (default by job length: e2-custom-2-3072 / 25 GB, production's daily raw-gaps task, for jobs under 8 days; e2-highmem-2 / 50 GB, production's backfill sizing, for longer ones. Full-year jobs failed on the daily sizing on 2026-12-02. An explicit flag applies to every job), `--skip-pipelines` / `--skip-comparisons`.
 
 ## Orchestration and drift
 

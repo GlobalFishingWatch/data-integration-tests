@@ -25,7 +25,7 @@ import io
 import logging
 import sys
 import types
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -69,6 +69,8 @@ SIZING_TOKENS = ["--worker_machine_type=n2-standard-8", "--disk_size_gb=100"]
 E2_HIGHMEM_4 = WorkerSizing("e2-highmem-4", 50)
 E2_STANDARD_4 = WorkerSizing("e2-standard-4", 50)
 GAPS_DAILY = WorkerSizing("e2-custom-2-3072", 25)
+#: Production's backfill sizing, the default for jobs of BACKFILL_SIZING_MIN_DAYS or more.
+GAPS_BACKFILL = WorkerSizing("e2-highmem-2", 50)
 E2_HIGHMEM_4_TOKENS = ["--worker_machine_type=e2-highmem-4", "--disk_size_gb=50"]
 
 #: Every parser that takes the sizing flags: (parse_args, argv for its required flags).
@@ -575,8 +577,12 @@ def gaps_stack(monkeypatch):
 
 
 def _gaps_cfg(sizing=None):
+    return _gaps_cfg_window(date(2020, 1, 1), date(2020, 1, 2), sizing)
+
+
+def _gaps_cfg_window(start, end, sizing=None):
     return raw_gaps.make_config(
-        start=date(2020, 1, 1), end=date(2020, 1, 2), bq_in_messages="p.d.m",
+        start=start, end=end, bq_in_messages="p.d.m",
         bq_in_segments="p.d.s", bq_out_gaps="p.d.out", ssvids=(), min_gap_length=1.0,
         n_hours_before=12, window_period_d=2, filter_good_seg=True, skip_open_gaps=False,
         service_account="sa", bq_temp_dataset=None, dataflow_region="us-central1",
@@ -651,13 +657,17 @@ def _ctx():
     (gaps_modes, ["--modes", "1_bf"]),
     (gaps_outage, ["--no-pin"]),
 ])
-@pytest.mark.parametrize("cli, expected, hinted", [
-    ([], GAPS_DAILY, True),
-    (["--disk-size-gb", "40"], WorkerSizing("e2-custom-2-3072", 40), True),
-    (SIZING_ARGV, WorkerSizing("n2-standard-8", 100), False),
+@pytest.mark.parametrize("cli, cli_sizing, daily, backfill, hinted", [
+    ([], WorkerSizing(), GAPS_DAILY, GAPS_BACKFILL, True),
+    (["--disk-size-gb", "40"], WorkerSizing(disk_size_gb=40),
+     WorkerSizing("e2-custom-2-3072", 40), WorkerSizing("e2-highmem-2", 40), True),
+    (SIZING_ARGV, WorkerSizing("n2-standard-8", 100),
+     WorkerSizing("n2-standard-8", 100), WorkerSizing("n2-standard-8", 100), False),
 ])
-def test_gaps_main_threads_the_sizing_into_every_stage(module, argv, cli, expected, hinted,
-                                                       caplog):
+def test_gaps_main_threads_the_sizing_into_every_stage(module, argv, cli, cli_sizing, daily,
+                                                       backfill, hinted, caplog):
+    """The base config carries the explicit flags only; each job resolves its
+    default by its length (raw_gaps.default_sizing_for)."""
     caplog.set_level(logging.INFO)
     seen = []
     with (
@@ -669,8 +679,25 @@ def test_gaps_main_threads_the_sizing_into_every_stage(module, argv, cli, expect
         assert module.main(["--experiment-id", "exp", "--skip-comparisons", *argv, *cli]) == 0
 
     assert seen
-    assert all(kwargs["base_cfg"]["worker_sizing"] == expected for kwargs in seen)
+    assert all(kwargs["base_cfg"]["worker_sizing"] == cli_sizing for kwargs in seen)
+    assert raw_gaps.sizing_for_job(date(2020, 1, 1), date(2020, 1, 5), cli_sizing) == daily
+    assert raw_gaps.sizing_for_job(date(2020, 1, 1), date(2021, 1, 1), cli_sizing) == backfill
     assert bool(_hints(caplog)) is hinted
+
+
+@pytest.mark.parametrize("days, expected", [
+    (1, GAPS_DAILY),
+    (raw_gaps.BACKFILL_SIZING_MIN_DAYS - 1, GAPS_DAILY),
+    (raw_gaps.BACKFILL_SIZING_MIN_DAYS, GAPS_BACKFILL),
+    (366, GAPS_BACKFILL),
+])
+def test_gaps_job_default_sizing_follows_the_job_length(days, expected):
+    """Owner decision 2026-12-02: full-year jobs failed on the daily sizing
+    (Cloud Build 06b2c285) and passed on production's backfill sizing."""
+    start = date(2020, 1, 1)
+    assert raw_gaps.default_sizing_for(start, start + timedelta(days=days)) == expected
+    cfg = _gaps_cfg_window(start, start + timedelta(days=days))
+    assert cfg.worker_sizing == expected
 
 
 # --------------------------------------------------------------------------

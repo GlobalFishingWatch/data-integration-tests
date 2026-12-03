@@ -14,6 +14,7 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
   - Each mode's output is a latest-state view (`three_way_<suffix>_<mode>`, `outage_<suffix>_<mode>`) over `<view>_versioned`. The comparison reads the views; there is no `_last_versions` view any more. The run cache records view and table, so `make dit-cancel` drops both.
   - Passed explicitly: `--eval-last`, `--open-gaps-start-date 2012-01-01`, `--versioned-suffix versioned`, `--good-seg-stabilization-days 0`. `--min-gap-length` stays 1 by default (production: 4).
   - Labels are required by pipe-gaps; DIT's run labels go on the Dataflow job and on every BigQuery read job.
+- **pipe-gaps worker sizing depends on the job's length** (`raw_gaps.default_sizing_for`): jobs of 8 days or more default to e2-highmem-2 / 50 GB, production's backfill sizing; shorter jobs keep e2-custom-2-3072 / 25 GB, its daily sizing. `--worker-machine-type` / `--disk-size-gb` still win, field by field, for every job, and `--dry-run` shows each job's sizing. A stopgap until the pipeline repositories define configurations per workload.
 - **`PIPE_GAPS_BEAM_VERSION` 2.71.0 → 2.76.0** (`Makefile`), v0.17.1's pin. Applies to `make install-pipe-gaps*`, `make install-all` and `make dit-cloud PIPELINE=pipe-gaps`. Recreate a laptop venv that holds pipe-gaps.
 - **`dit.runners.dataflow` passes the temp dataset through the DAG factory's `read_from_bigquery_kwargs` property**, and refuses (`TypeError`) a factory without one, where it overrode `read_from_bigquery_factory` before.
 - **`dit.bq.query_for_restricted_ssvids` reads the table it is given, with no suffix**: `mode_equivalence.py` passes `1_bf`'s latest-state view. Before, it appended `_last_versions` to the name and read that view; a caller that still passes a table name now reads the table, all versions of each gap.
@@ -27,7 +28,7 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 #### Verified
 - **Mode equivalence on the staging cohort, 2020, on Dataflow** (Cloud Build `92ef74c8`, 2026-12-02): 11 jobs, all three comparisons IDENTICAL, 40,125 gaps each. No `beam_temp_dataset_*` was created, so the temp-dataset hook works. The open-gap hand-over between daily jobs agrees with the single backfill.
-- **Full-year jobs need more memory than the default sizing.** On the default e2-custom-2-3072 (3 GB, production's daily sizing), the full-year `1_bf` and `3_bftruncate` jobs failed with worker timeouts (build `06b2c285`). Pass `--worker-machine-type e2-highmem-2 --disk-size-gb 50`, production's backfill sizing, for full-year runs.
+- **Full-year jobs need more memory than the daily sizing.** On e2-custom-2-3072 (3 GB, production's daily sizing), the full-year `1_bf` and `3_bftruncate` jobs failed with worker timeouts (build `06b2c285`); on e2-highmem-2 / 50 GB they passed (build `92ef74c8`).
 
 ### 2026-11-25: documentation rewrite
 

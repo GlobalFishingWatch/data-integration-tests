@@ -94,8 +94,10 @@ from dit.job_names import make_job_name
 from dit.runners import dataflow as dit_dataflow
 from dit.runners import docker as dit_docker
 from dit.workflow import (
+    UNSET_WORKER_SIZING,
     WorkerSizing,
     max_num_workers_options,
+    resolve_worker_sizing,
     worker_sizing_options,
 )
 
@@ -170,6 +172,44 @@ GOOD_SEG_STABILIZATION_DAYS = 0
 # default and replaces it, rather than sitting beside it.
 DEFAULT_WORKER_SIZING = WorkerSizing(machine_type="e2-custom-2-3072", disk_size_gb=25)
 STEP_WORKER_SIZING = {STEP_NAME: DEFAULT_WORKER_SIZING}
+
+# Jobs of BACKFILL_SIZING_MIN_DAYS or more default to production's backfill
+# sizing instead (owner decision 2026-12-02): e2-highmem-2 with 50 GB, the
+# values core.ais.v5.backfill chose for data from 2025 on. Why: on 2026-12-02
+# the full-year jobs of a staging mode-equivalence run failed on the daily
+# sizing (3 GB per worker; worker timeouts at ProcessBoundaries after VM
+# watchdog resets, Cloud Build 06b2c285) and passed on this one (92ef74c8).
+# A stopgap until the pipeline repositories define their own configurations
+# per workload; the AIS v5 DAG now sizes its stages by data volume too.
+# Explicit --worker-machine-type / --disk-size-gb still win, field by field,
+# for every job.
+BACKFILL_WORKER_SIZING = WorkerSizing(machine_type="e2-highmem-2", disk_size_gb=50)
+BACKFILL_SIZING_MIN_DAYS = 8
+
+
+def default_sizing_for(start: date, end: date) -> WorkerSizing:
+    """The default sizing of a job over ``[start, end)``: the backfill sizing
+    from ``BACKFILL_SIZING_MIN_DAYS`` days on, the daily one below. Pure."""
+    return (
+        BACKFILL_WORKER_SIZING if (end - start).days >= BACKFILL_SIZING_MIN_DAYS
+        else DEFAULT_WORKER_SIZING
+    )
+
+
+def sizing_for_job(start: date, end: date, cli: WorkerSizing) -> WorkerSizing:
+    """A job's sizing: the explicit flags (``cli``) over the job's default,
+    field by field. Pure."""
+    return resolve_worker_sizing(cli, default_sizing_for(start, end))
+
+
+def describe_default_sizings(cli: WorkerSizing) -> dict[str, WorkerSizing]:
+    """The resolved sizing per job length, for the run log and the cost hint."""
+    return {
+        f"jobs under {BACKFILL_SIZING_MIN_DAYS} days": resolve_worker_sizing(
+            cli, DEFAULT_WORKER_SIZING),
+        f"jobs of {BACKFILL_SIZING_MIN_DAYS} days or more": resolve_worker_sizing(
+            cli, BACKFILL_WORKER_SIZING),
+    }
 GFW_COMMON_MACHINE_TYPE_OPTION = "--machine_type"
 
 #: The attributes of a job's namespace that only the runner reads. They are
@@ -322,6 +362,10 @@ def make_config(
 ) -> SimpleNamespace:
     """The namespace of one raw-gaps job over ``[start, end)``.
 
+    ``worker_sizing`` holds only the EXPLICIT sizing flags (unset fields are
+    ``None``). Each field left unset takes the job's default, which depends on
+    its length (:func:`default_sizing_for`).
+
     Its pipeline attributes are ``RawGapsConfig`` fields by name, so the
     Dataflow path builds the config from it directly; the docker path writes
     the same values as CLI flags (:func:`cfg_to_cli_flags`). ``bq_out_gaps``
@@ -362,7 +406,7 @@ def make_config(
     # Runner-only: emitted by run_pipeline (Dataflow only), stripped before
     # RawGapsConfig.from_namespace in build_pipeline_for.
     cfg.max_num_workers = max_num_workers
-    cfg.worker_sizing = DEFAULT_WORKER_SIZING if worker_sizing is None else worker_sizing
+    cfg.worker_sizing = sizing_for_job(start, end, worker_sizing or UNSET_WORKER_SIZING)
     return cfg
 
 

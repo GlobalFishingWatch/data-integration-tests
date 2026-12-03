@@ -487,7 +487,8 @@ def _base_cfg(args: argparse.Namespace, *, labels: Sequence[str]) -> dict[str, A
         worker_image=args.worker_image or None,
         labels=list(labels),
         max_num_workers=args.max_num_workers,
-        worker_sizing=args.worker_sizing,
+        # Explicit flags only: each job resolves its default by its length.
+        worker_sizing=args.cli_worker_sizing,
     )
 
 
@@ -532,8 +533,9 @@ def _dry_run(args: argparse.Namespace) -> int:
                 job_name=_job_name(args.experiment_id, mode, i, len(windows)),
                 **({**base_cfg, "ssvids": restricted} if is_restricted else base_cfg),
             )
-            logger.info("  %d/%d [%s, %s)%s  %s", i, len(windows), job_start, job_end,
-                        " restricted ssvids" if is_restricted else "", cfg.job_name)
+            logger.info("  %d/%d [%s, %s)%s  %s  %s/%sGB", i, len(windows), job_start, job_end,
+                        " restricted ssvids" if is_restricted else "", cfg.job_name,
+                        cfg.worker_sizing.machine_type, cfg.worker_sizing.disk_size_gb)
             if check is not None and not (is_restricted and not args.restricted_ssvids):
                 check(cfg)
             n_jobs += 1
@@ -580,10 +582,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.info("experiment_id: %s", args.experiment_id)
     logger.info("Run suffix: %s", suffix)
     log_worker_caps({"every job": args.worker_cap})
-    log_worker_sizings({"every job": args.worker_sizing})
+    log_worker_sizings(raw_gaps.describe_default_sizings(args.cli_worker_sizing))
     if args.runner == "dataflow":
         log_production_sizing_hint(
-            args.cli_worker_sizing, {"every job": args.worker_sizing},
+            args.cli_worker_sizing, raw_gaps.describe_default_sizings(args.cli_worker_sizing),
             [args.source_messages, args.source_segments],
         )
 

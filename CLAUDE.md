@@ -100,6 +100,11 @@ Most-recent-first: prepend new entries above the existing ones. Each entry is on
   - No `beam_temp_dataset_*` was created in `world-fishing-827`, so Dataflow honours the temp-dataset hook.
   - The open-gap hand-over between the daily jobs agrees with the single backfill.
   - Same window and parameters as the SQL reference-gaps handover of 2026-11-27, which also counted 40,125 gaps. That is a count, not a row comparison.
+- **Worker sizing by job length (owner decision, 2026-12-02).**
+  - Jobs of 8 days or more now default to the backfill sizing, e2-highmem-2 / 50 GB (`raw_gaps.default_sizing_for`, `BACKFILL_SIZING_MIN_DAYS`). Shorter jobs keep the daily one.
+  - Explicit flags win, field by field, for every job.
+  - A stopgap until the pipeline repositories define configurations per workload.
+  - The base config now carries the explicit flags only (`args.cli_worker_sizing`), and `make_config` resolves each job's default.
 - **Failed modes are now recorded.** The first run's two failed modes had written no `dit_runs` row, so `make dit-cancel` could not find their versioned tables, which have no expiry. They were dropped by hand. Both workflows now pass `record_failures=raw_gaps.RECORDED_FAILURES` (`(Exception,)`) to `run_with_cache`. `cancel_run` deletes with `not_found_ok`, so a mode that failed before creating its tables costs nothing.
 - **Since then, the DAG moved on.** composer `origin/main` 38c57d3cc configures the AIS v5 DAG for pipe-gaps v0.18.0 (f1b744aeb, 2026-12-02). v0.18.0 removes `--eval-last` and needs Python 3.13 and Beam 2.78; DIT's venv and ditbox are 3.12. Following it is a separate step.
 
