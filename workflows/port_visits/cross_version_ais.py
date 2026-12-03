@@ -222,6 +222,13 @@ class ProductionTarget:
     deployed_version: str
     worker_machine_type: str
     disk_size_gb: int
+    #: The first day (UTC) on which a production job is taken to have read
+    #: ``segment_info_table``, and the table production read before it. A
+    #: baseline for a job that started earlier is refused
+    #: (:func:`segment_info_cutover_problem`): it would pin another lineage
+    #: than production read. ``None``: no cutover.
+    segment_info_since: Optional[date] = None
+    segment_info_before: Optional[str] = None
 
     def job_name(self, production_date: date) -> str:
         return f"{self.job_name_prefix}{production_date:%Y%m%d}"
@@ -239,13 +246,33 @@ class ProductionTarget:
 #: dags/core/ais/v5.py (project, tables, Versions.ANCHORAGES = v5.0.1, history
 #: start) and gfw/pipes/core/anchorages/v5.py (PortVisitsConfig: the
 #: port-visits task runs over [2012-01-01, D+1), a full load; the pipeline
-#: writes it with WRITE_TRUNCATE). Worker sizing from the rendered snapshot
-#: tests/render_dags/snapshots/core_ais_v5.py, task
-#: port_visits.detect_port_visits (--worker_machine_type=e2-highmem-4,
-#: --disk_size_gb=50): PortVisitsConfig.worker_machine_type in
-#: gfw/pipes/core/anchorages/v5.py and DataflowConfig.disk_size_gb in
-#: gfw/common/config/dataflow.py. composer_drift.py checks every field against
-#: the snapshot.
+#: writes it with WRITE_TRUNCATE). Updated from origin/main 38c57d3cc
+#: (2026-12-02):
+#:
+#: * segment_info: the datalake table ``segments_v1.segment_info``, which
+#:   core.ais.v5 builds itself since composer PR #3175 (merged 2026-12-01: the
+#:   DAG runs the segmenter, and port visits reads
+#:   ``segment_config.outputs.segment_info``). Before, the v3 table in
+#:   ``global-fishing-watch.pipe_ais_v3_published``. Table metadata, read
+#:   2026-12-03: the datalake table was created 2026-12-01 and last modified
+#:   2026-12-03; the v3 table was last modified 2026-12-01.
+#:   ``segment_info_since`` is 2026-12-02. Production's job history
+#:   (``world-fishing-827.tech_dq_monitoring.v_all_gcp_projects_queries``,
+#:   query jobs labelled airflow_dag_id=core-ais-v5 and
+#:   stage=port_visits--v5-0-1 that reference a segment_info table, read
+#:   2026-12-03): the daily jobs of 2026-11-29 03:24, 11-30 03:53 and 12-01
+#:   03:56 UTC read the v3 table; an extra run on 2026-12-01 22:39 UTC and the
+#:   daily jobs of 12-02 03:33 and 12-03 03:27 UTC read the datalake table. So
+#:   the date is right for every daily job and refuses only the extra run of
+#:   12-01 22:39, which errs on the safe side.
+#: * Worker sizing: core.ais.v5 gives port visits ``DataVolume.MEDIUM``, so
+#:   PortVisitsTaskConfig.machine_types[MEDIUM], e2-custom-4-10752 (composer PR
+#:   #3172; the rendered snapshot tests/render_dags/snapshots/core_ais_v5.py,
+#:   task port_visits.detect_port_visits, passes
+#:   --worker_machine_type=e2-custom-4-10752 --disk_size_gb=50). Before,
+#:   PortVisitsConfig.worker_machine_type, e2-highmem-4.
+#:
+#: composer_drift.py checks every field against the snapshot.
 PRODUCTION_TARGETS = {
     target.name: target
     for target in (
@@ -256,15 +283,43 @@ PRODUCTION_TARGETS = {
             job_name_prefix="core-ais-v5--port-visits-detect-port-visits--",
             output_table="gfw-int-ais-datalake.port_visits_v1.port_visits",
             thinned_table="gfw-int-ais-datalake.port_visits_v1.raw_port_events",
-            segment_info_table="global-fishing-watch.pipe_ais_v3_published.segment_info",
+            segment_info_table="gfw-int-ais-datalake.segments_v1.segment_info",
             segs_activity_table="gfw-int-ais-datalake.summarized_positions_v1.segs_activity",
             history_start=date(2012, 1, 1),
             deployed_version="pipe-anchorages v5.0.1",
-            worker_machine_type="e2-highmem-4",
+            worker_machine_type="e2-custom-4-10752",
             disk_size_gb=50,
+            segment_info_since=date(2026, 12, 2),
+            segment_info_before="global-fishing-watch.pipe_ais_v3_published.segment_info",
         ),
     )
 }
+
+
+def segment_info_cutover_problem(
+    target: ProductionTarget, inputs_as_of: datetime,
+) -> Optional[str]:
+    """Why a baseline of the production job that read its inputs at
+    ``inputs_as_of`` cannot use ``target``, or ``None``. Pure.
+
+    The target names the ``segment_info`` table production reads since
+    ``target.segment_info_since``; a job that started earlier read
+    ``target.segment_info_before``. Pinning the newer table as of the earlier
+    moment would be another lineage than production's, or a time-travel read
+    from before the table existed."""
+    since = target.segment_info_since
+    started = inputs_as_of.astimezone(timezone.utc)
+    if since is None or started.date() >= since:
+        return None
+    return (
+        f"error: production's job started at {started.isoformat()}, before "
+        f"{since.isoformat()}, when target {target.name} starts reading segment_info "
+        f"from {target.segment_info_table}. Production read "
+        f"{target.segment_info_before or 'another table'} until then, so a baseline of "
+        f"this job would not pin the lineage production read. Pick a --production-date "
+        f"whose job started on or after {since.isoformat()}; no target describes the "
+        f"earlier lineage."
+    )
 
 
 # --------------------------------------------------------------------------
@@ -761,6 +816,11 @@ def _pin_production(args: argparse.Namespace, target: ProductionTarget) -> _Pinn
     the job's end, as time-travel views (no copies), after checking both stay
     readable for the run and that no input changed during production's run."""
     inputs_as_of, output_as_of = _production_times(args, target)
+    # Before any time-travel check or pin: a job from before the target's
+    # segment_info cutover read another table.
+    problem = segment_info_cutover_problem(target, inputs_as_of)
+    if problem:
+        raise SystemExit(problem)
     specs = [
         dataclasses.replace(spec, role=_PRODUCTION_INPUT_ROLE) for spec in _pin_specs(args)
     ]

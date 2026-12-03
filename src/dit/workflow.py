@@ -492,6 +492,39 @@ def log_production_sizing_hint(
         logger.warning(hint)
 
 
+def long_job_memory_hint(
+    cli: WorkerSizing,
+    *,
+    step: str,
+    sizing: WorkerSizing,
+    data_sources: Sequence[str | None],
+    longest_job_days: int,
+    sized_for_days: int,
+    suggested_machine_type: str,
+) -> str | None:
+    """The warning for a job longer than its mirrored machine type was sized
+    for, on data outside the staging cohort, or ``None``. Pure.
+
+    The opposite case of :func:`production_sizing_hint`: production sizes some
+    steps for its daily job (``sized_for_days`` days), and a DIT job over more
+    days of production-scale data may need more memory. It fires when
+    ``step``'s machine type is its mirrored default (``cli`` sets none and
+    ``sizing`` does), a table of ``data_sources`` is not in the staging cohort
+    (``None`` entries are ignored), and ``longest_job_days`` exceeds
+    ``sized_for_days``."""
+    outside = sorted({s for s in data_sources if s and not is_staging_source(s)})
+    if (cli.machine_type is not None or sizing.machine_type is None or not outside
+            or longest_job_days <= sized_for_days):
+        return None
+    return (
+        f"memory hint: {step} runs a job of {longest_job_days} days on data outside the "
+        f"staging cohort ({outside[0]}) on {sizing.machine_type}, the machine type mirrored "
+        f"from production's daily run, which is sized for {sized_for_days} day(s). "
+        f"Consider {WORKER_MACHINE_TYPE_FLAG} {suggested_machine_type}, production's "
+        f"choice for longer jobs. Output does not depend on it."
+    )
+
+
 # --------------------------------------------------------------------------
 # (a4) DirectRunner for short jobs of a Dataflow run (owner request, 2026-11-24)
 # --------------------------------------------------------------------------

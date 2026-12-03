@@ -29,6 +29,18 @@ names, worker cap, image) and the accepted ones (:data:`ACCEPTED_DIFFERENCES`,
 and :data:`THIN_ACCEPTED_DIFFERENCES` for step 1 only). Spellings that mean the
 same value are compared as one (:data:`EQUIVALENT_VALUES`).
 
+The target's tables configure step 2 only; step 1 runs on DIT's default
+messages table, the staging cohort. So step 2's ``--bq-in-segment-info`` is the
+target's table, not the cohort's ``segment_info`` that a default run reads, and
+needs no accepted difference: when production moves it (as on 2026-12-01, to the
+datalake table), the target follows.
+
+The target mirrors the daily DAG ``core.ais.v5``, worker sizing included (data
+volume MEDIUM since composer PR #3172). ``--snapshot core_ais_v5_backfill``
+reports what differs in the backfill DAG: the job-name prefix (a separate DAG)
+and the machine type of both steps, e2-highmem-4 (HIGH). Run at composer
+38c57d3cc on 2026-12-03; both are expected (``ais.STEP_WORKER_SIZING``).
+
 Exit code: 0 when nothing differs beyond the expected differences, 1 otherwise,
 2 when the snapshot or a task cannot be read. Mismatches are for the workflow
 owner to judge; this check never edits ``ProductionTarget`` or the argv builders.
@@ -177,6 +189,16 @@ def _describe_date(value: composer.Templated) -> str:
     if value.constants:
         return "constant, not derived from the run's interval"
     return "derived from the run's interval" if "{" in value.text else ""
+
+
+#: ``ProductionTarget`` fields with no counterpart in the rendered DAG, and why.
+#: Every other field is checked (a test holds the two lists together).
+UNCHECKED_TARGET_FIELDS = {
+    "name": "DIT's own name for the target",
+    "segment_info_since": "history: when production started reading segment_info_table; "
+                          "a snapshot shows one run, not when its configuration changed",
+    "segment_info_before": "history: the segment_info table production read before then",
+}
 
 
 def production_target_checks(

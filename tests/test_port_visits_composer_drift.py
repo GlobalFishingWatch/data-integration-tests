@@ -140,7 +140,8 @@ def test_every_target_field_matches_a_consistent_dag() -> None:
 
     assert [c.field for c in checks if not c.matches] == []
     assert {c.field for c in checks} == {
-        f.name for f in TARGET.__dataclass_fields__.values() if f.name != "name"
+        f.name for f in TARGET.__dataclass_fields__.values()
+        if f.name not in drift.UNCHECKED_TARGET_FIELDS
     }
 
 

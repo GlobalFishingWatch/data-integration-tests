@@ -72,6 +72,12 @@ GAPS_DAILY = WorkerSizing("e2-custom-2-3072", 25)
 #: Production's backfill sizing, the default for jobs of BACKFILL_SIZING_MIN_DAYS or more.
 GAPS_BACKFILL = WorkerSizing("e2-highmem-2", 50)
 E2_HIGHMEM_4_TOKENS = ["--worker_machine_type=e2-highmem-4", "--disk_size_gb=50"]
+#: Port visits mirrors production's daily AIS run (DataVolume.MEDIUM) per step, from
+#: composer-dags-production origin/main 38c57d3cc (PR #3172).
+PV_THIN = WorkerSizing("e2-custom-4-10496", 50)
+PV_VISITS = WorkerSizing("e2-custom-4-10752", 50)
+PV_THIN_TOKENS = ["--worker_machine_type=e2-custom-4-10496", "--disk_size_gb=50"]
+PV_VISITS_TOKENS = ["--worker_machine_type=e2-custom-4-10752", "--disk_size_gb=50"]
 
 #: Every parser that takes the sizing flags: (parse_args, argv for its required flags).
 PARSERS = {
@@ -264,6 +270,63 @@ def test_a_partial_override_still_hints_about_the_mirrored_field():
     assert hint is not None and "e2-highmem-4" in hint
 
 
+def _memory_hint(cli=WorkerSizing(), sizing=PV_THIN, sources=(PROD_TABLE,), days=366):
+    return dit_workflow.long_job_memory_hint(
+        cli, step="thin", sizing=sizing, data_sources=list(sources),
+        longest_job_days=days, sized_for_days=1, suggested_machine_type="e2-highmem-4",
+    )
+
+
+def test_memory_hint_for_a_long_job_on_production_data_on_the_mirrored_type():
+    hint = _memory_hint(sources=(None, STAGING_TABLE, PROD_TABLE))
+
+    assert hint is not None and hint.startswith("memory hint: thin runs a job of 366 days")
+    assert PROD_TABLE in hint and "e2-custom-4-10496" in hint
+    assert "--worker-machine-type e2-highmem-4" in hint
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"days": 1},                                    # a daily job: what the type is sized for
+    {"sources": (STAGING_TABLE,)},                  # the staging cohort
+    {"sources": (None,)},                           # nothing read
+    {"cli": WorkerSizing("e2-highmem-4", None)},    # machine type given
+    {"sizing": WorkerSizing(None, 50)},             # no mirrored machine type
+])
+def test_no_memory_hint_otherwise(kwargs):
+    assert _memory_hint(**kwargs) is None
+
+
+def test_a_disk_flag_alone_keeps_the_memory_hint():
+    assert _memory_hint(cli=WorkerSizing(None, 100)) is not None
+
+
+def _pv_args(*cli):
+    return port_visits.parse_args([*INFRA_ARGV, *cli])
+
+
+def test_port_visits_warns_for_a_long_step_1_job_on_production_messages():
+    hint = port_visits.step1_memory_hint(_pv_args("--source-messages-fqn", PROD_TABLE))
+
+    assert hint is not None and "runs a job of 366 days" in hint  # 1_bf over 2020
+    assert "e2-custom-4-10496" in hint and "--worker-machine-type e2-highmem-4" in hint
+
+
+@pytest.mark.parametrize("cli", [
+    [],                                                                   # staging messages
+    ["--source-messages-fqn", PROD_TABLE, "--worker-machine-type", "n2-standard-8"],
+    ["--source-messages-fqn", PROD_TABLE, "--runner", "docker"],
+    ["--source-messages-fqn", PROD_TABLE, "--steps", "thin_port_messages",
+     "--start", "2020-03-01", "--end", "2020-03-01", "--modes", "1_bf"],  # one day
+])
+def test_port_visits_memory_hint_stays_quiet_otherwise(cli):
+    assert port_visits.step1_memory_hint(_pv_args(*cli)) is None
+
+
+def test_port_visits_memory_hint_ignores_step_2_alone():
+    args = _pv_args("--steps", "port_visits", "--thinned-message-table", PROD_TABLE)
+    assert port_visits.step1_memory_hint(args) is None
+
+
 def test_the_hint_is_a_warning_and_nothing_more(caplog):
     caplog.set_level(logging.INFO, logger="dit.workflow")
     assert dit_workflow.log_production_sizing_hint(
@@ -294,20 +357,20 @@ def _port_visits_argvs(*cli):
 
 def test_port_visits_steps_mirror_production():
     assert port_visits.STEP_WORKER_SIZING == {
-        port_visits.STEP_THIN: E2_HIGHMEM_4, port_visits.STEP_VISITS: E2_HIGHMEM_4,
+        port_visits.STEP_THIN: PV_THIN, port_visits.STEP_VISITS: PV_VISITS,
     }
-    # The production-baseline target records the same sizing.
-    assert cross_version.PRODUCTION_TARGETS["ais-v5-datalake"].worker_sizing == E2_HIGHMEM_4
+    # The production-baseline target records the daily run's step-2 sizing.
+    assert cross_version.PRODUCTION_TARGETS["ais-v5-datalake"].worker_sizing == PV_VISITS
 
 
 def test_port_visits_dataflow_jobs_get_private_ips_and_production_sizing():
     argvs = _port_visits_argvs()
     assert len(argvs) == 2
-    for argv in argvs:
+    for argv, tokens in zip(argvs, (PV_THIN_TOKENS, PV_VISITS_TOKENS)):
         assert _ip_tokens(argv) == [NO_PUBLIC_IPS_OPTION]
         assert argv[argv.index("--subnetwork=net") + 1] == NO_PUBLIC_IPS_OPTION
         cap = argv.index("--max_num_workers=4")
-        assert argv[cap + 1:cap + 3] == E2_HIGHMEM_4_TOKENS
+        assert argv[cap + 1:cap + 3] == tokens
 
 
 def test_port_visits_direct_runner_gets_no_dataflow_options():
@@ -321,8 +384,9 @@ def test_port_visits_flags_override_production_field_by_field():
         assert argv[cap + 1:cap + 3] == SIZING_TOKENS
     only_disk = _port_visits_argvs("--disk-size-gb", "60")
     assert [_sizing_tokens(argv) for argv in only_disk] == [
-        ["--worker_machine_type=e2-highmem-4", "--disk_size_gb=60"]
-    ] * 2
+        ["--worker_machine_type=e2-custom-4-10496", "--disk_size_gb=60"],
+        ["--worker_machine_type=e2-custom-4-10752", "--disk_size_gb=60"],
+    ]
 
 
 def _port_visits_main(*cli):
@@ -707,8 +771,8 @@ def test_gaps_job_default_sizing_follows_the_job_length(days, expected):
 @pytest.mark.parametrize("argv, expected", [
     (CROSS_VERSION_ARGV, WorkerSizing()),  # each binding's ais.py default applies
     ([*CROSS_VERSION_ARGV, *SIZING_ARGV], WorkerSizing("n2-standard-8", 100)),
-    (PRODUCTION_ARGV, E2_HIGHMEM_4),
-    ([*PRODUCTION_ARGV, "--disk-size-gb", "100"], WorkerSizing("e2-highmem-4", 100)),
+    (PRODUCTION_ARGV, PV_VISITS),
+    ([*PRODUCTION_ARGV, "--disk-size-gb", "100"], WorkerSizing("e2-custom-4-10752", 100)),
     ([*PRODUCTION_ARGV, "--worker-machine-type", "n2-standard-8"],
      WorkerSizing("n2-standard-8", 50)),
     ([*PRODUCTION_ARGV, *SIZING_ARGV], WorkerSizing("n2-standard-8", 100)),
@@ -768,12 +832,15 @@ def _cross_version_main(argv):
 
 
 @pytest.mark.parametrize("argv, expected_tokens", [
-    (CROSS_VERSION_ARGV, E2_HIGHMEM_4_TOKENS),  # ais.py's own production default
+    # ais.py's own production default, per step (thin, visits)
+    (CROSS_VERSION_ARGV, [PV_THIN_TOKENS, PV_VISITS_TOKENS]),
     ([*CROSS_VERSION_ARGV, "--disk-size-gb", "20"],
-     ["--worker_machine_type=e2-highmem-4", "--disk_size_gb=20"]),
-    (PRODUCTION_ARGV, E2_HIGHMEM_4_TOKENS),
+     [["--worker_machine_type=e2-custom-4-10496", "--disk_size_gb=20"],
+      ["--worker_machine_type=e2-custom-4-10752", "--disk_size_gb=20"]]),
+    # The production baseline runs step 2 only, on the target's sizing
+    (PRODUCTION_ARGV, [PV_VISITS_TOKENS]),
     ([*PRODUCTION_ARGV, "--disk-size-gb", "100"],
-     ["--worker_machine_type=e2-highmem-4", "--disk_size_gb=100"]),
+     [["--worker_machine_type=e2-custom-4-10752", "--disk_size_gb=100"]]),
 ])
 def test_every_binding_runs_on_the_resolved_sizing(argv, expected_tokens, caplog):
     """Through main(): the binding's ais.py argv, parsed by ais.py, emits the
@@ -781,10 +848,10 @@ def test_every_binding_runs_on_the_resolved_sizing(argv, expected_tokens, caplog
     caplog.set_level(logging.INFO, logger="dit.workflow")
     argvs = _port_visits_argvs(*_cross_version_main(argv))
 
-    assert len(argvs) == (1 if "--baseline-production" in argv else 2)
-    for step_argv in argvs:
+    assert len(argvs) == len(expected_tokens)
+    for step_argv, tokens in zip(argvs, expected_tokens):
         assert _ip_tokens(step_argv) == [NO_PUBLIC_IPS_OPTION]
-        assert _sizing_tokens(step_argv) == expected_tokens
+        assert _sizing_tokens(step_argv) == tokens
     assert any(m.startswith("Dataflow worker sizing: every binding's") for m in caplog.messages)
 
 
