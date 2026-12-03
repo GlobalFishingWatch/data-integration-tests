@@ -306,11 +306,13 @@ from dit.workflow import (
     WorkerSizing,
     add_experiment_id_arg,
     add_max_num_workers_arg,
+    add_output_expiration_arg,
     add_worker_sizing_args,
     log_production_sizing_hint,
     log_worker_caps,
     log_worker_sizings,
     max_num_workers_options,
+    outputs_expire,
     resolve_run_context,
     resolve_worker_sizing,
     worker_cap,
@@ -672,6 +674,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help="pipe-segment checkout used for git worktrees.")
     p.add_argument("--dest-dataset", default=DEFAULT_DEST_DATASET,
                    help="BQ dataset holding the output tables produced by each binding's run.")
+    add_output_expiration_arg(p)
     p.add_argument("--reuse-pin", default=None, metavar="STAMP",
                    help="Reuse the pinned copy of an earlier run with the same --experiment-id, "
                         "--date-range and source instead of copying again. STAMP is the pin "
@@ -1950,15 +1953,25 @@ def _run_binding(
     suffix: str,
     binding: adjust.BindingInfo | None = None,
     pinned_inputs: Mapping[str, str] | None = None,
+    outputs: Sequence[str] | None = None,
 ) -> int:
     """Run one binding's steps in a worktree of its ref.
 
     ``binding`` is what the adjustment rules know about the binding (``main``
     reads it from the ref's own source); ``pinned_inputs`` the pinned copy of
     each of its inputs by role. Both default to what a run without
-    adjustments needs: see :func:`_step_argvs`.
+    adjustments needs: see :func:`_step_argvs`. ``outputs`` are the tables
+    the binding writes, which expire together once its steps are done;
+    ``main`` passes them from the adjusted interface it already built
+    (:func:`_sides`), and a caller that does not gets the offline interface's.
     """
     binding = binding or _binding_info(args, name)
+    if outputs is None:
+        outputs = [
+            output.table for output in _adjusted(
+                args, binding_name=name, suffix=suffix, worker_image=None, binding=binding,
+            ).interface.outputs
+        ]
     requested_image = _binding_image(args, name)
     worktree_dir = tempfile.mkdtemp(prefix=f"dit-pipe-segment-{name}-")
     try:
@@ -2008,16 +2021,20 @@ def _run_binding(
             pinned=pinned, worker_image=image_tag,
             binding=binding, pinned_inputs=pinned_inputs,
         )
-        for step, cli_args in argvs.items():
-            rc = _run_pipe_subcommand(
-                worktree_dir=worktree_dir, binding_name=name,
-                image_tag=image_tag, cli_args=cli_args,
-                build_from_source=args.build_from_source,
-                bq_temp_dataset=args.bq_temp_dataset,
-            )
-            if rc != 0:
-                logger.error("[%s] %s step failed with rc=%d", name, step, rc)
-                return rc
+        # The binding's tables are one record: they expire together once its
+        # last step is done, or failed.
+        with outputs_expire(outputs, days=getattr(args, "output_expiration_days", None),
+                            label=name):
+            for step, cli_args in argvs.items():
+                rc = _run_pipe_subcommand(
+                    worktree_dir=worktree_dir, binding_name=name,
+                    image_tag=image_tag, cli_args=cli_args,
+                    build_from_source=args.build_from_source,
+                    bq_temp_dataset=args.bq_temp_dataset,
+                )
+                if rc != 0:
+                    logger.error("[%s] %s step failed with rc=%d", name, step, rc)
+                    return rc
 
         return 0
     finally:
@@ -2346,6 +2363,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             suffix=suffix_by_binding[name],
             binding=sides[name].binding,
             pinned_inputs=pinned_inputs,
+            outputs=[output.table for output in interfaces[name].outputs],
         )
         rc_by_binding[name] = rc
 

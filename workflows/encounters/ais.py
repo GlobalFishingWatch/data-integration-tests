@@ -132,6 +132,7 @@ from dit.workflow import (
     log_worker_caps,
     log_worker_sizings,
     max_num_workers_options,
+    outputs_expire,
     parse_modes,
     resolve_run_context,
     resolve_worker_sizing,
@@ -906,18 +907,25 @@ def run(
         if skipped:
             logger.info("--modes: running %s; skipping %s",
                         ",".join(args.modes), ",".join(skipped))
+
+        def run_mode(mode: str) -> None:
+            # A mode's raw and merged tables are one record: they expire
+            # together once the mode's last job is done, or failed.
+            with outputs_expire([raw_fqns[mode], merged_fqns[mode]],
+                                days=getattr(args, "output_expiration_days", None),
+                                label=mode):
+                _execs_by_mode[mode](args, suffix)
+
         if args.parallel:
             with concurrent.futures.ThreadPoolExecutor(
                 max_workers=len(args.modes)
             ) as pool:
-                futures = {
-                    pool.submit(_execs_by_mode[m], args, suffix): m for m in args.modes
-                }
+                futures = {pool.submit(run_mode, m): m for m in args.modes}
                 for fut in concurrent.futures.as_completed(futures):
                     fut.result()  # re-raise
         else:
             for m in args.modes:
-                _execs_by_mode[m](args, suffix)
+                run_mode(m)
 
     if args.skip_comparisons:
         return 0

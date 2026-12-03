@@ -805,22 +805,28 @@ def run_variant(
 ) -> None:
     """Run ``variant``'s jobs one after the other. Each job reads what the
     jobs before it wrote, so the first failure ends the variant
-    (``SystemExit``)."""
+    (``SystemExit``). The variant's three tables are one record: they expire
+    together once its last job is done, or failed
+    (``dit.workflow.outputs_expire``)."""
     start, end = args.date_range
     image_tag, _ = variant_images(args, variant)
-    for job in plan_jobs(variant, start, end, args.tail_days):
-        logger.info("%s", describe_job(args, job, suffix=suffix))
-        rc = dit_docker.run(
-            image_tag,
-            segment_argv(args, job, suffix=suffix, pinned=pinned),
-            **_docker_run_kwargs(args, variant),
-        )
-        if rc != 0:
-            raise SystemExit(
-                f"segment failed (rc={rc}): {variant.label} job {job.iteration}/{job.total} "
-                f"[{job.start}, {job.end}]. The variant's later jobs were not run; its "
-                f"tables hold the days written so far."
+    with dit_workflow.outputs_expire(
+        list(_tables(args, suffix, variant).values()),
+        days=getattr(args, "output_expiration_days", None), label=variant.label,
+    ):
+        for job in plan_jobs(variant, start, end, args.tail_days):
+            logger.info("%s", describe_job(args, job, suffix=suffix))
+            rc = dit_docker.run(
+                image_tag,
+                segment_argv(args, job, suffix=suffix, pinned=pinned),
+                **_docker_run_kwargs(args, variant),
             )
+            if rc != 0:
+                raise SystemExit(
+                    f"segment failed (rc={rc}): {variant.label} job "
+                    f"{job.iteration}/{job.total} [{job.start}, {job.end}]. The variant's "
+                    f"later jobs were not run; its tables hold the days written so far."
+                )
 
 
 def nonempty_tables(fqns: Sequence[str], *, project: str = PROJECT) -> list[str]:

@@ -197,6 +197,8 @@ def snapshot_dataset(
 
 **View sources (2026-11-19, PIPELINE-4705).** BigQuery refuses `LIKE` on a view, so `pin_source_into_experiment` reads the source's type and copies a view with a plain `CREATE TABLE <dest> [PARTITION BY …] OPTIONS(…) AS SELECT * FROM <view> WHERE <predicate>`. Everything else is as for a table: name, labels, description, expiration, dry-run cap, `maximum_bytes_billed`. A whole copy of a view has no partitioning or clustering. A windowed copy is partitioned by month on the window column (TIMESTAMP, DATE or DATETIME; anything else is refused), so date-filtered readers still prune.
 
+**Output expiry (2026-12-03, owner decision).** `output_expiration_days(sizes, *, by_size=OUTPUT_EXPIRATION_BY_SIZE, default=DEFAULT_OUTPUT_EXPIRATION_DAYS) -> int` (pure: more than 1 TiB, 7 days; else 30) and `set_output_expiration(fqns, *, days=None, now=None, client=None, project=…, dataset=EXPIRY_DATASET) -> OutputExpiration`: one expiry for every output of a run record, chosen by its largest table (views not counted) or fixed by `days`, set with `update_table(table, ["expires"])`. Only names in `dataset` (`world-fishing-827.tech_great_expectations`) are touched; the rest are reported as `outside`. Each table on its own: missing (at the read or the update) skipped, a precondition failure retried once after a fresh read, any other error reported in `failed`. Workflows call it through `dit.workflow.expire_outputs` / `outputs_expire`, which make it best effort, and `run_with_cache` applies it before writing the row (`output_expiration_days=`). Design and trade-offs: CLAUDE.md Plan changelog, 2026-12-03; behaviour: [`framework.md`](framework.md) § 6, "Output expiry".
+
 ### `dit.dates`
 
 ```python

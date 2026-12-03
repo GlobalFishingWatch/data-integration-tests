@@ -6,6 +6,28 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-03: every output table expires
+
+Owner decision of 2026-12-03. Nothing ran: no BigQuery write, no `update_table` against a real table.
+
+#### Added
+- **Every output table a run writes gets an expiry.** Per run record, the largest table among its outputs chooses: more than 1 TiB, 7 days; anything else, 30 days. Every output of the record, views included, gets the same expiry, so a view never outlives its table. Set once the record's tables are written, whether the run succeeded or failed. The thresholds are one table, `dit.bq.OUTPUT_EXPIRATION_BY_SIZE`; the rule is `dit.bq.output_expiration_days`, the setter `dit.bq.set_output_expiration`.
+- **`--output-expiration-days N`** (N ≥ 1) replaces the rule for a run. On every workflow that writes outputs (through `dit.workflow.add_dataset_args`, and on `pipe_segment/identity_match_key.py`); the cross-version wrappers pass it to their bindings. In no cache key.
+- **`dit.workflow.expire_outputs`** (best effort: a failure is a warning, never an error) and **`dit.workflow.outputs_expire`** (a context manager that sets the expiry after its block, success or not), for workflows that write outside the run cache.
+- **Only tables in `world-fishing-827.tech_great_expectations` get an expiry** (`dit.bq.EXPIRY_DATASET`). An output name is `--dest-dataset` plus a suffix the user may choose, so elsewhere it could be an existing table that is not DIT's. Any other name is skipped with a warning, neither read nor changed, and the run goes on. A run into a personal scratch dataset therefore gets no expiry from DIT; such datasets usually have their own.
+- **One table at a time.** A table that cannot get the expiry (a 403, a second precondition failure) is named in a warning and the record's other tables still get it. A precondition failure (the table changed since it was read) is retried once after a fresh read; a table dropped before its update is skipped like a missing one. The log names every table that got the expiry and every one that did not.
+
+#### Changed
+- **`dit.workflow.run_with_cache` sets the expiry** after the execution, success or failure, and before the row is written, so the row's `expires_at` and the cache's TTL are the tables' lifetime (one day before, the fallback of `dit.cache.expires_at_for` when no output had an expiry). A cache hit leaves the existing expiry alone. New parameter `output_expiration_days`.
+- **The workflows without the run cache set it per record:** encounters (AIS and VMS) per mode, raw and merged tables; pipe-events fishing per mode, its merged and filtered tables, every slice's `_v<date>` tables and the two views (`mode_outputs`, names read at pipe-events v4.2.17); the segmenter's mode equivalence per variant; `identity_match_key.py` per binding.
+
+#### Unchanged, on purpose
+- Pinned input copies and views keep their own expiry (7 days by default).
+- Tables a pipeline creates under names DIT does not know (Beam's staging tables in `--bq-temp-dataset`) get none.
+
+#### Not verified
+- That `automated-testing@` may update tables in `tech_great_expectations`: it can create them there, and update is likely but not checked. A denied update is logged as a warning, per table, and that table keeps no expiry.
+
 ### 2026-12-03: port visits follows production's DAG of 2026-12-01/02
 
 Read from composer `origin/main` 38c57d3cc as data; nothing ran.

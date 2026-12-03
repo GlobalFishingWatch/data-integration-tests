@@ -127,6 +127,7 @@ from dit.workflow import (
     add_dataset_args,
     add_experiment_id_arg,
     add_modes_arg,
+    outputs_expire,
     parse_modes,
     resolve_run_context,
 )
@@ -554,6 +555,43 @@ def execute_bfd(args: argparse.Namespace, suffix: str) -> None:
                    iteration=i, total_iterations=total)
 
 
+def mode_slice_ends(args: argparse.Namespace, mode: str) -> list[date]:
+    """The exclusive end of each slice ``mode`` runs, in order. Pure; the same
+    arithmetic as ``execute_bf`` / ``execute_bfd`` / ``execute_bftruncate``."""
+    end = _parse_date(args.end)
+    daily_ends = _daily_slices(end, args.tail_days)
+    if mode == MODE_BF:
+        return [end]
+    if mode == MODE_BFD:
+        return [end - timedelta(days=args.tail_days), *daily_ends]
+    if mode == MODE_BFTRUNCATE:
+        return [end, *daily_ends]
+    raise ValueError(f"unknown mode {mode!r}")
+
+
+def mode_outputs(args: argparse.Namespace, suffix: str, mode: str) -> tuple[str, ...]:
+    """Every table and view a mode writes in ``--dest-dataset``. Pure.
+
+    Read at pipe-events v4.2.17 (the default image), ``git show`` only:
+    ``incremental_events`` keeps its incremental result in a ``_SESSION`` temp
+    table and merges it into ``<prefix>_<sfield>_merged``;
+    ``incremental_filter_events`` writes ``<prefix>_<sfield>_filtered``; the
+    auth and restrictive steps write a table per slice, ``-dest`` /
+    ``-destrest`` plus the slice's ``-rdate`` with the hyphens stripped, and
+    point a view at it. Nothing else is written."""
+    dest_ds = _dest_ds(args)
+    prefix = _mode_prefix(suffix, mode)
+    shards = list(dict.fromkeys(_date_shard(end) for end in mode_slice_ends(args, mode)))
+    return (
+        *(f"{dest_ds}.{prefix}_{sfield}_merged" for sfield in SCORE_FIELDS),
+        *(f"{dest_ds}.{prefix}_{sfield}_filtered" for sfield in SCORE_FIELDS),
+        *(f"{dest_ds}.{prefix}_fishing_events_v{shard}" for shard in shards),
+        *(f"{dest_ds}.{prefix}_product_events_fishing_v{shard}" for shard in shards),
+        _fishing_events_view(args, suffix, mode),
+        _product_events_view(args, suffix, mode),
+    )
+
+
 def execute_bftruncate(args: argparse.Namespace, suffix: str) -> None:
     """Full backfill over [start, end), then the same daily loop (truncate)."""
     start = _parse_date(args.start)
@@ -806,17 +844,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "--modes: running %s; skipping %s",
                 ",".join(args.modes), ",".join(skipped),
             )
+
+        def run_mode(mode: str, fn) -> None:
+            # Every table and view of a mode is one record: they expire
+            # together once the mode's last slice is done, or failed.
+            with outputs_expire(mode_outputs(args, suffix, mode),
+                                days=getattr(args, "output_expiration_days", None),
+                                label=mode):
+                fn(args, suffix)
+
         if args.parallel:
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(mode_execs)) as pool:
                 futures = {
-                    pool.submit(fn, args, suffix): mode for mode, fn in mode_execs
+                    pool.submit(run_mode, mode, fn): mode for mode, fn in mode_execs
                 }
                 # Surface the first exception (if any) after all complete.
                 for fut in concurrent.futures.as_completed(futures):
                     fut.result()
         else:
-            for _mode, fn in mode_execs:
-                fn(args, suffix)
+            for mode, fn in mode_execs:
+                run_mode(mode, fn)
 
     if args.skip_comparisons:
         return 0

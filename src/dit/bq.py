@@ -8,7 +8,7 @@ import random
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Literal, Sequence
+from typing import Iterable, Literal, Sequence
 
 from google.cloud import bigquery
 
@@ -1119,3 +1119,179 @@ def pin_view_into_experiment(
         return dest_table
     client.query(sql).result()
     return dest_table
+
+
+# --------------------------------------------------------------------------
+# Expiry of DIT's output tables (owner decision 2026-12-03)
+# --------------------------------------------------------------------------
+#
+# The tables the pipelines write for a run get an expiry, as the pinned input
+# copies do (those keep their own 7 days). One expiry per run record: the size
+# of the record's largest table chooses the days, and every output of the
+# record, views included, gets the same expiration_timestamp. A view then
+# never outlives its table, and the run cache's TTL (dit.cache.expires_at_for,
+# the earliest expiry of a row's outputs) equals the tables' lifetime.
+
+#: Days an output keeps by the size of its record's largest table: ``(bytes,
+#: days)`` pairs. The largest threshold the table exceeds chooses; a record
+#: that exceeds none keeps :data:`DEFAULT_OUTPUT_EXPIRATION_DAYS`. Edit here to
+#: change the rule.
+OUTPUT_EXPIRATION_BY_SIZE: tuple[tuple[int, int], ...] = ((2**40, 7),)
+
+#: Days for a record whose largest table exceeds no threshold of
+#: :data:`OUTPUT_EXPIRATION_BY_SIZE`.
+DEFAULT_OUTPUT_EXPIRATION_DAYS = 30
+
+#: ``Table.table_type`` of a view: it has no size of its own.
+_VIEW = "VIEW"
+
+#: The only dataset whose tables DIT gives an expiry: every DIT artifact lives
+#: there (working agreement). An output name comes from ``--dest-dataset`` and
+#: a user-supplied ``--suffix``, so outside it a name could be an existing
+#: table that is not DIT's; giving that one an expiry would delete it later.
+EXPIRY_DATASET = f"{DEFAULT_PROJECT}.{CANONICAL_DATASET}"
+
+
+def output_expiration_days(
+    sizes: Iterable[int | None],
+    *,
+    by_size: Sequence[tuple[int, int]] = OUTPUT_EXPIRATION_BY_SIZE,
+    default: int = DEFAULT_OUTPUT_EXPIRATION_DAYS,
+) -> int:
+    """The days a run record's outputs keep, from its tables' sizes in bytes.
+    Pure.
+
+    The largest size counts (``None``, an unknown size, counts as 0): the
+    largest threshold of ``by_size`` it exceeds chooses the days, else
+    ``default``. With the defaults: more than 1 TiB, 7 days; else 30.
+    """
+    largest = max((size or 0 for size in sizes), default=0)
+    return next(
+        (days for threshold, days in sorted(by_size, reverse=True) if largest > threshold),
+        default,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class OutputExpiration:
+    """What :func:`set_output_expiration` did, per table.
+
+    ``expires`` (UTC) is the expiry every table of ``tables`` now has;
+    ``days`` how it was chosen (``overridden`` when the caller fixed it);
+    ``largest_bytes`` the size of the largest table read, views left out.
+    The other names got no expiry: ``missing`` do not exist (or were dropped
+    in between), ``outside`` are not in :data:`EXPIRY_DATASET` and were not
+    touched, ``failed`` holds ``(name, error)`` for the rest."""
+
+    expires: datetime
+    days: int
+    overridden: bool
+    largest_bytes: int
+    tables: tuple[str, ...]
+    missing: tuple[str, ...]
+    outside: tuple[str, ...] = ()
+    failed: tuple[tuple[str, str], ...] = ()
+
+
+def _dataset_of(fqn: str) -> str | None:
+    """``project.dataset`` of a plain ``project.dataset.table`` name, else
+    ``None``. A table part with ``$`` (a partition decorator, ``t$20201231``)
+    is not a plain table, so it counts as outside and is never touched."""
+    parts = fqn.split(".")
+    plain = len(parts) == 3 and all(parts) and "$" not in parts[2]
+    return f"{parts[0]}.{parts[1]}" if plain else None
+
+
+def _describe_error(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+# What one table's update came to: ("set" | "missing" | "failed", error or "").
+_Outcome = tuple[str, str]
+
+
+def set_output_expiration(
+    fqns: Sequence[str],
+    *,
+    days: int | None = None,
+    now: datetime | None = None,
+    client: bigquery.Client | None = None,
+    project: str = DEFAULT_PROJECT,
+    dataset: str = EXPIRY_DATASET,
+) -> OutputExpiration:
+    """Give the outputs of one run record one expiry: ``now`` (UTC) plus
+    ``days``, or plus :func:`output_expiration_days` of their sizes when
+    ``days`` is ``None``.
+
+    Only names in ``dataset`` (``project.dataset``, by default the DIT
+    dataset) are touched; the others are listed in ``outside`` and neither
+    read nor changed. Reads each table's metadata (``get_table``:
+    ``num_bytes``, ``table_type``); a view's size is not counted, since it has
+    none. Sets ``expires`` with ``update_table(table, ["expires"])`` (a
+    ``tables.patch`` of ``expirationTime``, which BigQuery accepts for views as
+    for tables).
+
+    Each table is handled on its own, so one failure leaves the others set: a
+    name that does not exist, at the read or at the update (dropped in
+    between), goes to ``missing``; a precondition failure at the update (the
+    table changed since it was read, e.g. a job still writing) is retried once
+    after a fresh read; any other error goes to ``failed`` with its message.
+    Callers that log the outcome go through ``dit.workflow.expire_outputs``.
+    """
+    if days is not None and days < 1:
+        raise ValueError(f"days must be >= 1; got {days}")
+    from google.cloud.exceptions import NotFound, PreconditionFailed
+
+    unique = list(dict.fromkeys(fqns))
+    inside = [fqn for fqn in unique if _dataset_of(fqn) == dataset]
+    outside = tuple(fqn for fqn in unique if _dataset_of(fqn) != dataset)
+    client = client or bigquery.Client(project=project)
+
+    def read(fqn: str) -> tuple[bigquery.Table | None, _Outcome | None]:
+        try:
+            return client.get_table(fqn), None
+        except NotFound:
+            return None, ("missing", "")
+        except Exception as exc:  # per table, by contract
+            return None, ("failed", _describe_error(exc))
+
+    def update(fqn: str, table: bigquery.Table, expires: datetime, retry: bool) -> _Outcome:
+        table.expires = expires
+        try:
+            client.update_table(table, ["expires"])
+            return "set", ""
+        except NotFound:
+            return "missing", ""
+        except PreconditionFailed as exc:
+            if not retry:
+                return "failed", _describe_error(exc)
+            fresh, problem = read(fqn)
+            return problem or update(fqn, fresh, expires, retry=False)
+        except Exception as exc:  # per table, by contract
+            return "failed", _describe_error(exc)
+
+    reads = {fqn: read(fqn) for fqn in inside}
+    found = {fqn: table for fqn, (table, _) in reads.items() if table is not None}
+    # Only tables whose read succeeded count: a large table that failed its read
+    # can leave the record at 30 days where it would have had 7.
+    largest = max(
+        (t.num_bytes or 0 for t in found.values() if t.table_type != _VIEW), default=0,
+    )
+    chosen = days if days is not None else output_expiration_days([largest])
+    expires = (now or _utc_now()).astimezone(timezone.utc) + timedelta(days=chosen)
+    outcomes: dict[str, _Outcome] = {
+        fqn: problem if problem else update(fqn, table, expires, retry=True)
+        for fqn, (table, problem) in reads.items()
+    }
+    return OutputExpiration(
+        expires=expires,
+        days=chosen,
+        overridden=days is not None,
+        largest_bytes=largest,
+        tables=tuple(fqn for fqn, (status, _) in outcomes.items() if status == "set"),
+        missing=tuple(fqn for fqn, (status, _) in outcomes.items() if status == "missing"),
+        outside=outside,
+        failed=tuple(
+            (fqn, error) for fqn, (status, error) in outcomes.items() if status == "failed"
+        ),
+    )
