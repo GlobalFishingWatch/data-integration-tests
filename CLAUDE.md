@@ -84,6 +84,19 @@ Notes:
 
 Most-recent-first: prepend new entries above the existing ones. Each entry is one commit's worth of plan-doc changes; cite which sections moved.
 
+### 2026-12-03 — The PR #184 test ran: incremental port visits identical to the full rebuild on staging
+
+**Run.** Run `a4e457827b92`, experiment `pr184`, laptop run (ditbox's Python 3.12 cannot install pipe-anchorages >= v5.1.0) from a clean clone of pipe-anchorages at the PR head cd3f9b0, DIT at da28ec6. Images: base `gcr.io/world-fishing-827/dit/pipe-anchorages:v5.1.1-a9a9d4c-temp-dataset-905dc761` (sha256:8b4f231d4c04...), head `...:pr184-cd3f9b0-temp-dataset-0ba56e19` (sha256:83fbff28b6d1...), both self-checked when built. Staging cohort 2020, `--steps port_visits --thin-once --parallel`, variants `1_bf:full@base` (reference), `1_bf`, `1_bf:full-state`, `1_bf:incremental`, `2_bfd:incremental`, `7_bfdrerun:incremental`, e2-standard-2 / 25 GB passed explicitly. 16 Dataflow jobs, about 60 minutes in all (the `--thin-once` step-1 job 17 minutes, each daily job 5 to 6).
+
+**Result.**
+- Visits: all 5 comparisons against the base's full rebuild IDENTICAL, 10,596 visits matched each. So: the PR changes nothing without `--incremental` (`1_bf`), the bootstrap path gives the same visits (`full-state`), incremental from an empty state over the year matches, the hand-over of three daily jobs from the state matches (`2_bfd`), and rerunning the last three days in order matches (`7_bfdrerun`: the delete hook leaves no duplicate and loses nothing).
+- State of 2020-12-31: all 3 comparisons IDENTICAL, 309 vessels each, on every column table-check compares; it excluded `open_visits` with its warning, as expected.
+- Open visits, compared by hand: a query over the four state views of `TO_JSON_STRING` of each vessel's `open_visits` ordered by `visit_id` (events included) found 174 open visits, identical for all 309 vessels in every variant (1.7 MB read).
+- The author's known difference (same-instant records of several segments) did not appear on this cohort.
+- Output expiry (#109) ran against real tables for the first time, under the operator's personal account: every output, views included, expires 2027-01-02 (30 days; largest table under 1 GiB). `automated-testing@`'s permission to do the same is still unverified.
+
+**Not shown.** Production volume or production data; the tie-break difference the author found on production; Cloud Build (blocked by ditbox's Python); cost (worker-hours not read).
+
 ### 2026-12-03 — PR #107 rebased onto main 0cf5868 (#109): every output the incremental variants write expires with its run record
 
 **Conflicts.** `src/dit/workflow.py`: #109's `import contextlib` and #107's `import itertools` at the same line; both kept. CHANGELOG and this changelog: both sides kept, newest first; #107's 2026-12-03 entries sit above #109's because #107 lands after it. Everything else merged without conflict, `_run_with_cache`'s `output_expiration_days` pass-through included. A line-by-line check (every line each PR added or removed, as a multiset per file, against the result) found nothing of #107, #108 or #109 missing.

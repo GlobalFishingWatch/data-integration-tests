@@ -23,7 +23,7 @@ Port visits is the generation half of the port-visit events. The product step (`
 | Production, VMS v5 DAGs | v5.0.1 | same | [`docs/composer-snapshots-2026-10.md`](../../docs/composer-snapshots-2026-10.md) § 6, read 2026-11-19 |
 | Production, AIS v3 and VMS v3 DAGs | v4.6.4 | old v4 CLI (`thin_port_messages` / `port_visits`) | same, read 2026-11-19 |
 | **DIT default** | **v5.0.1**, as DIT's temp-dataset overlay image | v5 CLI only | `ais.DEFAULT_PIPELINE_VERSION`, `ais.DEFAULT_OVERLAY_IMAGE` |
-| PR #184 test (images pushed, not run) | head cd3f9b0 against its base main a9a9d4c (v5.1.1), both as overlay images | v5 CLI, plus the PR's `--incremental` and state flags on the head | § "Incremental port visits" below |
+| PR #184 test (run 2026-12-03: all identical) | head cd3f9b0 against its base main a9a9d4c (v5.1.1), both as overlay images | v5 CLI, plus the PR's `--incremental` and state flags on the head | § "Incremental port visits" below |
 
 DIT dropped the v4 CLI and the `--pipeline-cli` switch on 2026-11-19. Passing `--pipeline-cli` now fails with the reason.
 
@@ -196,7 +196,7 @@ The test runs step 2 alone (`--steps port_visits`), so the inputs are the same f
   - `active_port` is a nullable RECORD of three scalars since the PR head cd3f9b0 (three nullable columns at 2bc6bde). table-check flattens a non-repeated RECORD to `active_port.s2id`, `.lat` and `.lon` and compares each NULL-safe; the sub-fields' REQUIRED mode does not enter its query.
   - The compared columns are therefore `ssvid`, `vessel_id`, `as_of_date`, `last_state`, `last_timestamp`, `last_seg_id` and the three `active_port` fields. `last_timestamp` round-trips through float seconds (`vessel_state.to_seconds`) when a state is carried over a day.
 
-  The state comparisons are logged on their own (`compare state <a> vs <b> -> IDENTICAL|DIFFERENT|ERROR`), and the run ends with a summary that keeps the visits verdict and the state verdicts apart. **A state ERROR after identical visits is a DIT/table-check matter, not a pipeline finding.** Read a state DIFFERENT row by row (float precision) before counting it as one. A state difference or error still fails the run (exit 1). Comparing the open visits needs a hand-written query or table-check support for nested arrays; whether to add either is open.
+  The state comparisons are logged on their own (`compare state <a> vs <b> -> IDENTICAL|DIFFERENT|ERROR`), and the run ends with a summary that keeps the visits verdict and the state verdicts apart. **A state ERROR after identical visits is a DIT/table-check matter, not a pipeline finding.** Read a state DIFFERENT row by row (float precision) before counting it as one. A state difference or error still fails the run (exit 1). Comparing the open visits needs a hand-written query or table-check support for nested arrays; whether to add either to the workflow is open. For the run of 2026-12-03 they were compared by hand (run history below): identical.
 - Any difference fails the run. **A known difference**, stated by the PR's author: vessels with records of several segments at the same instant keep the record of the segment with the most records in the range walked, so incremental day by day can differ from a full rebuild (22 of 387 M closed visits on production data, the author's figure). On the 142-vessel staging cohort it may not occur. If a difference appears, check this first; it is not accepted beforehand.
 
 ### Running the PR #184 test
@@ -363,13 +363,14 @@ Evidence recorded in this repository. Builds are Cloud Build ids; "run" is DIT's
 | 2026-10-23 | production baseline, PR #176 vs production's 2026-10-20 output, full history | build `7781dd48` | DIFFERENT, consistent with #176. Production 412,190,532 rows (2,801 with a duplicate `visit_id`), the PR 412,181,996, all unique; 9,789 rows only in production (6,849 of them zero-duration), 1,361 only in the PR; 2,715 shared visits changed, 2,342 of them longer. Dataflow took 99 minutes at 100 × e2-standard-2. Breakdown in the baseline doc |
 | 2026-11-19 | staging smoke on today's default image (`v5.0.1-767770f-temp-dataset-905dc761`), three modes, both steps, experiment `pv-v501-smoke`, e2-standard-2 / 25 GB passed explicitly (`--worker-machine-type`, `--disk-size-gb`) for this staging run, smaller than the production-mirrored default of e2-highmem-4 / 50 GB | build `5f87695c` | 18 Dataflow jobs done; 10,596 visits per mode; all three pairs IDENTICAL. Also showed private worker IPs and `automated-testing@` reading the v20260302 named-anchorages table |
 
+| 2026-12-03 | PR #184 test (incremental port visits): base main a9a9d4c full rebuild against the PR head cd3f9b0 as `1_bf`, `1_bf:full-state`, `1_bf:incremental`, `2_bfd:incremental` and `7_bfdrerun:incremental`; staging 2020, `--steps port_visits --thin-once`, e2-standard-2 / 25 GB passed explicitly; laptop run from a clean clone at cd3f9b0, DIT at da28ec6 | run `a4e457827b92`, experiment `pr184` | 16 Dataflow jobs done in about 60 minutes. All 5 visits comparisons IDENTICAL (10,596 visits matched each). All 3 state comparisons of 2020-12-31 IDENTICAL (309 vessels each; `open_visits` excluded by table-check). The open visits compared by hand (a query over the four state views, `TO_JSON_STRING` of each vessel's `open_visits` ordered by `visit_id`, events included): 174 open visits, identical for all 309 vessels in every variant. Output expiry (#109) applied live: every output, views included, expires 2027-01-02 (30 days) |
+
 The October runs predate v5.0.1 and used the October overlay images; the 2026-11-19 smoke is the one run on today's default image.
 
 **Not run yet:**
 
 - no production-baseline run since production moved to v5.0.1;
 - `6_parallel` has never run (code and tests only, 2026-11-24);
-- the incremental port-visits test of pipe-anchorages PR #184 (code, tests and a dry run only, 2026-12-02; its two images are built and pushed since 2026-12-03, and nothing has run on them).
 
 ## Known limits and open items
 
