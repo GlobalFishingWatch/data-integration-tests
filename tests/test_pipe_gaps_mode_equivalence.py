@@ -266,6 +266,22 @@ def test_run_with_cache_records_a_failed_mode_so_cleanup_finds_its_tables():
     ]
 
 
+def test_a_failing_failed_row_write_keeps_the_runs_own_error():
+    """If writing the failed row fails too, the run's own error propagates."""
+    execute_fn = MagicMock(side_effect=RuntimeError("Dataflow pipeline failed"))
+    with (
+        patch.object(dit_workflow, "read_cache", return_value=None),
+        patch.object(dit_workflow, "write_cache", side_effect=OSError("bq down")),
+        patch.object(dit_workflow, "expires_at_for",
+                     return_value=datetime(2026, 9, 1, tzinfo=timezone.utc)),
+        pytest.raises(RuntimeError, match="Dataflow pipeline failed"),
+    ):
+        mod._run_with_cache(
+            execute_fn, args=_args(), mode=mod.MODE_BF,
+            output_fqn="proj.ds.fresh_bf_table", execute_kwargs={},
+        )
+
+
 def test_both_pipe_gaps_workflows_record_failures():
     """Both adapters pass the shared exception tuple to the generic wrapper."""
     from workflows.pipe_gaps import outage_recovery, raw_gaps

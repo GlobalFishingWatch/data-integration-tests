@@ -182,7 +182,11 @@ STEP_WORKER_SIZING = {STEP_NAME: DEFAULT_WORKER_SIZING}
 # A stopgap until the pipeline repositories define their own configurations
 # per workload; the AIS v5 DAG now sizes its stages by data volume too.
 # Explicit --worker-machine-type / --disk-size-gb still win, field by field,
-# for every job.
+# for every job. The drift check compares only the daily sizing with
+# production's daily task; this backfill sizing is not checked against
+# composer and can go stale. The 8-day threshold is a judgement: only
+# full-year jobs (failed on the daily sizing) and the 4-day daily jobs
+# (passed on it) were run.
 BACKFILL_WORKER_SIZING = WorkerSizing(machine_type="e2-highmem-2", disk_size_gb=50)
 BACKFILL_SIZING_MIN_DAYS = 8
 
@@ -248,6 +252,10 @@ def output_tables(view_fqn: str) -> tuple[str, str]:
 #: cannot find them, and nothing expires them. Any ``Exception`` is recorded:
 #: ``cancel_run`` deletes with ``not_found_ok``, so a mode that failed before
 #: creating its tables costs nothing, and a failed row is never a cache hit.
+#: One caveat: a rerun under a reused ``--suffix`` writes the same table names,
+#: so ``make dit-cancel`` of the earlier, failed run id would also drop the
+#: tables a later succeeded row points at. Default suffixes hold a uuid, so
+#: this needs a manual ``--suffix``; cancel the failed run before rerunning.
 RECORDED_FAILURES: tuple[type[BaseException], ...] = (Exception,)
 
 

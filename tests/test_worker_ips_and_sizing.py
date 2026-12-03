@@ -519,8 +519,8 @@ GAPS_DAILY_ARGS = ["--machine_type=e2-custom-2-3072", "--disk_size_gb=25"]
 
 
 def test_gaps_mirror_productions_daily_detect():
-    assert gaps_modes.DEFAULT_WORKER_SIZING == GAPS_DAILY
-    assert gaps_outage.DEFAULT_WORKER_SIZING is gaps_modes.DEFAULT_WORKER_SIZING
+    assert raw_gaps.DEFAULT_WORKER_SIZING == GAPS_DAILY
+    assert raw_gaps.BACKFILL_WORKER_SIZING == GAPS_BACKFILL
 
 
 def _install_modules(monkeypatch, **modules):

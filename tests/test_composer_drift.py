@@ -577,7 +577,7 @@ def _mirror_task(step: drift.StepSpec, *, version: str | None = None) -> dict:
         list(step.tokens(_RUN)),
         {"--in_segments_table", "--in_fragments_table"} if segment_task else set(),
     )
-    sizing = gaps_modes.DEFAULT_WORKER_SIZING
+    sizing = raw_gaps.DEFAULT_WORKER_SIZING
     extra = (
         [f"--worker_machine_type={sizing.machine_type}", f"--disk_size_gb={sizing.disk_size_gb}"]
         if step.task_id == gaps_drift.TASK_ID else []

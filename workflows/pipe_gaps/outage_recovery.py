@@ -189,7 +189,6 @@ from dit.workflow import (
     log_worker_caps,
     log_worker_sizings,
     resolve_run_context,
-    resolve_worker_sizing,
     worker_cap,
     worker_sizing_from_args,
 )
@@ -212,7 +211,6 @@ from workflows.pipe_gaps import raw_gaps
 from workflows.pipe_gaps.raw_gaps import (
     DEFAULT_IMAGE_TAG,
     DEFAULT_WORKER_IMAGE,
-    DEFAULT_WORKER_SIZING,
     PIPELINE_NAME,
     PROJECT,
     STEP_WORKER_SIZING,
@@ -1064,9 +1062,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     # Flag > ceiling env var > default; see dit.workflow.resolve_max_num_workers.
     args.worker_cap = worker_cap(args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS)
     args.max_num_workers = args.worker_cap.workers
-    # Field by field: flag > production's sizing, as in mode_equivalence.py.
+    # The explicit sizing flags only; each job resolves its default by its
+    # length (raw_gaps.sizing_for_job), as in mode_equivalence.py.
     args.cli_worker_sizing = worker_sizing_from_args(args)
-    args.worker_sizing = resolve_worker_sizing(args.cli_worker_sizing, DEFAULT_WORKER_SIZING)
     return args
 
 

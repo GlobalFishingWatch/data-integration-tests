@@ -46,7 +46,6 @@ from dit.workflow import (
     log_worker_sizings,
     parse_modes,
     resolve_run_context,
-    resolve_worker_sizing,
     worker_cap,
     worker_sizing_from_args,
 )
@@ -58,7 +57,6 @@ from workflows.pipe_gaps import raw_gaps
 from workflows.pipe_gaps.raw_gaps import (
     DEFAULT_IMAGE_TAG,
     DEFAULT_WORKER_IMAGE,
-    DEFAULT_WORKER_SIZING,
     PIPELINE_NAME,
     PROJECT,
     STEP_WORKER_SIZING,
@@ -147,7 +145,7 @@ MAX_NUM_WORKERS_HELP_DETAIL = (
 # which pipe-gaps v0.17.1 pins, as every earlier version), and Beam's
 # PipelineOptions.from_dictionary renders that as --no_use_public_ips. dit
 # passes nothing that overrides it, so it emits nothing here; a test pins
-# that. Worker sizing mirrors production: raw_gaps.DEFAULT_WORKER_SIZING.
+# that. Worker sizing: raw_gaps.default_sizing_for (by job length).
 
 COMPARE_KEYS = ("gap_id", "start_timestamp")
 
@@ -462,9 +460,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     # Flag > ceiling env var > default; see dit.workflow.resolve_max_num_workers.
     args.worker_cap = worker_cap(args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS)
     args.max_num_workers = args.worker_cap.workers
-    # Field by field: flag > production's sizing (resolve_worker_sizing).
+    # The explicit sizing flags only; each job resolves its default by its
+    # length (raw_gaps.sizing_for_job), field by field.
     args.cli_worker_sizing = worker_sizing_from_args(args)
-    args.worker_sizing = resolve_worker_sizing(args.cli_worker_sizing, DEFAULT_WORKER_SIZING)
     return args
 
 
