@@ -113,8 +113,8 @@ This is mode equivalence for port visits on the staging cohort.
 2. `resolve_run_context` reads the pipe-anchorages checkout. A clean checkout of a commit merged into `origin/main` is "reviewed" and runs the workflow's default image.
 3. Nothing is pinned: the staging cohort does not change.
 4. Each mode runs the pipeline's two steps into its own output tables. Each mode goes through the run cache, so a mode that already ran with the same code and parameters is skipped.
-5. The three output tables are compared pairwise on `visit_id`.
-6. The exit code is 0 only if all three pairs are identical.
+5. The output tables are compared on `visit_id`, each with the first mode, `1_bf`: two pairs (`--compare reference`, the default since 2026-12-03; `--compare all-pairs` compares all three).
+6. The exit code is 0 only if every pair compared is identical.
 
 What the steps and tables mean for port visits is in the per-pipeline docs ([`workflows/README.md`](../workflows/README.md)).
 

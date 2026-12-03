@@ -51,7 +51,8 @@ Variants: mode, visits, side (pipe-anchorages PR #184)
 PR #184 (PIPELINE-4845) adds an incremental mode to ``port-visits``:
 ``--incremental``, a state table (``--bq-out-port-visits-state``,
 ``--bq-in-port-visits-state``) and two pre-hooks. Built against its head
-2bc6bde, read and not run. A run is a list of *variants*, modelled on the
+2bc6bde (2026-12-02), retargeted to head cd3f9b0 (2026-12-03), read and not
+run. A run is a list of *variants*, modelled on the
 segmenter's (``workflows/pipe_segment/ais.py``, PR #227):
 
 * **visits** (``--visits``, or ``mode:visits`` in ``--modes``): ``full``
@@ -96,8 +97,9 @@ Checks before anything is pinned or run, all without a cloud call:
   state must be empty (``require_empty_outputs``, ``dit.bq``).
 
 Comparison: the visits tables of all sequential variants, on ``visit_id``,
-every pair (``--compare all-pairs``, the default, as before) or each with the
-first (``--compare reference``; ``1_bf:full@base`` when selected). The state
+each with the first (``--compare reference``, the default since 2026-12-03;
+``1_bf:full@base`` when selected) or every pair (``--compare all-pairs``, the
+default until then). The state
 tables of the variants that write state (head only: the base has none) are
 compared on ``(ssvid, vessel_id, as_of_date)``, through views of the window's
 last day (``compare_state``). Any difference fails the run. A known
@@ -295,6 +297,15 @@ DEFAULT_MODES = (MODE_BF, MODE_BFD, MODE_BFTRUNCATE)
 #: only, and judged against the step's declaration.
 SEQUENTIAL_MODES = (MODE_BF, MODE_BFD, MODE_BFTRUNCATE, MODE_BFDRERUN)
 
+#: --compare when the flag is not given: each variant with the reference, the
+#: first selected. Owner decision, 2026-12-03, as in the segmenter (2026-11-24):
+#: a difference between two non-reference variants shows as a difference of at
+#: least one of them from the reference, so every pair adds comparisons to read,
+#: not findings. A default run compares 1_bf with 2_bfd and with 3_bftruncate,
+#: two pairs where it compared three until then; ``--compare all-pairs`` brings
+#: back the third, to tell which of two non-reference variants moved.
+DEFAULT_COMPARE = COMPARE_REFERENCE
+
 #: --slices when 6_parallel is selected and the flag is not given: the 12
 #: calendar months of the default window.
 DEFAULT_SLICES = dit_slices.KIND_MONTH
@@ -308,7 +319,8 @@ STEP_VISITS = "port_visits"
 SELECTABLE_STEPS = (STEP_THIN, STEP_VISITS)
 
 # How step 2 runs (``--visits``, or ``mode:visits`` in ``--modes``). Read at
-# pipe-anchorages PR #184 head 2bc6bde (``pipelines/port_visits/main.py``), not run:
+# pipe-anchorages PR #184 head 2bc6bde (``pipelines/port_visits/main.py``), unchanged
+# at head cd3f9b0, not run:
 #
 # * ``full``: no state flag. pipe-anchorages' DAG without a state table
 #   (``_linear_dag``), a full rebuild from ``--start`` with WRITE_TRUNCATE:
@@ -1697,11 +1709,11 @@ def compare_all(
     mode_fqns: dict[str, str],
     modes: Sequence[str],
     keys: Sequence[str] = COMPARE_KEYS,
-    compare: str = COMPARE_ALL_PAIRS,
+    compare: str = DEFAULT_COMPARE,
 ) -> int:
-    """Compare the selected variants' output tables on ``keys``: every pair
-    (``all-pairs``, this workflow's default) or each with the first, the
-    reference (``reference``); ``dit.workflow.comparison_pairs``.
+    """Compare the selected variants' output tables on ``keys``: each with the
+    first, the reference (``reference``, this workflow's default), or every
+    pair (``all-pairs``); ``dit.workflow.comparison_pairs``.
 
     ``mode_fqns`` maps each variant's tag (a plain variant's tag is its mode)
     to the FQN to compare -- the cached-or-fresh table returned by the cache
@@ -1740,7 +1752,8 @@ def compare_all(
 
 
 #: Key of the state table: one row per vessel and day. Read, not run, at PR #184
-#: head 2bc6bde: ``ResumeVessel`` emits at most one state row per element, and its
+#: head 2bc6bde and again at cd3f9b0, where the three key columns are REQUIRED in
+#: the schema: ``ResumeVessel`` emits at most one state row per element, and its
 #: input is grouped by ``(ssvid, vessel_id)`` (``ShrinkGroupBy`` in ``dag.py``,
 #: and ``CoGroupByKey`` on the same key for an incremental run); every row of a
 #: run has ``as_of_date = end_date - 1``, and the run first deletes that day's
@@ -1774,18 +1787,29 @@ def verdict_of(rc: int) -> str:
     return {0: VERDICT_IDENTICAL, 1: VERDICT_DIFFERENT}.get(rc, VERDICT_ERROR)
 
 
-#: Why a state verdict is weaker evidence than a visits verdict. ``open_visits``
-#: is a REPEATED RECORD whose rows hold a REPEATED ``events`` record, and
-#: table-check documents order-free (multiset) comparison only for arrays of
-#: structs of scalars; the state's timestamps also round-trip through float
-#: seconds (``vessel_state.to_seconds`` at PR #184's head). Neither has been
-#: run against table-check.
+#: Why a state verdict is weaker evidence than a visits verdict. Read in
+#: table-check v0.3.1 (``backend/schema.py``, the version ``requirements.txt``
+#: pins), not run:
+#:
+#: * ``open_visits`` is a REPEATED RECORD whose rows hold a REPEATED ``events``
+#:   record. ``_classify_array_field`` marks an array whose element has a
+#:   REPEATED child UNSUPPORTED, and unsupported columns are left out of the
+#:   comparison with a warning. So the state verdict does not cover the open
+#:   visits at all.
+#: * ``active_port`` is a nullable RECORD of three scalars since PR #184's head
+#:   cd3f9b0 (three nullable columns before). A non-repeated RECORD is
+#:   flattened to ``active_port.s2id``, ``.lat`` and ``.lon``, each compared
+#:   NULL-safe; the sub-fields' REQUIRED mode does not enter the query.
+#: * ``last_timestamp`` round-trips through float seconds
+#:   (``vessel_state.to_seconds``) when a vessel's state is carried over a day.
 STATE_COMPARE_CAVEAT = (
-    "the state table's open_visits is a REPEATED RECORD holding a REPEATED events "
-    "record, which table-check documents no order-free comparison for, and its "
-    "timestamps round-trip through float seconds; an ERROR after identical visits is a "
-    "DIT/table-check matter, not a pipeline finding, and a DIFFERENT must be read row by "
-    "row (array order, float precision) before it counts as one"
+    "table-check leaves out the state table's open_visits (a REPEATED RECORD holding "
+    "a REPEATED events record; it warns that the column is unsupported), so the state "
+    "verdict covers ssvid, vessel_id, as_of_date, last_state, last_timestamp, "
+    "last_seg_id and active_port, not the open visits; last_timestamp round-trips "
+    "through float seconds. An ERROR after identical visits is a DIT/table-check "
+    "matter, not a pipeline finding, and a DIFFERENT must be read row by row (float "
+    "precision) before it counts as one"
 )
 
 #: (label a, label b) -> verdict of the state comparison of that pair.
@@ -2174,12 +2198,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         f"{MODE_BF}:{VISITS_INCREMENTAL}. An overlay image built with "
                         f"{OVERLAY_DIR}/build.sh. No default. Both sides read the same input and "
                         f"get the same flags.")
-    p.add_argument("--compare", choices=COMPARE_CHOICES, default=COMPARE_ALL_PAIRS,
-                   help=f"{COMPARE_ALL_PAIRS}: compare every pair of variants (default, as this "
-                        f"workflow always did). {COMPARE_REFERENCE}: compare each variant with "
-                        f"the reference, the first selected (fewer comparisons, the same "
-                        f"verdict). The state tables are compared the same way among the "
-                        f"variants that write state.")
+    p.add_argument("--compare", choices=COMPARE_CHOICES, default=DEFAULT_COMPARE,
+                   help=f"{COMPARE_REFERENCE}: compare each variant with the reference, the "
+                        f"first selected (default; a run of the default modes compares "
+                        f"{MODE_BF} with {MODE_BFD} and with {MODE_BFTRUNCATE}). "
+                        f"{COMPARE_ALL_PAIRS}: compare every pair of variants, to tell which of "
+                        f"two non-reference variants moved (the default until 2026-12-03); the "
+                        f"verdict is the same. The state tables are compared the same way among "
+                        f"the variants that write state.")
     p.add_argument("--assume-incremental-support", action="store_true",
                    help="Accept an image DIT cannot tell holds pipe-anchorages PR #184's "
                         "--incremental and state flags (its tag names neither a known commit of "
@@ -2465,10 +2491,17 @@ def check_base_side(args: argparse.Namespace) -> None:
 # hold them, before any cloud call.
 
 #: pipe-anchorages commits known to have port-visits' ``--incremental`` and state
-#: flags: the head of PR #184 this workflow was written against (2026-12-02). A
-#: later head is a follow-up: add its commit here, or pass
-#: ``--assume-incremental-support``.
-INCREMENTAL_COMMITS = ("2bc6bde34acea80ca508afd22b656dedc4954b04",)
+#: flags: the heads of PR #184 this workflow was checked against, newest first.
+#: cd3f9b0 (2026-12-03) is the current one; 2bc6bde (2026-12-02), the head the
+#: workflow was written against, has the same flags and stays accepted. Between
+#: the two only the state table's schema changed (REQUIRED fields, ``active_port``
+#: a RECORD); within one run every variant that writes state runs the same head
+#: image, so its state tables share one schema. A later head is a follow-up: add
+#: its commit here, or pass ``--assume-incremental-support``.
+INCREMENTAL_COMMITS = (
+    "cd3f9b07c34b3d6a4a72e78c8e9e2712a68879a1",
+    "2bc6bde34acea80ca508afd22b656dedc4954b04",
+)
 
 #: The first pipe-anchorages release with them, once PR #184 is released. None
 #: until then: no release has them (v5.1.1, a9a9d4c, is the PR's base).

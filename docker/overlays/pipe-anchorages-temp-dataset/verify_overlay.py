@@ -45,8 +45,9 @@ _READS_V5 = {
 EXPECTED_READS_BY_PATCH = {
     # pipe-anchorages v5.0.1 (767770f) to v5.1.1 (a9a9d4c).
     "temp_dataset.patch": _READS_V5,
-    # pipe-anchorages PR #184 (incremental port visits), head 2bc6bde: port-visits gains
-    # dag.py, whose one read call site serves ReadPortStateTransitions and ReadState.
+    # pipe-anchorages PR #184 (incremental port visits), heads 2bc6bde and cd3f9b0:
+    # port-visits gains dag.py, whose one read call site serves ReadPortStateTransitions
+    # and ReadState.
     # main.py keeps one read, in the DAG that runs without a state table.
     "temp_dataset_incremental.patch": {
         **_READS_V5,

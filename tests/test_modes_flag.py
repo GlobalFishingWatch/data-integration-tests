@@ -244,11 +244,24 @@ def test_port_visits_compare_all_single_mode_compares_nothing() -> None:
     cmp.assert_not_called()
 
 
-def test_port_visits_compare_all_full_set_still_three_pairs() -> None:
-    """Default behaviour is unchanged: all three modes -> three pairs."""
+def test_port_visits_compare_all_full_set_compares_with_the_reference() -> None:
+    """Default since 2026-12-03 (owner decision): each mode with the reference,
+    1_bf -> two pairs, where it compared three until then."""
     fqns = _fqns("1_bf", "2_bfd", "3_bftruncate")
     with patch.object(ais_mod.dit_compare, "compare_tables", return_value=0) as cmp:
         ais_mod.compare_all(fqns, ["1_bf", "2_bfd", "3_bftruncate"])
+    assert [c.args[:2] for c in cmp.call_args_list] == [
+        ("proj.ds.tbl_1_bf", "proj.ds.tbl_2_bfd"),
+        ("proj.ds.tbl_1_bf", "proj.ds.tbl_3_bftruncate"),
+    ]
+
+
+def test_port_visits_compare_all_pairs_on_request_three_pairs() -> None:
+    """--compare all-pairs keeps the behaviour of before: three pairs."""
+    fqns = _fqns("1_bf", "2_bfd", "3_bftruncate")
+    with patch.object(ais_mod.dit_compare, "compare_tables", return_value=0) as cmp:
+        ais_mod.compare_all(fqns, ["1_bf", "2_bfd", "3_bftruncate"],
+                            compare=ais_mod.COMPARE_ALL_PAIRS)
     assert cmp.call_count == 3
 
 

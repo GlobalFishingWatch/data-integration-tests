@@ -157,7 +157,7 @@ def test_the_incremental_port_visits_step_is_sequential_as_pr_184_claims() -> No
 
     assert (step.parallel_slices, step.depends_on_previous_run) == (o.PARALLEL_FORBIDDEN, True)
     assert (step.status, step.source) == (o.STATUS_CLAIMED, port_visits_o.PR_184_CLAIM)
-    assert "PR #184" in step.source and "2bc6bde" in step.source
+    assert "PR #184" in step.source and "cd3f9b0" in step.source
     assert o.airflow_guidance(step).startswith("sequential")
     # The full rebuild keeps its own, unchanged declaration.
     assert port_visits_o.ORCHESTRATION.step(port_visits.STEP_VISITS).status == o.STATUS_UNTESTED

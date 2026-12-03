@@ -29,7 +29,8 @@ label="$3"
 push="${4:-}"
 
 # Newest generation first. temp_dataset_incremental.patch: pipe-anchorages PR #184 (head
-# 2bc6bde; port-visits reads through pipelines/port_visits/dag.py too, four reads).
+# cd3f9b0, written against 2bc6bde; port-visits reads through pipelines/port_visits/dag.py
+# too, four reads).
 # temp_dataset.patch: v5.0.1 to v5.1.1 (three reads).
 PATCHES=(temp_dataset_incremental.patch temp_dataset.patch)
 

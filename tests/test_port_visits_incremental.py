@@ -23,7 +23,7 @@ from dit import workflow as dit_workflow
 from dit.workflow import RunContext
 from workflows.port_visits import ais as mod
 
-HEAD = "gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-2bc6bde-temp-dataset-0ba56e19"
+HEAD = "gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-cd3f9b0-temp-dataset-0ba56e19"
 BASE = "gcr.io/world-fishing-827/dit/pipe-anchorages:v5.1.1-a9a9d4c-temp-dataset-905dc761"
 IMAGES = ["--image-tag", HEAD, "--worker-image", HEAD, "--base-image", BASE]
 PR184_MODES = (
@@ -142,7 +142,7 @@ def test_a_default_run_is_three_plain_variants_with_the_old_tables() -> None:
     assert [v.label for v in args.variants] == ["1_bf", "2_bfd", "3_bftruncate"]
     assert all(v.plain and v.tag == v.mode for v in args.variants)
     assert args.modes == ["1_bf", "2_bfd", "3_bftruncate"]
-    assert args.compare == mod.COMPARE_ALL_PAIRS
+    assert args.compare == mod.COMPARE_REFERENCE == mod.DEFAULT_COMPARE
     assert not mod.pins_thinned_input(args)
     assert mod.state_variants(args.variants) == []
 
@@ -373,7 +373,7 @@ def test_incremental_on_the_default_image_is_refused(tmp_path) -> None:
         mod.check_incremental_support(args, str(tmp_path))
     message = str(exc.value)
     assert "--image-tag" in message and "commit 767770f" in message and "version v5.0.1" in message
-    assert "allow_unknown=True" in message and "2bc6bde" in message
+    assert "allow_unknown=True" in message and "cd3f9b0, 2bc6bde" in message
 
 
 def test_incremental_on_the_base_side_is_refused_and_full_is_fine(tmp_path) -> None:
@@ -613,7 +613,7 @@ def test_a_state_difference_fails_the_run_and_is_named_as_state(caplog) -> None:
         return 2 if "port_visits_state_" in a and "2_bfd_inc" in b else 0
 
     with (
-        patch.object(dit_workflow, "resolve_pipeline_commit", return_value=("2bc6bde", True)),
+        patch.object(dit_workflow, "resolve_pipeline_commit", return_value=("cd3f9b0", True)),
         patch.object(dit_workflow, "snapshot_parent", return_value=None),
         patch.object(dit_workflow, "dit_commit", return_value="ditsha0"),
         patch.object(dit_workflow, "resolve_worker_image_to_digest", side_effect=lambda i: i),
@@ -670,7 +670,7 @@ def test_the_pr_184_run_in_order(caplog) -> None:
         return kwargs["output_fqn"]
 
     with (
-        patch.object(dit_workflow, "resolve_pipeline_commit", return_value=("2bc6bde", True)),
+        patch.object(dit_workflow, "resolve_pipeline_commit", return_value=("cd3f9b0", True)),
         patch.object(dit_workflow, "snapshot_parent", return_value=None),
         patch.object(dit_workflow, "dit_commit", return_value="ditsha0"),
         patch.object(dit_workflow, "resolve_worker_image_to_digest", side_effect=lambda i: i),

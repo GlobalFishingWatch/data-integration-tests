@@ -23,7 +23,7 @@ Port visits is the generation half of the port-visit events. The product step (`
 | Production, VMS v5 DAGs | v5.0.1 | same | [`docs/composer-snapshots-2026-10.md`](../../docs/composer-snapshots-2026-10.md) § 6, read 2026-11-19 |
 | Production, AIS v3 and VMS v3 DAGs | v4.6.4 | old v4 CLI (`thin_port_messages` / `port_visits`) | same, read 2026-11-19 |
 | **DIT default** | **v5.0.1**, as DIT's temp-dataset overlay image | v5 CLI only | `ais.DEFAULT_PIPELINE_VERSION`, `ais.DEFAULT_OVERLAY_IMAGE` |
-| PR #184 test (not built) | head 2bc6bde against its base main a9a9d4c (v5.1.1), both as overlay images | v5 CLI, plus the PR's `--incremental` and state flags on the head | § "Incremental port visits" below |
+| PR #184 test (not built) | head cd3f9b0 against its base main a9a9d4c (v5.1.1), both as overlay images | v5 CLI, plus the PR's `--incremental` and state flags on the head | § "Incremental port visits" below |
 
 DIT dropped the v4 CLI and the `--pipeline-cli` switch on 2026-11-19. Passing `--pipeline-cli` now fails with the reason.
 
@@ -153,7 +153,7 @@ Only the plain variants (the head's `full`, below) read the cache. The others wr
 
 ## Incremental port visits (pipe-anchorages PR #184)
 
-[pipe-anchorages PR #184](https://github.com/GlobalFishingWatch/pipe-anchorages/pull/184) (PIPELINE-4845) adds an incremental mode to `port-visits`: `--incremental`, a state table (`--bq-out-port-visits-state`, `--bq-in-port-visits-state`, partitioned by `as_of_date`) and two pre-hooks, `verify_prior_state_hook` and `delete_port_visits_hook`. DIT drives it through `ais.py`, built against the PR head **2bc6bde** (2026-12-02), with its base pipe-anchorages `main` **a9a9d4c** (tag v5.1.1) as the comparison base. What follows about the PR was read from its code at that head; nothing has run.
+[pipe-anchorages PR #184](https://github.com/GlobalFishingWatch/pipe-anchorages/pull/184) (PIPELINE-4845) adds an incremental mode to `port-visits`: `--incremental`, a state table (`--bq-out-port-visits-state`, `--bq-in-port-visits-state`, partitioned by `as_of_date`) and two pre-hooks, `verify_prior_state_hook` and `delete_port_visits_hook`. DIT drives it through `ais.py`, built against the PR head 2bc6bde (2026-12-02) and retargeted to the head **cd3f9b0** (2026-12-03), with its base pipe-anchorages `main` **a9a9d4c** (tag v5.1.1) as the comparison base. Between the two heads only the state table's schema changed for DIT (always-populated fields REQUIRED, the active port a RECORD); the flags, the DAG and the hooks are the same, and the rest is style. What follows about the PR was read from its code at those heads; nothing has run.
 
 ### Variants
 
@@ -189,9 +189,14 @@ The test runs step 2 alone (`--steps port_visits`), so the inputs are the same f
 
 ### What is compared
 
-- **Visits** of every sequential variant, on `visit_id`. `--compare reference` compares each with the first selected (the reference, `1_bf:full@base` when selected); `--compare all-pairs`, the default, every pair, as this workflow always did. The verdict is the same either way.
+- **Visits** of every sequential variant, on `visit_id`. `--compare reference`, the default since 2026-12-03 (owner decision, as in the segmenter), compares each with the first selected (the reference, `1_bf:full@base` when selected); a run of the default modes compares `1_bf` with `2_bfd` and with `3_bftruncate`, two pairs. `--compare all-pairs` compares every pair, three for the default modes, as the workflow did until then; it tells which of two non-reference variants moved. The verdict is the same either way.
 - **State** of the window's last day, on `(ssvid, vessel_id, as_of_date)`, among the variants that write it (head only: the base has no state). Each state table holds the last day of each of its jobs, so it is read through a view of `as_of_date = --end` (`dit.bq.derived_source_into_experiment`, a view in `tech_great_expectations` with a 7-day expiry). The key is unique by construction, read from the PR: one state row per `(ssvid, vessel_id)` key per run, every row of a run dated `end_date - 1`, and the run deletes that day first.
-- **A state verdict is weaker evidence than a visits verdict.** `open_visits` is a REPEATED RECORD whose rows hold a REPEATED `events` record. table-check documents order-free (multiset) comparison only for arrays of structs of scalars, and the state's timestamps round-trip through float seconds (`vessel_state.to_seconds` at the PR head). Neither has been run against table-check. The state comparisons are therefore logged on their own (`compare state <a> vs <b> -> IDENTICAL|DIFFERENT|ERROR`), and the run ends with a summary that keeps the visits verdict and the state verdicts apart. **A state ERROR after identical visits is a DIT/table-check matter, not a pipeline finding.** Read a state DIFFERENT row by row (array order, float precision) before counting it as one. A state difference or error still fails the run (exit 1). Whether table-check handles this shape will be settled by a separate synthetic check.
+- **A state verdict is weaker evidence than a visits verdict, and does not cover the open visits.** Read in table-check v0.3.1 (`backend/schema.py`, the version `requirements.txt` pins), not run:
+  - `open_visits` is a REPEATED RECORD whose rows hold a REPEATED `events` record. table-check classifies an array whose element has a REPEATED child as unsupported and leaves the column out of the comparison, with a warning. So a state IDENTICAL says nothing about the open visits.
+  - `active_port` is a nullable RECORD of three scalars since the PR head cd3f9b0 (three nullable columns at 2bc6bde). table-check flattens a non-repeated RECORD to `active_port.s2id`, `.lat` and `.lon` and compares each NULL-safe; the sub-fields' REQUIRED mode does not enter its query.
+  - The compared columns are therefore `ssvid`, `vessel_id`, `as_of_date`, `last_state`, `last_timestamp`, `last_seg_id` and the three `active_port` fields. `last_timestamp` round-trips through float seconds (`vessel_state.to_seconds`) when a state is carried over a day.
+
+  The state comparisons are logged on their own (`compare state <a> vs <b> -> IDENTICAL|DIFFERENT|ERROR`), and the run ends with a summary that keeps the visits verdict and the state verdicts apart. **A state ERROR after identical visits is a DIT/table-check matter, not a pipeline finding.** Read a state DIFFERENT row by row (float precision) before counting it as one. A state difference or error still fails the run (exit 1). Comparing the open visits needs a hand-written query or table-check support for nested arrays; whether to add either is open.
 - Any difference fails the run. **A known difference**, stated by the PR's author: vessels with records of several segments at the same instant keep the record of the segment with the most records in the range walked, so incremental day by day can differ from a full rebuild (22 of 387 M closed visits on production data, the author's figure). On the 142-vessel staging cohort it may not occur. If a difference appears, check this first; it is not accepted beforehand.
 
 ### Running the PR #184 test
@@ -200,23 +205,23 @@ The two overlay images are not built yet; building them needs the owner's go-ahe
 
 ```bash
 DIT=<path to this repository>
-HEAD_IMAGE=gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-2bc6bde-temp-dataset-0ba56e19
+HEAD_IMAGE=gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-cd3f9b0-temp-dataset-0ba56e19
 BASE_IMAGE=gcr.io/world-fishing-827/dit/pipe-anchorages:v5.1.1-a9a9d4c-temp-dataset-905dc761
 
-# A clean checkout of the PR head, so the run records 2bc6bde and snapshots nothing
+# A clean checkout of the PR head, so the run records cd3f9b0 and snapshots nothing
 git -C "$PROJECTS/anchorages_pipeline" fetch origin pull/184/head:refs/remotes/origin/pr-184
-git -C "$PROJECTS/anchorages_pipeline" worktree add --detach /tmp/pa-pr184 2bc6bde
+git -C "$PROJECTS/anchorages_pipeline" worktree add --detach /tmp/pa-pr184 cd3f9b0
 cd /tmp/pa-pr184
 
 # The plan: 6 variants, 16 Dataflow jobs; creates nothing, reads no commit
 dit run "$DIT/workflows/port_visits/ais.py" --dry-run \
-    --experiment-id pr184 --steps port_visits --thin-once --compare reference \
+    --experiment-id pr184 --steps port_visits --thin-once \
     --modes 1_bf:full@base,1_bf,1_bf:full-state,1_bf:incremental,2_bfd:incremental,7_bfdrerun:incremental \
     --base-image "$BASE_IMAGE" --image-tag "$HEAD_IMAGE" --worker-image "$HEAD_IMAGE"
 
 # The run: the same flags without --dry-run, plus a smaller machine for the staging cohort
 dit run "$DIT/workflows/port_visits/ais.py" \
-    --experiment-id pr184 --steps port_visits --thin-once --compare reference --parallel \
+    --experiment-id pr184 --steps port_visits --thin-once --parallel \
     --modes 1_bf:full@base,1_bf,1_bf:full-state,1_bf:incremental,2_bfd:incremental,7_bfdrerun:incremental \
     --base-image "$BASE_IMAGE" --image-tag "$HEAD_IMAGE" --worker-image "$HEAD_IMAGE" \
     --worker-machine-type e2-standard-2 --disk-size-gb 25
@@ -235,7 +240,7 @@ The run starts with the `--thin-once` job, then the six variants (`--parallel` r
 
 **Cost** (estimate, not measured): 16 Dataflow jobs on the staging cohort, each a few minutes on one to a few workers, plus about 4.4 GB of BigQuery reads for the input; roughly USD 1 to 3 at list prices with e2-standard-2, more with the production-mirrored e2-highmem-4. Basis: Dataflow list prices and the staging job durations measured for the segmenter (build `4bb84ec0`: about five minutes per one-day job, most of it worker start and stop); no port-visits staging run has a measured cost.
 
-**Run it from a laptop.** `make dit-cloud` installs the pipeline checkout into ditbox, whose Python is 3.12, while pipe-anchorages requires Python 3.13 since v5.1.0 (`requires-python` in `pyproject.toml` at a9a9d4c and 2bc6bde). The install would fail before the workflow starts. Inferred from the files, not run; fixing ditbox is an open item.
+**Run it from a laptop.** `make dit-cloud` installs the pipeline checkout into ditbox, whose Python is 3.12, while pipe-anchorages requires Python 3.13 since v5.1.0 (`requires-python` in `pyproject.toml` at a9a9d4c, 2bc6bde and cd3f9b0). The install would fail before the workflow starts. Inferred from the files, not run; fixing ditbox is an open item.
 
 ### Not covered yet
 

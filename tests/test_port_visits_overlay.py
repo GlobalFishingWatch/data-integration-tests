@@ -12,7 +12,7 @@ No image is built here. What is checked:
 * that ``build.sh`` knows every patch, newest first, and that the workflow's default image
   tag names the patch that builds it;
 * opt-in, when a pipe-anchorages checkout holding v5.0.1, v5.1.1 (a9a9d4c, the base of PR
-  #184) and the PR head 2bc6bde is found: each patch applies to its own commits and not to
+  #184) and the PR head cd3f9b0 is found: each patch applies to its own commits and not to
   the others, and the patched tree passes the static check. Skipped otherwise, as in CI.
   The PR head is in a checkout only after
   ``git fetch origin pull/184/head:refs/remotes/origin/pr-184``.
@@ -37,7 +37,7 @@ PATCH_INCREMENTAL = "temp_dataset_incremental.patch"
 #: The commits each patch is checked against (opt-in), with the label build.sh is given.
 PATCH_COMMITS = {
     PATCH_V5: {"v5.0.1": "767770f", "v5.1.1": "a9a9d4c"},
-    PATCH_INCREMENTAL: {"pr184": "2bc6bde"},
+    PATCH_INCREMENTAL: {"pr184": "cd3f9b0"},
 }
 HELPER_FILE = "src/pipe_anchorages/_dit_overlay.py"
 
@@ -232,7 +232,7 @@ def test_the_readme_names_the_images_of_the_pr_184_test() -> None:
 def test_the_pr_184_head_image_is_one_the_workflow_takes_for_incremental() -> None:
     """The tag build.sh gives the head names its commit, which is how ais.py knows the
     image holds --incremental."""
-    head = "gcr.io/world-fishing-827/" + _image_of("pr184", "2bc6bde", PATCH_INCREMENTAL)
+    head = "gcr.io/world-fishing-827/" + _image_of("pr184", "cd3f9b0", PATCH_INCREMENTAL)
     base = "gcr.io/world-fishing-827/" + _image_of("v5.1.1", "a9a9d4c", PATCH_V5)
 
     assert ais.image_knows_incremental(head)
@@ -262,7 +262,7 @@ def _checkout_with_commits() -> Path | None:
 
 needs_checkout = pytest.mark.skipif(
     _checkout_with_commits() is None,
-    reason="no pipe-anchorages checkout with v5.0.1, a9a9d4c and PR #184's head 2bc6bde",
+    reason="no pipe-anchorages checkout with v5.0.1, a9a9d4c and PR #184's head cd3f9b0",
 )
 
 

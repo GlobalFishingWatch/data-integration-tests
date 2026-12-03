@@ -34,7 +34,8 @@ INCREMENTAL_STEP = "port_visits[incremental]"
 
 #: The source of the incremental step's claim.
 PR_184_CLAIM = (
-    "pipe-anchorages PR #184 (PIPELINE-4845), head 2bc6bde, read 2026-12-02; not verified"
+    "pipe-anchorages PR #184 (PIPELINE-4845), head 2bc6bde read 2026-12-02, cd3f9b0 "
+    "read 2026-12-03; not verified"
 )
 
 ORCHESTRATION = PipelineOrchestration(

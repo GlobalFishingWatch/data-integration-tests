@@ -30,7 +30,7 @@ One patch per pipe-anchorages generation, because the read sites differ. `build.
 | patch | applies to | reads it patches |
 |---|---|---|
 | `temp_dataset.patch` | v5.0.1 (767770f) to v5.1.1 (a9a9d4c, pipe-anchorages `main` on 2026-12-02); written against main at b36aed6 | 3: `ReadMessages` and `ReadNamedAnchorages` in `pipelines/port_state_transitions/main.py`, `ReadPortStateTransitions` in `pipelines/port_visits/main.py` |
-| `temp_dataset_incremental.patch` | pipe-anchorages PR #184 (incremental port visits), head 2bc6bde | 4: the three above, plus the one read call site of `pipelines/port_visits/dag.py` (`ResumablePortVisitsDag.read`), which serves `ReadPortStateTransitions` and `ReadState` (the state of the day before) |
+| `temp_dataset_incremental.patch` | pipe-anchorages PR #184 (incremental port visits), heads 2bc6bde (written against) and cd3f9b0 (current, 2026-12-03) | 4: the three above, plus the one read call site of `pipelines/port_visits/dag.py` (`ResumablePortVisitsDag.read`), which serves `ReadPortStateTransitions` and `ReadState` (the state of the day before) |
 
 Both:
 
@@ -43,7 +43,7 @@ At PR #184's head, `pipelines/port_visits/main.py` keeps one read, in the DAG th
 
 Two pipelines of the package are left unpatched on purpose, because DIT does not run them: `anchorage-locations` and `named-anchorages` (one read each). `verify_overlay.py` counts them all the same.
 
-Checked on 2026-12-02 with `git apply --check` on `git archive` exports (no image built): `temp_dataset.patch` applies to v5.0.1 and to a9a9d4c and not to 2bc6bde; `temp_dataset_incremental.patch` applies to 2bc6bde and not to a9a9d4c; each patched tree passes `verify_overlay.py --static-only` with its patch. `tests/test_port_visits_overlay.py` repeats this when a checkout holding the three commits is found.
+Checked on 2026-12-02 with `git apply --check` on `git archive` exports (no image built): `temp_dataset.patch` applies to v5.0.1 and to a9a9d4c and not to 2bc6bde; `temp_dataset_incremental.patch` applies to 2bc6bde and not to a9a9d4c; each patched tree passes `verify_overlay.py --static-only` with its patch. `tests/test_port_visits_overlay.py` repeats this when a checkout holding the three commits is found. Re-checked on 2026-12-03 for the head cd3f9b0, by the same test: `temp_dataset_incremental.patch` applies, `temp_dataset.patch` does not, and the patched tree passes the static check.
 
 The first version of the patch (`21aed7a5`) missed `ReadNamedAnchorages`, a side input. The first v5 staging smoke (2026-10-22, run `89744c79850f`) failed on it in every mode: Beam tried to create `beam_temp_dataset_<hex>` and got `bigquery.datasets.create` denied. Images tagged `-temp-dataset-21aed7a5` are broken for Dataflow; do not use them.
 
@@ -90,8 +90,8 @@ The incremental port-visits test (`workflows/port_visits/README.md` § "Incremen
 cd docker/overlays/pipe-anchorages-temp-dataset
 # base: the PR's base, pipe-anchorages main a9a9d4c (tag v5.1.1); temp_dataset.patch
 CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT= ./build.sh "$PROJECTS/anchorages_pipeline" a9a9d4c v5.1.1 --push
-# head: PR #184 at 2bc6bde; temp_dataset_incremental.patch
-CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT= ./build.sh "$PROJECTS/anchorages_pipeline" 2bc6bde pr184 --push
+# head: PR #184 at cd3f9b0; temp_dataset_incremental.patch
+CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT= ./build.sh "$PROJECTS/anchorages_pipeline" cd3f9b0 pr184 --push
 ```
 
 Expected images (the tag is `<label>-<commit7>-temp-dataset-<patch8>`, so it is known before the build):
@@ -99,7 +99,7 @@ Expected images (the tag is `<label>-<commit7>-temp-dataset-<patch8>`, so it is 
 | side | commit | patch | image |
 |---|---|---|---|
 | base | main a9a9d4c (v5.1.1) | `temp_dataset.patch` | `gcr.io/world-fishing-827/dit/pipe-anchorages:v5.1.1-a9a9d4c-temp-dataset-905dc761` |
-| head | PR #184 2bc6bde | `temp_dataset_incremental.patch` | `gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-2bc6bde-temp-dataset-0ba56e19` |
+| head | PR #184 cd3f9b0 | `temp_dataset_incremental.patch` | `gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-cd3f9b0-temp-dataset-0ba56e19` |
 
 The head's tag names its commit, which is how `workflows/port_visits/ais.py` knows the image holds `--incremental` (`INCREMENTAL_COMMITS`). Both build with their own Dockerfile (Beam 2.78, Python 3.13 since pipe-anchorages v5.1.0). A later head of the PR needs a new image, its commit added to `INCREMENTAL_COMMITS` (or `--assume-incremental-support`), and possibly a new patch generation if its read sites move.
 
