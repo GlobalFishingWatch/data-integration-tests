@@ -2424,17 +2424,20 @@ def step1_memory_hint(args: argparse.Namespace) -> Optional[str]:
     """The memory warning for this run's step 1, or ``None``
     (``dit.workflow.long_job_memory_hint``). Pure on ``args``.
 
-    Only for Dataflow runs that select step 1. The data is the messages table;
-    the named anchorages are a production reference table even in a default
-    run, so they do not count. The job length is the longest step-1 slice of
-    the selected modes."""
-    if args.runner != "dataflow" or STEP_THIN not in args.steps:
+    Only for Dataflow runs that run step 1: selected in ``--steps``, or once
+    over the window with ``--thin-once`` (the two exclude each other). The data
+    is the messages table; the named anchorages are a production reference
+    table even in a default run, so they do not count. The job length is the
+    longest step-1 slice of the selected modes, or the window for
+    ``--thin-once``."""
+    thin_once = getattr(args, "thin_once", False)
+    if args.runner != "dataflow" or not (STEP_THIN in args.steps or thin_once):
         return None
-    longest = max(
-        (last - first).days + 1
-        for mode in args.modes
-        for first, last in _slices_of(args, mode)
+    slices = (
+        ((_parse_date(args.start), _parse_date(args.end)),) if thin_once
+        else tuple(s for mode in args.modes for s in _slices_of(args, mode))
     )
+    longest = max((last - first).days + 1 for first, last in slices)
     return long_job_memory_hint(
         args.cli_worker_sizing,
         step=STEP_THIN,
@@ -2867,7 +2870,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.base_image:
         logger.info("base image:      %s", args.base_image)
     log_worker_caps({"every job": args.worker_cap})
-    selected_sizings = {step: args.worker_sizings[step] for step in args.steps}
+    # --thin-once runs step 1 too (once, on step 1's sizing).
+    steps_run = [*([STEP_THIN] if args.thin_once else []), *args.steps]
+    selected_sizings = {step: args.worker_sizings[step] for step in steps_run}
     log_worker_sizings(selected_sizings)
     if args.runner == "dataflow":
         log_production_sizing_hint(

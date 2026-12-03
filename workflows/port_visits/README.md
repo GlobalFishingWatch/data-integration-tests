@@ -64,7 +64,7 @@ All of them are run with `dit run <file> [args]`. `ais.py` reads the pipeline co
 | `6_parallel` | the window cut into slices (`--slices`, default `month`), all submitted at once into one table | that step 1 may load slices in parallel |
 | `7_bfdrerun` | `2_bfd`, then the tail days rerun one by one, in order | that rerunning the last days, through the end, gives the same output (the rerun test of incremental port visits, below) |
 
-The default is the first three, compared pairwise. `6_parallel` and `7_bfdrerun` are opt-in; `6_parallel` is compared with `1_bf` only. There is no mode 4 or 5 here; those numbers belong to other workflows.
+The default is the first three, each compared with `1_bf` (`--compare reference`; `--compare all-pairs` compares every pair). `6_parallel` and `7_bfdrerun` are opt-in; `6_parallel` is compared with `1_bf` only. There is no mode 4 or 5 here; those numbers belong to other workflows.
 
 In every slice, step 1 runs over the slice and step 2 recomputes everything from `--start` to the slice's end, as production does. The exception is the `incremental` visits value of pipe-anchorages PR #184 (below), where step 2 runs over the slice too.
 
@@ -238,7 +238,7 @@ dit run "$DIT/workflows/port_visits/ais.py" \
 
 The run starts with the `--thin-once` job, then the six variants (`--parallel` runs the variants side by side; each variant's jobs run in order). It writes 6 visits tables, 4 state tables and 4 views of the last day, compares visits 5 times and state 3 times.
 
-**Cost** (estimate, not measured): 16 Dataflow jobs on the staging cohort, each a few minutes on one to a few workers, plus about 4.4 GB of BigQuery reads for the input; roughly USD 1 to 3 at list prices with e2-standard-2, more with the production-mirrored e2-highmem-4. Basis: Dataflow list prices and the staging job durations measured for the segmenter (build `4bb84ec0`: about five minutes per one-day job, most of it worker start and stop); no port-visits staging run has a measured cost.
+**Cost** (estimate, not measured): 16 Dataflow jobs on the staging cohort, each a few minutes on one to a few workers, plus about 4.4 GB of BigQuery reads for the input; roughly USD 1 to 3 at list prices with e2-standard-2, more with the production-mirrored defaults (e2-custom-4-10496 for step 1, which the `--thin-once` job runs on, and e2-custom-4-10752 for step 2). Basis: Dataflow list prices and the staging job durations measured for the segmenter (build `4bb84ec0`: about five minutes per one-day job, most of it worker start and stop); no port-visits staging run has a measured cost.
 
 **Run it from a laptop.** `make dit-cloud` installs the pipeline checkout into ditbox, whose Python is 3.12, while pipe-anchorages requires Python 3.13 since v5.1.0 (`requires-python` in `pyproject.toml` at a9a9d4c, 2bc6bde and cd3f9b0). The install would fail before the workflow starts. Inferred from the files, not run; fixing ditbox is an open item.
 
@@ -378,7 +378,6 @@ The October runs predate v5.0.1 and used the October overlay images; the 2026-11
 - Recorded open on 2026-10-23: table-check had no multiset comparison, so duplicate `visit_id`s in a baseline showed up as duplicate-key warnings rather than counted differences. Not rechecked against table-check v0.3.1, which fixed a pairing bug with duplicated keys.
 - `thin_port_messages` is declared parallel-safe on the owner's claim; `port_visits` is `unknown` and not testable in slices.
 - The drift check runs only when someone runs it.
-- **Drift since 2026-12-01, not fixed** (found on 2026-12-02 while building the PR #184 support; `git show` of composer only): at composer `origin/main` 38c57d3cc the AIS v5 DAG's port-visits tasks are configured with `--bq-in-segment-info=gfw-int-ais-datalake.segments_v1.segment_info` (composer PR #3175, which runs the segmenter in `core.ais.v5`) and with `--worker_machine_type` e2-custom-4-10496 (step 1) and e2-custom-4-10752 (step 2) (composer PR #3172). The drift runner reports port visits as drift there, and `test_composer_drift_live.py::test_port_visits_is_in_sync_with_production` fails on the target's `segment_info_table` and `worker_machine_type`. At composer a399ec593, the last commit before those changes, port visits is in sync. DIT's defaults and `ProductionTarget` were left as they are: changing them changes the default argv, which is a decision for the owner.
 - Production targets are hand-written; the core AIS v3 target is not built.
 - Not covered: VMS port visits, AIS full-volume runs, voyages, `anchorages-visited-info`.
 - When production bumps pipe-anchorages: rebuild the overlay image and bump the constants. Steps: overlay README § "Default image".

@@ -58,6 +58,11 @@ def _variant(label: str) -> mod.Variant:
 # the default job's argv is unchanged
 # --------------------------------------------------------------------------
 
+#: The default machine type per step: production's daily AIS run (MEDIUM), as
+#: main da49794 (#108) sets it.
+_MACHINE_TYPE = {"thin_port_messages": "e2-custom-4-10496", "port_visits": "e2-custom-4-10752"}
+
+
 def _dataflow_options(job: str, step: str, mode: str, start: str, end: str) -> list[str]:
     infra = dit_workflow
     image = mod.DEFAULT_OVERLAY_IMAGE
@@ -71,7 +76,7 @@ def _dataflow_options(job: str, step: str, mode: str, start: str, end: str) -> l
         f"--subnetwork={infra.DEFAULT_DATAFLOW_SUBNETWORK}",
         "--no_use_public_ips",
         "--max_num_workers=4",
-        "--worker_machine_type=e2-highmem-4",
+        f"--worker_machine_type={_MACHINE_TYPE[step]}",
         "--disk_size_gb=50",
         f"--sdk_container_image={image}",
         f"--job_name={job}",
@@ -97,7 +102,8 @@ def _dataflow_options(job: str, step: str, mode: str, start: str, end: str) -> l
 
 def test_the_default_full_jobs_argv_is_unchanged() -> None:
     """The argv of a default 1_bf job, captured from main d9f7bd1 before the visits
-    axis existed: the drift spec compares exactly this with production."""
+    axis existed, with the per-step sizing of main da49794 (#108): the drift spec
+    compares exactly this with production."""
     args = _args()
     dataset = f"world-fishing-827.{dit_workflow.DEFAULT_DEST_DATASET}"
     stem = "world-fishing-827.pipe_ais_test_202408290000"

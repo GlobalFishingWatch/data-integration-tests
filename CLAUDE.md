@@ -84,6 +84,20 @@ Notes:
 
 Most-recent-first: prepend new entries above the existing ones. Each entry is one commit's worth of plan-doc changes; cite which sections moved.
 
+### 2026-12-03 — PR #107 rebased onto main da49794 (#108): the incremental variants on the per-step sizing; the memory hint covers `--thin-once`
+
+**Conflicts.** `workflows/port_visits/ais.py`: #108's `step1_memory_hint` and #107's `check_base_side` and image check were added at the same place; both kept. CHANGELOG and this changelog: both sides kept, newest first; #107's 2026-12-03 entries sit above #108's because #107 lands after it. Everything else merged without conflict. A line-by-line check found no line either PR added missing from the result, apart from the edits below.
+
+**What #108 changes for the variants.** The default sizing is per step, production's daily AIS run (MEDIUM): the `--thin-once` job runs on step 1's e2-custom-4-10496, every step-2 job on e2-custom-4-10752, 50 GB disks (e2-highmem-4 on both before). The test that pins the default job's argv literally follows: only `--worker_machine_type` moved. The PR #184 command passes `--worker-machine-type e2-standard-2 --disk-size-gb 25` and is unchanged. #108's production-baseline target, `segment_info` cutover refusal and live drift tests touch no variant code.
+
+**Integration, decided here.** `step1_memory_hint` (#108) looked at `--steps` only, so the `--thin-once` job (#107), one step-1 job over the whole window, never got the hint. It now counts that job, with the window as its length. `main` logs step 1's sizing when step 1 runs only through `--thin-once`, so the logged sizings and the staging-cost hint cover every step that runs. One test added.
+
+**Docs.** The "drift since 2026-12-01, not fixed" item in `workflows/port_visits/README.md` § Known limits is gone: #108 fixed that drift. The earlier entries below keep their record as written. The PR #184 cost line names the new defaults; § Modes says the default compares each mode with `1_bf`.
+
+**Verified.** Ran: the full suite, 2,007 passed, 6 skipped, 3 xfailed (the known drift of pipe-gaps and pipe-segment), the live port-visits drift test included; the PR #184 `--dry-run` (6 variants, 16 jobs, 5 visits and 3 state comparisons, nothing created); the port-visits drift check at composer `origin/main` b361dcd74 (fetched 2026-12-03; its one commit after ed73c1b2c, PR #3187, changes publication only), exit 0. **Not verified:** no image, Dataflow, docker or BigQuery run.
+
+**Sections moved.** `workflows/port_visits/ais.py` (`step1_memory_hint`, `main`'s sizing log); `tests/test_port_visits_incremental.py` (`_MACHINE_TYPE`, the pinned argv); `tests/test_worker_ips_and_sizing.py` (+1); `workflows/port_visits/README.md` (§ Modes, cost line, § Known limits); CHANGELOG § 2026-12-03 (incremental port visits).
+
 ### 2026-12-03 — Port visits: PR #184 retargeted to head cd3f9b0; `--compare reference` by default; empty-table scope accepted; the state verdict does not cover `open_visits`
 
 Same PR (#107), rebased onto main 034c32c (#106) first; the conflicts were documentation only, both sides kept.
