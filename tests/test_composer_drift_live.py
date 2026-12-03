@@ -6,19 +6,20 @@ Skipped unless a checkout with ``origin/main`` is found, as in
 checkout is read with ``git show`` only and never fetched, so these tests see
 whatever ``origin/main`` it last fetched.
 
-They assert structure and one verdict, never production's values:
+They assert structure and verdicts, never production's values:
 
 * every spec's snapshot and task ids exist, so every spec can be read;
-* port visits has no drift. Other specs are expected in sync too (pipe-gaps,
-  pipe-segment); the runner (``workflows/composer_drift.py``) reports theirs;
+* port visits has no drift;
+* every spec declared ``in_sync=True`` has no drift. The ones known to drift
+  are ``xfail(strict=True)``, each with its reason (``KNOWN_DRIFT``): the test
+  fails once such a spec is back in sync, until its entry is removed;
 * every frozen spec (a workflow's layer for an older pipeline version) is in
   sync at its own composer commit. It skips when the checkout lacks that
   commit. A failure there is a change in DIT, since production cannot move a
   fixed commit.
 
-The second fails when production changes what its port-visits tasks run.
-That is the signal this check exists for, not a broken test: read
-``dit run workflows/composer_drift.py --workflow port_visits/ais --detail``.
+A drift failure is the signal this check exists for, not a broken test: read
+``dit run workflows/composer_drift.py --workflow <name> --detail``.
 """
 
 from __future__ import annotations
@@ -72,7 +73,57 @@ def test_port_visits_is_in_sync_with_production(live) -> None:
     # Port visits' verdict only. When this test was written (2026-11-19) port
     # visits was the one spec expected in sync, so the exit code over every
     # report was its verdict; since then pipe-segment and pipe-gaps are expected
-    # in sync too, and their drift is the runner's to report, not this test's.
+    # in sync too, and test_every_in_sync_spec_has_no_drift covers them.
+    assert drift.exit_code([report], ()) == 0
+
+
+#: Specs declared ``in_sync=True`` that drift at composer ``origin/main`` today,
+#: with why. Read with the drift runner at composer 38c57d3cc (2026-12-03). Remove
+#: an entry when the workflow is ported: the strict xfail then fails until it is.
+KNOWN_DRIFT = {
+    "pipe_gaps/mode_equivalence": (
+        "the AIS v5 DAG runs pipe-gaps v0.18.0 since composer PR #3182 (2026-12-02), "
+        "which removes --eval-last, and sizes the daily job e2-custom-2-2560 since "
+        "composer PR #3172 (2026-12-02); DIT drives v0.17.1 on e2-custom-2-3072"
+    ),
+    "pipe_segment/identity_match_key": (
+        "the AIS v3 DAG runs pipe-segment v6.1.0, with renamed commands, since "
+        "composer PR #3167 (2026-11-30); DIT drives v5.1.0"
+    ),
+    "pipe_segment/ais": (
+        "the AIS v3 DAG runs pipe-segment v6.1.0, with renamed commands, since "
+        "composer PR #3167 (2026-11-30); DIT drives v5.1.0"
+    ),
+}
+
+
+def _in_sync_params() -> list:
+    """Every spec declared in sync, the known-drifting ones as strict xfails."""
+    return [
+        pytest.param(
+            spec.name,
+            id=spec.name,
+            marks=(pytest.mark.xfail(strict=True, reason=KNOWN_DRIFT[spec.name])
+                   if spec.name in KNOWN_DRIFT else ()),
+        )
+        for spec in runner.SPECS
+        if spec.in_sync
+    ]
+
+
+def test_known_drift_names_only_specs_declared_in_sync() -> None:
+    """A stale or misspelt entry would mark nothing and hide nothing."""
+    in_sync = {spec.name for spec in runner.SPECS if spec.in_sync}
+    assert set(KNOWN_DRIFT) <= in_sync
+
+
+@pytest.mark.parametrize("name", _in_sync_params())
+def test_every_in_sync_spec_has_no_drift(live, name: str) -> None:
+    reports, _ = live
+    (report,) = [r for r in reports if r.spec.name == name]
+
+    assert [f.field for f in report.fields if not f.matches] == []
+    assert [s.spec.step for s in report.steps if s.drift] == []
     assert drift.exit_code([report], ()) == 0
 
 
