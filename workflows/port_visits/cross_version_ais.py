@@ -255,14 +255,16 @@ class ProductionTarget:
 #:   ``segment_config.outputs.segment_info``). Before, the v3 table in
 #:   ``global-fishing-watch.pipe_ais_v3_published``. Table metadata, read
 #:   2026-12-03: the datalake table was created 2026-12-01 and last modified
-#:   2026-12-03; the v3 table was last modified 2026-12-01. Which table
-#:   production's port-visits jobs read was not checked in the job history.
-#:   ``segment_info_since`` is 2026-12-02, the first whole day after the PR
-#:   merged (2026-12-01 19:55 UTC). The datalake table was created at 17:32
-#:   UTC that day: a job that started earlier that day cannot have read it,
-#:   and one that started later may have run before the change was deployed,
-#:   so every job of 2026-12-01 is refused. When the change was deployed was
-#:   not read; a job of 2026-12-02 is taken to have read the datalake table.
+#:   2026-12-03; the v3 table was last modified 2026-12-01.
+#:   ``segment_info_since`` is 2026-12-02. Production's job history
+#:   (``world-fishing-827.tech_dq_monitoring.v_all_gcp_projects_queries``,
+#:   query jobs labelled airflow_dag_id=core-ais-v5 and
+#:   stage=port_visits--v5-0-1 that reference a segment_info table, read
+#:   2026-12-03): the daily jobs of 2026-11-29 03:24, 11-30 03:53 and 12-01
+#:   03:56 UTC read the v3 table; an extra run on 2026-12-01 22:39 UTC and the
+#:   daily jobs of 12-02 03:33 and 12-03 03:27 UTC read the datalake table. So
+#:   the date is right for every daily job and refuses only the extra run of
+#:   12-01 22:39, which errs on the safe side.
 #: * Worker sizing: core.ais.v5 gives port visits ``DataVolume.MEDIUM``, so
 #:   PortVisitsTaskConfig.machine_types[MEDIUM], e2-custom-4-10752 (composer PR
 #:   #3172; the rendered snapshot tests/render_dags/snapshots/core_ais_v5.py,
