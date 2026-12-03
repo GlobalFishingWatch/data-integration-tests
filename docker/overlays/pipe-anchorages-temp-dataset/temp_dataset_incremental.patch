@@ -1,0 +1,103 @@
+diff --git a/src/pipe_anchorages/_dit_overlay.py b/src/pipe_anchorages/_dit_overlay.py
+new file mode 100644
+index 0000000..4136d8e
+--- /dev/null
++++ b/src/pipe_anchorages/_dit_overlay.py
+@@ -0,0 +1,28 @@
++"""DIT test-only overlay: NOT part of pipe-anchorages.
++
++Applied by the data integration tests (DIT) to images they build under
++gcr.io/world-fishing-827/dit/ (see data-integration-tests,
++docker/overlays/pipe-anchorages-temp-dataset/). Never merged upstream.
++
++Beam's ReadFromBigQuery stages every query result in a temporary dataset it
++creates unless it is given one; DIT's service account may not create datasets.
++When DIT_BQ_TEMP_DATASET is set (``<project>.<dataset>``), the reads stage in
++that existing dataset instead. Unset, nothing changes.
++"""
++
++import os
++
++from apache_beam.io.gcp.internal.clients.bigquery import DatasetReference
++
++ENV = "DIT_BQ_TEMP_DATASET"
++
++
++def temp_dataset_kwargs() -> dict:
++    """Extra ReadFromBigQuery kwargs naming the staging dataset, or {} when unset."""
++    value = os.environ.get(ENV, "")
++    if not value:
++        return {}
++    project, _, dataset = value.partition(".")
++    if not project or not dataset:
++        raise ValueError(f"{ENV} must be <project>.<dataset>; got {value!r}")
++    return {"temp_dataset": DatasetReference(projectId=project, datasetId=dataset)}
+diff --git a/src/pipe_anchorages/pipelines/port_state_transitions/main.py b/src/pipe_anchorages/pipelines/port_state_transitions/main.py
+--- a/src/pipe_anchorages/pipelines/port_state_transitions/main.py
++++ b/src/pipe_anchorages/pipelines/port_state_transitions/main.py
+@@ -16,6 +16,7 @@
+ from gfw.common.bigquery.helper import BigQueryHelper
+ from gfw.common.query import Query
+ 
++from pipe_anchorages._dit_overlay import temp_dataset_kwargs
+ from pipe_anchorages import common as cmn
+ from pipe_anchorages.pipelines.port_state_transitions.config import PortStateTransitionsConfig
+ from pipe_anchorages.pipelines.port_state_transitions.table_config import (
+@@ -114,7 +115,7 @@
+                 ).with_env(config.jinja_env),
+                 label="ReadMessages",
+                 read_from_bigquery_factory=read_from_bigquery_factory,
+-                read_from_bigquery_kwargs={"bigquery_job_labels": config.labels},
++                read_from_bigquery_kwargs={"bigquery_job_labels": config.labels, **temp_dataset_kwargs()},
+             ),
+         ],
+         core=FindPortStateTransitions(
+@@ -132,7 +133,7 @@
+             ).with_env(config.jinja_env),
+             label="ReadNamedAnchorages",
+             read_from_bigquery_factory=read_from_bigquery_factory,
+-            read_from_bigquery_kwargs={"bigquery_job_labels": config.labels},
++            read_from_bigquery_kwargs={"bigquery_job_labels": config.labels, **temp_dataset_kwargs()},
+         ),
+         sinks=(
+             WriteToBigQueryWrapper(
+diff --git a/src/pipe_anchorages/pipelines/port_visits/main.py b/src/pipe_anchorages/pipelines/port_visits/main.py
+--- a/src/pipe_anchorages/pipelines/port_visits/main.py
++++ b/src/pipe_anchorages/pipelines/port_visits/main.py
+@@ -15,6 +15,7 @@
+ from gfw.common.bigquery.helper import BigQueryHelper
+ from gfw.common.datetime import datetime_from_date
+ 
++from pipe_anchorages._dit_overlay import temp_dataset_kwargs
+ from pipe_anchorages import common as cmn
+ from pipe_anchorages.pipelines.port_visits.dag import ResumablePortVisitsDag
+ from pipe_anchorages.pipelines.port_visits.hooks import (
+@@ -209,7 +210,7 @@
+                 ).with_env(config.jinja_env),
+                 label="ReadPortStateTransitions",
+                 read_from_bigquery_factory=read_from_bigquery_factory,
+-                read_from_bigquery_kwargs={"bigquery_job_labels": config.labels},
++                read_from_bigquery_kwargs={"bigquery_job_labels": config.labels, **temp_dataset_kwargs()},
+             ),
+         ],
+         core=DetectPortVisits(
+diff --git a/src/pipe_anchorages/pipelines/port_visits/dag.py b/src/pipe_anchorages/pipelines/port_visits/dag.py
+--- a/src/pipe_anchorages/pipelines/port_visits/dag.py
++++ b/src/pipe_anchorages/pipelines/port_visits/dag.py
+@@ -9,6 +9,7 @@
+ from gfw.common.beam.transforms import ReadFromBigQuery
+ from gfw.common.datetime import datetime_from_date
+ 
++from pipe_anchorages._dit_overlay import temp_dataset_kwargs
+ from pipe_anchorages.core.visit_location_record import VisitLocationRecord
+ from pipe_anchorages.pipelines.port_visits.config import PortVisitsConfig
+ from pipe_anchorages.pipelines.port_visits.queries import (
+@@ -60,7 +61,7 @@
+             query.with_env(self.config.jinja_env),
+             label=label,
+             read_from_bigquery_factory=self.read_from_bigquery_factory,
+-            read_from_bigquery_kwargs={"bigquery_job_labels": self.config.labels},
++            read_from_bigquery_kwargs={"bigquery_job_labels": self.config.labels, **temp_dataset_kwargs()},
+         )
+ 
+     def read_state(self, pipeline: beam.Pipeline) -> PCollection:

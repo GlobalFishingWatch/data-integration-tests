@@ -23,6 +23,7 @@ Port visits is the generation half of the port-visit events. The product step (`
 | Production, VMS v5 DAGs | v5.0.1 | same | [`docs/composer-snapshots-2026-10.md`](../../docs/composer-snapshots-2026-10.md) § 6, read 2026-11-19 |
 | Production, AIS v3 and VMS v3 DAGs | v4.6.4 | old v4 CLI (`thin_port_messages` / `port_visits`) | same, read 2026-11-19 |
 | **DIT default** | **v5.0.1**, as DIT's temp-dataset overlay image | v5 CLI only | `ais.DEFAULT_PIPELINE_VERSION`, `ais.DEFAULT_OVERLAY_IMAGE` |
+| PR #184 test (run 2026-12-03: all identical) | head cd3f9b0 against its base main a9a9d4c (v5.1.1), both as overlay images | v5 CLI, plus the PR's `--incremental` and state flags on the head | § "Incremental port visits" below |
 
 DIT dropped the v4 CLI and the `--pipeline-cli` switch on 2026-11-19. Passing `--pipeline-cli` now fails with the reason.
 
@@ -43,11 +44,11 @@ What follows:
 
 | file | what it tests | use it when |
 |---|---|---|
-| `ais.py` | mode equivalence: the same code run several ways must give the same output | checking re-run and incremental behaviour, or a step's parallel loading |
+| `ais.py` | mode equivalence: the same code run several ways must give the same output; with variants, also a base version and step 2 run full, full with state, or incremental | checking re-run and incremental behaviour, a step's parallel loading, or an incremental port-visits change (PR #184) |
 | `cross_version_ais.py` | two or more pipeline versions on the same pinned inputs | checking what a code change does to the output |
 | `cross_version_ais.py --baseline-production` | one candidate against the table production wrote | checking a candidate against what production published |
 | `composer_drift.py` | DIT's argv and production target against production's rendered DAG | after production changes its DAG or bumps pipe-anchorages |
-| `orchestration.py` | per step: may slices load in parallel, and the evidence | read by `ais.py`'s `6_parallel` verdict; edited by hand |
+| `orchestration.py` | per step: may slices load in parallel, and the evidence; step 2 run incrementally is declared on its own (`port_visits[incremental]`: sequential, claimed by PR #184) | read by `ais.py`'s `6_parallel` verdict; edited by hand |
 
 All of them are run with `dit run <file> [args]`. `ais.py` reads the pipeline commit from the current directory, so run it from an `anchorages_pipeline` checkout. `cross_version_ais.py` takes `--pipeline-dir` instead.
 
@@ -61,10 +62,11 @@ All of them are run with `dit run <file> [args]`. `ais.py` reads the pipeline co
 | `2_bfd` | one job over `[start, end - tail_days]`, then one per tail day | steady-state daily processing |
 | `3_bftruncate` | one job over `[start, end]`, then the same daily tail again | that re-running processed days replaces them cleanly |
 | `6_parallel` | the window cut into slices (`--slices`, default `month`), all submitted at once into one table | that step 1 may load slices in parallel |
+| `7_bfdrerun` | `2_bfd`, then the tail days rerun one by one, in order | that rerunning the last days, through the end, gives the same output (the rerun test of incremental port visits, below) |
 
-The default is the first three, compared pairwise. `6_parallel` is opt-in and compared with `1_bf` only. There is no mode 4 or 5 here; those numbers belong to other workflows.
+The default is the first three, each compared with `1_bf` (`--compare reference`; `--compare all-pairs` compares every pair). `6_parallel` and `7_bfdrerun` are opt-in; `6_parallel` is compared with `1_bf` only. There is no mode 4 or 5 here; those numbers belong to other workflows.
 
-In every slice, step 1 runs over the slice and step 2 recomputes everything from `--start` to the slice's end, as production does.
+In every slice, step 1 runs over the slice and step 2 recomputes everything from `--start` to the slice's end, as production does. The exception is the `incremental` visits value of pipe-anchorages PR #184 (below), where step 2 runs over the slice too.
 
 ### Steps and what is compared
 
@@ -74,7 +76,7 @@ In every slice, step 1 runs over the slice and step 2 recomputes everything from
 |---|---|---|
 | `thin_port_messages,port_visits` (default) | `port_visits_<suffix>_<mode>` | `visit_id` |
 | `thin_port_messages` | `port_events_<suffix>_<mode>` | `(identifier, timestamp)` |
-| `port_visits` (needs `--thinned-message-table`) | `port_visits_<suffix>_<mode>` | `visit_id` |
+| `port_visits` (needs `--thinned-message-table` or `--thin-once`) | `port_visits_<suffix>_<mode>` | `visit_id` |
 
 Which table catches what:
 
@@ -147,6 +149,106 @@ The default window is `2020-01-01` to `2020-12-31`. `--start` and `--end` are **
 
 Every mode except `6_parallel` goes through the run cache. The key holds the pipeline commit, the worker-image digest, the submitter-image digest, this file's sha1 and the mode's output-affecting parameters: dates, the resolved source tables of the selected steps, named anchorages, `tail_days` for the daily modes, the steps when not both. `--no-cache` recomputes (for a determinism rerun) and still records the run.
 
+Only the plain variants (the head's `full`, below) read the cache. The others write their rows, with their state tables and their views of the last day, for cleanup only; their keys hold the visits value, the side and the base image, so no plain variant can hit them. The `--thin-once` job shares its key with `--steps thin_port_messages --modes 1_bf`, which runs the same job.
+
+## Incremental port visits (pipe-anchorages PR #184)
+
+[pipe-anchorages PR #184](https://github.com/GlobalFishingWatch/pipe-anchorages/pull/184) (PIPELINE-4845) adds an incremental mode to `port-visits`: `--incremental`, a state table (`--bq-out-port-visits-state`, `--bq-in-port-visits-state`, partitioned by `as_of_date`) and two pre-hooks, `verify_prior_state_hook` and `delete_port_visits_hook`. DIT drives it through `ais.py`, built against the PR head 2bc6bde (2026-12-02) and retargeted to the head **cd3f9b0** (2026-12-03), with its base pipe-anchorages `main` **a9a9d4c** (tag v5.1.1) as the comparison base. Between the two heads only the state table's schema changed for DIT (always-populated fields REQUIRED, the active port a RECORD); the flags, the DAG and the hooks are the same, and the rest is style. What follows about the PR was read from its code at those heads; nothing has run.
+
+### Variants
+
+A `--modes` entry is `mode[:visits][@base]`. A bare mode takes every value of `--visits` (default `full`).
+
+| visits | step 2 runs | writes |
+|---|---|---|
+| `full` | today's full rebuild from `--start`, no state flag (pipe-anchorages' DAG without a state table) | visits (`WRITE_TRUNCATE`) |
+| `full-state` | the same rebuild through the PR's resumable DAG, with `--bq-out-port-visits-state`: the PR's bootstrap | visits, and the state of the job's last day |
+| `incremental` | over its own slice, from the state of the day before (`--incremental`, state table as output and input) | the visits it writes again, after deleting them; the state of its last day |
+
+An entry ending in `@base` runs on `--base-image` (submitter and worker); the others on `--image-tag` / `--worker-image`, the head. There is no default base image.
+
+The head's `full` variant of a mode is **plain**: same tables (`port_visits_<suffix>_1_bf`), job names, labels, argv and cache key as before the axis existed, so earlier invocations, the drift spec and `cross_version_ais.py` are unchanged (a test pins the default job's argv literally). The others are tagged `_fs`, `_inc` and `_base` (`port_visits_<suffix>_2_bfd_inc`, `port_visits_state_<suffix>_2_bfd_inc`) and add the labels `dit_visits` and `dit_side`.
+
+**How an incremental chain starts.** Its first job passes `--incremental` too, on empty tables. `verify_prior_state_hook` then finds no state for the day before and no visits up to it, takes it as the first run of the history, and the job starts from an empty state. The PR's own bootstrap, a full run with the state flag, is the `full-state` variant; its state of the last day is compared with the incremental variants' states, so "a full-state bootstrap, then incremental days" is covered by transitivity rather than run as one chain.
+
+### Checks before anything is pinned or run
+
+No cloud call, all at parse time or before the run context is resolved:
+
+- **The chain** (`dit.slices.check_chain`, lifted from the segmenter's workflow): every plan of a variant that is not plain starts on `--start`, has no gap, and ends on `--end`, so reruns continue to the end. That is the PR's reprocess contract ("rerunning the past means rerunning up to the present").
+- **The state chain** (`check_state_chain`): an incremental job needs the state of the day before its range, and the PR writes the state of a job's **last day only**. So every incremental job after the first must start on the day after the last day of an earlier job. `3_bftruncate:incremental` is refused: after one job over the window there is no state of the day before a tail day, and `verify_prior_state_hook` would refuse the job. `7_bfdrerun:incremental` (backfill, daily tail, tail again) is the rerun test that works.
+- **Images that know the flags** (`check_incremental_support`): pipe-anchorages accepts unknown flags (`allow_unknown=True` in `cli/main.py` at a9a9d4c), so on code without the PR the job would silently run a full rebuild. `full-state` and `incremental` are refused unless every image they run names the PR head's commit in its tag (`build.sh` puts `<commit7>` there; `INCREMENTAL_COMMITS`), or a release with the PR (none yet), or `--assume-incremental-support` is given. With `--build-from-source`, the working tree's `port-visits` command must declare the flags.
+- **Empty tables** (`require_empty_outputs`, `dit.bq.require_empty_tables`), at run start, before the input is built: the visits and state tables of every `full-state` and `incremental` variant must hold no rows. Plain and `full` variants are not checked; they truncate, and `cross_version_ais.py` reruns them under fixed suffixes.
+
+### Step 2's input
+
+The test runs step 2 alone (`--steps port_visits`), so the inputs are the same for every variant and step 1 stays out of the result.
+
+- **`--thin-once`** runs step 1 once over the window, on the head's images, into `port_events_<suffix>_input`, and every variant reads that table. This is the default for the staging cohort: its `raw_port_events` exists only as 365 legacy date-sharded tables (`raw_port_events_20200101` to `_20201230`, checked with `bq ls` on 2026-12-02; no partitioned table in `_internal` or `_published`), and DIT does not read sharded tables. Step 1 is unchanged by the PR, so the head runs it. It reads the 2020 messages, about 4.4 GB (a dry run of 2026-11-19).
+- **`--thinned-message-table <table>`** (a partitioned table, e.g. production's `raw_port_events` for a later run on production data): a run with any variant other than the plain ones copies it once at run start over `[--start, --end]` (`dit.bq.pin_source_into_experiment`, role `port_visits_thinned`, 7-day expiry, refused above `--pin-max-gb`), and every variant reads the copy. `--reuse-pin <stamp>` reruns on the same copy. A run of plain variants reads the table as given, as before.
+
+### What is compared
+
+- **Visits** of every sequential variant, on `visit_id`. `--compare reference`, the default since 2026-12-03 (owner decision, as in the segmenter), compares each with the first selected (the reference, `1_bf:full@base` when selected); a run of the default modes compares `1_bf` with `2_bfd` and with `3_bftruncate`, two pairs. `--compare all-pairs` compares every pair, three for the default modes, as the workflow did until then; it tells which of two non-reference variants moved. The verdict is the same either way.
+- **State** of the window's last day, on `(ssvid, vessel_id, as_of_date)`, among the variants that write it (head only: the base has no state). Each state table holds the last day of each of its jobs, so it is read through a view of `as_of_date = --end` (`dit.bq.derived_source_into_experiment`, a view in `tech_great_expectations`). Each compared variant creates its own view after its last job, and the view is one of the variant's run-record outputs: it expires with the variant's tables and `make dit-cancel` drops it. A compare-only run (`--skip-pipelines`) creates a missing view with a 7-day expiry, in no record. The key is unique by construction, read from the PR: one state row per `(ssvid, vessel_id)` key per run, every row of a run dated `end_date - 1`, and the run deletes that day first.
+- **A state verdict is weaker evidence than a visits verdict, and does not cover the open visits.** Read in table-check v0.3.1 (`backend/schema.py`, the version `requirements.txt` pins), not run:
+  - `open_visits` is a REPEATED RECORD whose rows hold a REPEATED `events` record. table-check classifies an array whose element has a REPEATED child as unsupported and leaves the column out of the comparison, with a warning. So a state IDENTICAL says nothing about the open visits.
+  - `active_port` is a nullable RECORD of three scalars since the PR head cd3f9b0 (three nullable columns at 2bc6bde). table-check flattens a non-repeated RECORD to `active_port.s2id`, `.lat` and `.lon` and compares each NULL-safe; the sub-fields' REQUIRED mode does not enter its query.
+  - The compared columns are therefore `ssvid`, `vessel_id`, `as_of_date`, `last_state`, `last_timestamp`, `last_seg_id` and the three `active_port` fields. `last_timestamp` round-trips through float seconds (`vessel_state.to_seconds`) when a state is carried over a day.
+
+  The state comparisons are logged on their own (`compare state <a> vs <b> -> IDENTICAL|DIFFERENT|ERROR`), and the run ends with a summary that keeps the visits verdict and the state verdicts apart. **A state ERROR after identical visits is a DIT/table-check matter, not a pipeline finding.** Read a state DIFFERENT row by row (float precision) before counting it as one. A state difference or error still fails the run (exit 1). Comparing the open visits needs a hand-written query or table-check support for nested arrays; whether to add either to the workflow is open. For the run of 2026-12-03 they were compared by hand (run history below): identical.
+- Any difference fails the run. **A known difference**, stated by the PR's author: vessels with records of several segments at the same instant keep the record of the segment with the most records in the range walked, so incremental day by day can differ from a full rebuild (22 of 387 M closed visits on production data, the author's figure). On the 142-vessel staging cohort it may not occur. If a difference appears, check this first; it is not accepted beforehand.
+
+### Running the PR #184 test
+
+The two overlay images are built and pushed (2026-12-03; digests and build commands: [`docker/overlays/pipe-anchorages-temp-dataset/README.md`](../../docker/overlays/pipe-anchorages-temp-dataset/README.md) § "The images of the pipe-anchorages PR #184 test"). The run itself needs the owner's go-ahead.
+
+```bash
+DIT=<path to this repository>
+HEAD_IMAGE=gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-cd3f9b0-temp-dataset-0ba56e19
+BASE_IMAGE=gcr.io/world-fishing-827/dit/pipe-anchorages:v5.1.1-a9a9d4c-temp-dataset-905dc761
+
+# A clean checkout of the PR head, so the run records cd3f9b0 and snapshots nothing
+git -C "$PROJECTS/anchorages_pipeline" fetch origin pull/184/head:refs/remotes/origin/pr-184
+git -C "$PROJECTS/anchorages_pipeline" worktree add --detach /tmp/pa-pr184 cd3f9b0
+cd /tmp/pa-pr184
+
+# The plan: 6 variants, 16 Dataflow jobs; creates nothing, reads no commit
+dit run "$DIT/workflows/port_visits/ais.py" --dry-run \
+    --experiment-id pr184 --steps port_visits --thin-once \
+    --modes 1_bf:full@base,1_bf,1_bf:full-state,1_bf:incremental,2_bfd:incremental,7_bfdrerun:incremental \
+    --base-image "$BASE_IMAGE" --image-tag "$HEAD_IMAGE" --worker-image "$HEAD_IMAGE"
+
+# The run: the same flags without --dry-run, plus a smaller machine for the staging cohort
+dit run "$DIT/workflows/port_visits/ais.py" \
+    --experiment-id pr184 --steps port_visits --thin-once --parallel \
+    --modes 1_bf:full@base,1_bf,1_bf:full-state,1_bf:incremental,2_bfd:incremental,7_bfdrerun:incremental \
+    --base-image "$BASE_IMAGE" --image-tag "$HEAD_IMAGE" --worker-image "$HEAD_IMAGE" \
+    --worker-machine-type e2-standard-2 --disk-size-gb 25
+```
+
+| variant | image | shows |
+|---|---|---|
+| `1_bf:full@base` (reference) | base | today's behaviour, before the PR |
+| `1_bf` | head | the PR changes nothing without the state flag (the author's claim) |
+| `1_bf:full-state` | head | the resumable DAG with no state to read gives the same visits; its state is the state reference |
+| `1_bf:incremental` | head | incremental from an empty state over the whole window: matching only, no hand-over |
+| `2_bfd:incremental` | head | backfill, then day by day from the state: the hand-over |
+| `7_bfdrerun:incremental` | head | the same, then the three days again in order: the delete hook and idempotent reruns |
+
+The run starts with the `--thin-once` job, then the six variants (`--parallel` runs the variants side by side; each variant's jobs run in order). It writes 6 visits tables, 4 state tables and 4 views of the last day, compares visits 5 times and state 3 times. Each output expires with its run record (30 days on the staging cohort; `--output-expiration-days N` to change it): the `--thin-once` table on its own, each variant's tables and view together.
+
+**Cost** (estimate, not measured): 16 Dataflow jobs on the staging cohort, each a few minutes on one to a few workers, plus about 4.4 GB of BigQuery reads for the input; roughly USD 1 to 3 at list prices with e2-standard-2, more with the production-mirrored defaults (e2-custom-4-10496 for step 1, which the `--thin-once` job runs on, and e2-custom-4-10752 for step 2). Basis: Dataflow list prices and the staging job durations measured for the segmenter (build `4bb84ec0`: about five minutes per one-day job, most of it worker start and stop); no port-visits staging run has a measured cost.
+
+**Run it from a laptop.** `make dit-cloud` installs the pipeline checkout into ditbox, whose Python is 3.12, while pipe-anchorages requires Python 3.13 since v5.1.0 (`requires-python` in `pyproject.toml` at a9a9d4c, 2bc6bde and cd3f9b0). The install would fail before the workflow starts. Inferred from the files, not run; fixing ditbox is an open item.
+
+### Not covered yet
+
+- A `4_daily`-style mode (every day its own job), the strictest test of the hand-over; on the staging year it would be 366 jobs per variant.
+- The cross-version wrapper with per-side flags (`dit.adjust`) for port visits; `@base` covers this PR.
+- A later PR head: build its image, add its commit to `INCREMENTAL_COMMITS` (or pass `--assume-incremental-support`), and check that its read sites still match `temp_dataset_incremental.patch`.
+- The drift spec compares the plain `full` job only. When composer adopts `--incremental`, the incremental variant's flags become the compared ones, as for the segmenter.
+
 ### Commands
 
 ```bash
@@ -190,6 +292,7 @@ Run it as your own account (the empty `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT
 ### Reading the result
 
 - Each pair logs `compare <a> vs <b> -> rc=<n>`. `rc=0` is identical; anything else is a difference, and the workflow exits non-zero.
+- A run with variants also logs `compare state <a> vs <b> -> <verdict>` and ends with a comparison summary, visits and state apart (see "Incremental port visits", What is compared).
 - A single mode logs "no pair to compare" and exits 0. That is not a pass.
 - `6_parallel` logs its verdict, the declaration it was judged against, and how Airflow may schedule the step as declared.
 - Before reading IDENTICAL as a pass, check the window had rows: an empty table compares identical to another empty table.
@@ -208,6 +311,8 @@ What is pinned depends on `--steps` (copies in `tech_great_expectations`, defaul
 Every copy's name ends in the pin stamp. The run logs it; `--reuse-pin <stamp>` reruns on the same copies.
 
 The wrapper owns the inputs, dates, modes, steps, suffix and experiment id of every binding. The same flags passed as extras are dropped, so no binding can read an unpinned table.
+
+Its bindings run plain modes only. `ais.py`'s variant flags (`--visits`, `--base-image`, `--compare`, `--assume-incremental-support`, `--thin-once`), `mode:visits` and `@base` entries in `--modes`, and `7_bfdrerun` are refused at argument parsing, before anything is pinned. Passed through, they would have reached every binding and failed only after the copies. `7_bfdrerun` adds nothing here: the bindings rebuild from `--start` in every job.
 
 **Each binding needs its own image to test its own code.** A binding without `--binding-image-tag` / `--binding-worker-image` runs `ais.py`'s default image, v5.0.1, whatever its ref. Two such bindings run the same code, and their diff is empty by construction. A binding whose ref is not merged and that would run the default image fails at its start (sources already pinned; rerun with `--reuse-pin`).
 
@@ -258,12 +363,14 @@ Evidence recorded in this repository. Builds are Cloud Build ids; "run" is DIT's
 | 2026-10-23 | production baseline, PR #176 vs production's 2026-10-20 output, full history | build `7781dd48` | DIFFERENT, consistent with #176. Production 412,190,532 rows (2,801 with a duplicate `visit_id`), the PR 412,181,996, all unique; 9,789 rows only in production (6,849 of them zero-duration), 1,361 only in the PR; 2,715 shared visits changed, 2,342 of them longer. Dataflow took 99 minutes at 100 × e2-standard-2. Breakdown in the baseline doc |
 | 2026-11-19 | staging smoke on today's default image (`v5.0.1-767770f-temp-dataset-905dc761`), three modes, both steps, experiment `pv-v501-smoke`, e2-standard-2 / 25 GB passed explicitly (`--worker-machine-type`, `--disk-size-gb`) for this staging run, smaller than the production-mirrored default of e2-highmem-4 / 50 GB | build `5f87695c` | 18 Dataflow jobs done; 10,596 visits per mode; all three pairs IDENTICAL. Also showed private worker IPs and `automated-testing@` reading the v20260302 named-anchorages table |
 
+| 2026-12-03 | PR #184 test (incremental port visits): base main a9a9d4c full rebuild against the PR head cd3f9b0 as `1_bf`, `1_bf:full-state`, `1_bf:incremental`, `2_bfd:incremental` and `7_bfdrerun:incremental`; staging 2020, `--steps port_visits --thin-once`, e2-standard-2 / 25 GB passed explicitly; laptop run from a clean clone at cd3f9b0, DIT at da28ec6 | run `a4e457827b92`, experiment `pr184` | 16 Dataflow jobs done in about 60 minutes. All 5 visits comparisons IDENTICAL (10,596 visits matched each). All 3 state comparisons of 2020-12-31 IDENTICAL (309 vessels each; `open_visits` excluded by table-check). The open visits compared by hand (a query over the four state views, `TO_JSON_STRING` of each vessel's `open_visits` ordered by `visit_id`, events included): 174 open visits, identical for all 309 vessels in every variant. Output expiry (#109) applied live: every output, views included, expires 2027-01-02 (30 days) |
+
 The October runs predate v5.0.1 and used the October overlay images; the 2026-11-19 smoke is the one run on today's default image.
 
 **Not run yet:**
 
 - no production-baseline run since production moved to v5.0.1;
-- `6_parallel` has never run (code and tests only, 2026-11-24).
+- `6_parallel` has never run (code and tests only, 2026-11-24);
 
 ## Known limits and open items
 

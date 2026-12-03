@@ -112,7 +112,10 @@ def test_airflow_guidance() -> None:
 # --- the seeded declarations --------------------------------------------------------
 
 def test_declared_steps_are_the_workflows_steps() -> None:
-    assert [s.step for s in port_visits_o.ORCHESTRATION.steps] == list(port_visits.SELECTABLE_STEPS)
+    # Step 2 is declared twice: as the full rebuild and run incrementally (PR #184).
+    assert [s.step for s in port_visits_o.ORCHESTRATION.steps] == [
+        *port_visits.SELECTABLE_STEPS, port_visits_o.INCREMENTAL_STEP]
+    assert port_visits_o.INCREMENTAL_STEP == f"{port_visits.STEP_VISITS}[incremental]"
     assert [s.step for s in segment_o.ORCHESTRATION.steps] == list(imk.STEPS)
     assert [s.step for s in gaps_o.ORCHESTRATION.steps] == [gaps.STEP_NAME]
     assert gaps_o.ORCHESTRATION.step(gaps.STEP_NAME).command == gaps.COMMAND
@@ -133,16 +136,31 @@ def test_owner_claims_seeded_as_claimed_never_verified() -> None:
         ("pipe-gaps", "detect"): o.PARALLEL_FORBIDDEN,
         ("pipe-segment", "segment"): o.PARALLEL_FORBIDDEN,
     }
+    # Claimed by someone other than the owner (tested below).
+    claimed_elsewhere = {("anchorages_pipeline", port_visits_o.INCREMENTAL_STEP)}
     for module in ALL:
         for step in module.ORCHESTRATION.steps:
             key = (module.ORCHESTRATION.pipeline, step.step)
             assert step.status != o.STATUS_VERIFIED, key
+            if key in claimed_elsewhere:
+                continue
             if key in expected:
                 assert step.parallel_slices == expected[key], key
                 assert (step.status, step.source) == (o.STATUS_CLAIMED, o.OWNER_CLAIM_2026_11_24)
                 assert step.depends_on_previous_run is (expected[key] == o.PARALLEL_FORBIDDEN)
             else:
                 assert (step.parallel_slices, step.status) == (o.PARALLEL_UNKNOWN, o.STATUS_UNTESTED)
+
+
+def test_the_incremental_port_visits_step_is_sequential_as_pr_184_claims() -> None:
+    step = port_visits_o.ORCHESTRATION.step(port_visits_o.INCREMENTAL_STEP)
+
+    assert (step.parallel_slices, step.depends_on_previous_run) == (o.PARALLEL_FORBIDDEN, True)
+    assert (step.status, step.source) == (o.STATUS_CLAIMED, port_visits_o.PR_184_CLAIM)
+    assert "PR #184" in step.source and "cd3f9b0" in step.source
+    assert o.airflow_guidance(step).startswith("sequential")
+    # The full rebuild keeps its own, unchanged declaration.
+    assert port_visits_o.ORCHESTRATION.step(port_visits.STEP_VISITS).status == o.STATUS_UNTESTED
 
 
 def test_gaps_claim_keeps_the_owners_reservation() -> None:

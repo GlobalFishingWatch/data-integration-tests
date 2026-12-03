@@ -197,7 +197,7 @@ def snapshot_dataset(
 
 **View sources (2026-11-19, PIPELINE-4705).** BigQuery refuses `LIKE` on a view, so `pin_source_into_experiment` reads the source's type and copies a view with a plain `CREATE TABLE <dest> [PARTITION BY …] OPTIONS(…) AS SELECT * FROM <view> WHERE <predicate>`. Everything else is as for a table: name, labels, description, expiration, dry-run cap, `maximum_bytes_billed`. A whole copy of a view has no partitioning or clustering. A windowed copy is partitioned by month on the window column (TIMESTAMP, DATE or DATETIME; anything else is refused), so date-filtered readers still prune.
 
-**Output expiry (2026-12-03, owner decision).** `output_expiration_days(sizes, *, by_size=OUTPUT_EXPIRATION_BY_SIZE, default=DEFAULT_OUTPUT_EXPIRATION_DAYS) -> int` (pure: more than 1 TiB, 7 days; else 30) and `set_output_expiration(fqns, *, days=None, now=None, client=None, project=…, dataset=EXPIRY_DATASET) -> OutputExpiration`: one expiry for every output of a run record, chosen by its largest table (views not counted) or fixed by `days`, set with `update_table(table, ["expires"])`. Only names in `dataset` (`world-fishing-827.tech_great_expectations`) are touched; the rest are reported as `outside`. Each table on its own: missing (at the read or the update) skipped, a precondition failure retried once after a fresh read, any other error reported in `failed`. Workflows call it through `dit.workflow.expire_outputs` / `outputs_expire`, which make it best effort, and `run_with_cache` applies it before writing the row (`output_expiration_days=`). Design and trade-offs: CLAUDE.md Plan changelog, 2026-12-03; behaviour: [`framework.md`](framework.md) § 6, "Output expiry".
+**Output expiry (2026-12-03, owner decision).** `output_expiration_days(sizes, *, by_size=OUTPUT_EXPIRATION_BY_SIZE, default=DEFAULT_OUTPUT_EXPIRATION_DAYS) -> int` (pure: more than 1 TiB, 7 days; else 30) and `set_output_expiration(fqns, *, days=None, now=None, client=None, project=…, dataset=EXPIRY_DATASET) -> OutputExpiration`: one expiry for every output of a run record, chosen by its largest table (views not counted) or fixed by `days`, set with `update_table(table, ["expires"])`. Only names in `dataset` (`world-fishing-827.tech_great_expectations`) are touched; the rest are reported as `outside`. Each table on its own: missing (at the read or the update) skipped, a precondition failure retried once after a fresh read, any other error reported in `failed`. Workflows call it through `dit.workflow.expire_outputs` / `outputs_expire`, which make it best effort, and `run_with_cache` applies it before writing the row (`output_expiration_days=`). `derived_source_fqn(source_table, *, experiment_id, role, project=…) -> str` (pure) names what `derived_source_into_experiment` creates, so a run record can list a view before it exists (port visits' views of the last day, in their variant's record). Design and trade-offs: CLAUDE.md Plan changelog, 2026-12-03; behaviour: [`framework.md`](framework.md) § 6, "Output expiry".
 
 ### `dit.dates`
 
@@ -218,9 +218,12 @@ def explicit(pairs) -> tuple[Slice, ...]: ...
 def parse_spec(text: str) -> SliceSpec: ...   # "day" | "week" | "month" | "<N>d" | JSON [[first, last], ...]
 def plan(spec: SliceSpec, start: date, end: date) -> tuple[Slice, ...]: ...
 def check_partition(slices, *, start: date, end: date) -> None: ...  # covers the window exactly once
+def check_chain(slices, *, start: date, end: date) -> None: ...      # jobs in order: no gap, ends on end (2026-12-02)
 ```
 
-Pure; inclusive dates. Weeks are calendar weeks (Monday to Sunday), months calendar months, both cut at the window's ends. Consumers: pipe-segment's `4_daily` and daily tails, port visits' daily tails and its `--slices`.
+Pure; inclusive dates. Weeks are calendar weeks (Monday to Sunday), months calendar months, both cut at the window's ends. Consumers: pipe-segment's `4_daily` and daily tails, port visits' daily tails and its `--slices`. `check_chain` (lifted from `workflows/pipe_segment/ais.py` on 2026-12-02, with port visits' incremental variants as the second consumer): the first job starts the window, every later job starts no later than the day after the last day written, the last ends the window. It is the reprocess contract of the incremental pipelines DIT drives (pipe-segment PR #227, pipe-anchorages PR #184).
+
+Lifted at the same time, for the same reason: `dit.bq.nonempty_tables(fqns)` (free metadata reads) and `dit.bq.require_empty_tables(fqns, *, why, nonempty=None)` (refuses tables that already hold rows), and `dit.workflow.comparison_pairs(variants, compare)` with `COMPARE_REFERENCE` / `COMPARE_ALL_PAIRS`. The variant types and their parsing stay in each workflow (copied, not lifted): the second axis differs (segmenter, visits).
 
 ### `dit.orchestration` (2026-11-24)
 
@@ -297,8 +300,8 @@ Five tracks. 1–3 are independent and parallelisable; 4 depends on 2+3; 5 depen
 `dit run workflows/port_visits/ais.py --start <date> --end <date> --suffix <hex> --parallel`:
 1. Runs DIT's overlay image of pipe-anchorages v5.0.1 (`--image-tag` / `--worker-image` name another overlay image).
 2. Runs three pipeline invocations in parallel: `_1_bf`, `_2_bfd`, `_3_bftruncate`.
-3. Compares all three pairs with `dit.compare.compare_tables(..., keys=["visit_id"], view_suffix="")`.
-4. Returns 0 if all three match.
+3. Compares each mode with `1_bf`, two pairs, with `dit.compare.compare_tables(..., keys=["visit_id"], view_suffix="")` (`--compare reference`, the default since 2026-12-03; `--compare all-pairs` compares all three).
+4. Returns 0 if every pair compared matches.
 
 Optional: `--steps` selects the steps to run (default `thin_port_messages,port_visits`), and the modes compare the last selected step's output. `--steps port_visits --thinned-message-table=<FQN>` skips step 1 (`thin_port_messages`) and points step 2 (`port_visits`) at the supplied table. Used when the change under test lives only in step 2 — saves the dominant cost of running the thin step over full AIS data. `--steps thin_port_messages` runs step 1 alone and compares the thinned tables on `(identifier, timestamp)`. `cross_version_ais.py` exposes the same flags at the wrapper level and pins what the selected steps read, so both bindings see byte-identical input (with step 2 alone, a copy of the thinned table over the run's dates, and no `messages_positions`). Before 2026-10-22 the thinned table alone implied skipping step 1; now that has to be explicit.
 

@@ -327,6 +327,16 @@ def test_port_visits_memory_hint_ignores_step_2_alone():
     assert port_visits.step1_memory_hint(args) is None
 
 
+def test_port_visits_memory_hint_covers_the_thin_once_job():
+    """--thin-once runs step 1 once over the window, on step 1's sizing."""
+    args = _pv_args("--steps", "port_visits", "--thin-once", "--modes", "2_bfd",
+                    "--source-messages-fqn", PROD_TABLE)
+    hint = port_visits.step1_memory_hint(args)
+
+    assert hint is not None and "runs a job of 366 days" in hint  # the window, 2020
+    assert "e2-custom-4-10496" in hint
+
+
 def test_the_hint_is_a_warning_and_nothing_more(caplog):
     caplog.set_level(logging.INFO, logger="dit.workflow")
     assert dit_workflow.log_production_sizing_hint(

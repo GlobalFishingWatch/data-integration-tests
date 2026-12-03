@@ -386,6 +386,21 @@ def snapshot_into_experiment(
     return dest_table
 
 
+def derived_source_fqn(
+    source_table: str,
+    *,
+    experiment_id: str,
+    role: str,
+    project: str = DEFAULT_PROJECT,
+) -> str:
+    """Dest FQN :func:`derived_source_into_experiment` creates for these
+    arguments. Pure: a caller can name the view before it exists, e.g. to
+    list it among a run record's outputs."""
+    return _experiment_table_fqn(
+        source_table, experiment_id=experiment_id, role=role, project=project,
+    )
+
+
 def derived_source_into_experiment(
     source_table: str,
     *,
@@ -446,7 +461,7 @@ def derived_source_into_experiment(
     the cross-org dodge path (e.g. when both source and dest must live in
     the same org for downstream consumers).
     """
-    dest_table = _experiment_table_fqn(
+    dest_table = derived_source_fqn(
         source_table, experiment_id=experiment_id, role=role, project=project,
     )
     expiration = _utc_now() + timedelta(days=expiration_days)
@@ -952,6 +967,54 @@ def require_pinned_source(dest_table: str, *, project: str = DEFAULT_PROJECT) ->
             f"(label dit_artifact={artifact!r})"
         )
     return dest_table
+
+
+# --------------------------------------------------------------------------
+# Output tables that must start empty
+# --------------------------------------------------------------------------
+#
+# A workflow whose jobs read their own output tables as history (an
+# incremental chain reading the state of the day before) must start each chain
+# from empty tables: rows left by another run would be read as this run's
+# history. Lifted from workflows/pipe_segment/ais.py (2026-12-02) when port
+# visits' incremental mode became the second consumer.
+
+
+def nonempty_tables(fqns: Sequence[str], *, project: str = DEFAULT_PROJECT) -> list[str]:
+    """Those of ``fqns`` that exist and hold rows, in the given order. Free
+    metadata reads (``get_table``), no query."""
+    from google.cloud.exceptions import NotFound
+
+    client = bigquery.Client(project=project)
+
+    def rows(fqn: str) -> int:
+        try:
+            return client.get_table(fqn).num_rows or 0
+        except NotFound:
+            return 0
+
+    return [fqn for fqn in fqns if rows(fqn) > 0]
+
+
+def require_empty_tables(
+    fqns: Sequence[str],
+    *,
+    why: str,
+    nonempty=None,
+    project: str = DEFAULT_PROJECT,
+) -> None:
+    """Raise ``SystemExit`` listing those of ``fqns`` that already hold rows,
+    followed by ``why`` (what reads them, and how to get out of it).
+
+    ``nonempty`` finds the tables holding rows; default :func:`nonempty_tables`.
+    A caller passes its own module-level name when its tests patch it there.
+    """
+    found = (nonempty or nonempty_tables)(fqns, project=project)
+    if found:
+        raise SystemExit(
+            "error: these output tables already hold rows:\n  " + "\n  ".join(found)
+            + "\n" + why
+        )
 
 
 # --------------------------------------------------------------------------

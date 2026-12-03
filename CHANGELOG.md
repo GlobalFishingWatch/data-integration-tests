@@ -6,6 +6,38 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-03: incremental port visits (pipe-anchorages PR #184); port visits compares with the reference by default
+
+Built against the PR head 2bc6bde on 2026-12-02 and retargeted to its head cd3f9b0 on 2026-12-03, with its base main a9a9d4c (v5.1.1). Between the two heads only the state table's schema changed for DIT (REQUIRED fields; the active port a RECORD). The test's two overlay images are built and pushed (2026-12-03); nothing else has run: no Dataflow job submitted, no table written. A `--dry-run` of the planned test lists its 16 jobs.
+
+#### Verified
+- **The PR #184 test ran on 2026-12-03** (run `a4e457827b92`; staging 2020, laptop run, DIT at da28ec6, images `v5.1.1-a9a9d4c-temp-dataset-905dc761` and `pr184-cd3f9b0-temp-dataset-0ba56e19`): 16 Dataflow jobs, all 5 visits comparisons IDENTICAL (10,596 visits each) and all 3 state comparisons IDENTICAL (309 vessels). The open visits, which table-check leaves out, were compared by hand: identical (174). The output expiry of #109 applied to every output, views included (30 days).
+
+#### Added
+- **Variants in `workflows/port_visits/ais.py`**, modelled on the segmenter's mode-equivalence workflow. A `--modes` entry is `mode[:visits][@base]`:
+  - `--visits full|full-state|incremental` (default `full`): today's rebuild; the same rebuild writing the state of its last day (the PR's bootstrap); each job over its own slice from the state of the day before (`--incremental`).
+  - `@base` runs on `--base-image` (submitter and worker), e.g. the PR's base.
+  - `--compare reference|all-pairs`, default `reference` (see Changed).
+  - The state of the window's last day is compared among the variants that write it, on `(ssvid, vessel_id, as_of_date)`, through a view of that day in `tech_great_expectations`.
+- **Mode `7_bfdrerun`** (opt-in): `2_bfd`, then the tail days rerun in order. The rerun test of the incremental variant.
+- **`--thin-once`**: with `--steps port_visits`, step 1 runs once for every variant to read (`port_events_<suffix>_input`). The staging cohort's `raw_port_events` exists only as date-sharded tables.
+- **A run with variants pins `--thinned-message-table` by copy** at run start; `--reuse-pin`, `--pin-expiration-days`, `--pin-max-gb`. A run of plain variants reads it as given, as before.
+- **Checks before any cloud call**: every non-plain plan chains; an incremental job finds the state of the day before (so `3_bftruncate:incremental` is refused: the PR writes a job's last day only); `full-state` and `incremental` need an image known to hold the PR's flags (its tag names the PR head's commit, or `--assume-incremental-support`), because pipe-anchorages ignores unknown flags. At run start, the tables of every variant that writes state must be empty.
+- **`port_visits[incremental]`** in `workflows/port_visits/orchestration.py`: parallel slices forbidden, depends on the previous run, claimed by the PR.
+- **`temp_dataset_incremental.patch`**, the overlay's second patch generation, for the PR head (it covers the reads of the new `pipelines/port_visits/dag.py`). `build.sh` applies the first patch that fits; `verify_overlay.py --patch <name>` counts the reads of the whole package; the static half runs in `tests/test_port_visits_overlay.py`. The build commands and expected tags of the two images the test needs are in the overlay README.
+- **Library**, lifted from `workflows/pipe_segment/ais.py` (same names there, same behaviour): `dit.slices.check_chain`, `dit.bq.nonempty_tables` and `dit.bq.require_empty_tables`, `dit.workflow.comparison_pairs` with `COMPARE_REFERENCE` / `COMPARE_ALL_PAIRS`. New: `dit.bq.derived_source_fqn`, the pure name of what `derived_source_into_experiment` creates.
+- **Every output of the variants expires with its run record** (the output expiry of the next entry). A variant's record holds its visits table, its state table, and, when its state is compared, its view of the last day: the variant creates that view after its last job, so the view gets its tables' expiry and `make dit-cancel` drops it. The `--thin-once` table is its own record and takes `--output-expiration-days` like the variants. The pinned copy of `--thinned-message-table` is in no record and keeps `--pin-expiration-days`. A compare-only run (`--skip-pipelines`) creates a missing view with a 7-day expiry, in no record.
+- **The state comparison is reported apart from the visits comparison**: `compare state <a> vs <b> -> IDENTICAL|DIFFERENT|ERROR`, and a closing summary. **It does not cover the open visits:** table-check v0.3.1 leaves out `open_visits` (an array whose element holds the REPEATED `events` record is unsupported; read in its source, not run). It compares the key, `last_state`, `last_timestamp` (which round-trips through float seconds), `last_seg_id` and the three fields of the `active_port` RECORD. A state ERROR after identical visits is a DIT/table-check matter, not a pipeline finding. A state difference or error still fails the run.
+
+#### Changed
+- **`workflows/port_visits/ais.py` compares each variant with the reference by default** (`--compare reference`; owner decision 2026-12-03, as in the segmenter). A default run without flags now compares two pairs, `1_bf` against `2_bfd` and against `3_bftruncate`, where it compared three; `2_bfd` against `3_bftruncate` is no longer compared, and a difference between those two still shows as a difference of at least one of them from `1_bf`. `--compare all-pairs` brings back every pair. The same holds inside each binding of `cross_version_ais.py`, which runs `ais.py` and refuses `--compare`. The verdict, and so the exit code, is unchanged.
+- `workflows/port_visits/cross_version_ais.py` refuses `ais.py`'s variant flags (`--visits`, `--base-image`, `--compare`, `--assume-incremental-support`, `--thin-once`), `mode:visits` and `@base` entries in `--modes`, and `7_bfdrerun`. They are refused at argument parsing, before anything is pinned.
+- The step-1 memory warning (the entry "port visits follows production's DAG", below) also covers the `--thin-once` job, one step-1 job over the whole window, and a run with `--thin-once` logs step 1's sizing. The variants run on that entry's per-step default sizing: the `--thin-once` job on e2-custom-4-10496, step 2 on e2-custom-4-10752.
+
+#### Unchanged, on purpose
+- A run without the new flags: the head's `full` variant of a mode keeps its tables, job names, labels and argv (pinned by a test), and its cache params (its comparisons follow the new `--compare` default, above). Every mode misses the cache once, because the workflow file's sha1 is part of the key. A plain variant in a run with a pinned thinned copy or `--thin-once` keys on that run-specific input table. With a pinned copy it hits only on a `--reuse-pin` rerun. With `--thin-once` it hits only when the `--thin-once` job itself was a cache hit, which hands back the earlier run's input table. The drift report of port visits is byte-identical to main's.
+- `--tail-days` below 0 is still refused, now at argument parsing.
+
 ### 2026-12-03: every output table expires
 
 Owner decision of 2026-12-03. Nothing ran: no BigQuery write, no `update_table` against a real table.
@@ -38,7 +70,7 @@ Read from composer `origin/main` 38c57d3cc as data; nothing ran.
 - `tests/test_composer_drift_live.py::test_port_visits_is_in_sync_with_production` checks port visits' verdict only; the drift of other specs expected in sync is the runner's to report.
 
 #### Added
-- **A memory warning for long step-1 jobs on production data** (`workflows/port_visits/ais.py`): a Dataflow run whose step-1 messages table is outside the staging cohort, with a step-1 job longer than one day and step 1 on its mirrored machine type (no `--worker-machine-type`), logs one `memory hint:` warning suggesting `--worker-machine-type e2-highmem-4`, the backfill's choice. Never blocks. Pure helper `dit.workflow.long_job_memory_hint`, next to `production_sizing_hint`.
+- **A memory warning for long step-1 jobs on production data** (`workflows/port_visits/ais.py`): a Dataflow run whose step-1 messages table is outside the staging cohort, with a step-1 job longer than one day and step 1 on its mirrored machine type (no `--worker-machine-type`), logs one `memory hint:` warning suggesting `--worker-machine-type e2-highmem-4`, the backfill's choice. It also covers the `--thin-once` job of the incremental variants (one step-1 job over the whole window; entry above). Never blocks. Pure helper `dit.workflow.long_job_memory_hint`, next to `production_sizing_hint`.
 - `tests/test_composer_drift_live.py` checks every spec declared `in_sync=True`. The ones that drift today (pipe-gaps at v0.18.0; both pipe-segment specs at v6.1.0) are strict xfails with their reason, so a port that brings one back in sync fails until its entry is removed.
 
 #### Unchanged, on purpose

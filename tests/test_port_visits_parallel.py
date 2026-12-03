@@ -391,6 +391,15 @@ def test_dry_run_lists_the_plan_and_creates_nothing(caplog) -> None:
     assert "parallel slices allowed (claimed" in caplog.text
 
 
-def test_describe_plan_of_the_default_run_has_three_pairs() -> None:
-    lines = mod.describe_plan(_args())
+def test_describe_plan_of_the_default_run_has_two_pairs() -> None:
+    """--compare reference by default (owner decision, 2026-12-03): 1_bf with
+    2_bfd and with 3_bftruncate."""
+    lines = [line for line in mod.describe_plan(_args()) if line.startswith("compare ")]
+    assert [line.split(" on ")[0] for line in lines] == [
+        "compare 1_bf vs 2_bfd", "compare 1_bf vs 3_bftruncate",
+    ]
+
+
+def test_describe_plan_of_all_pairs_has_three_pairs() -> None:
+    lines = mod.describe_plan(_args("--compare", "all-pairs"))
     assert sum(line.startswith("compare ") for line in lines) == 3
