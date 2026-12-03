@@ -22,21 +22,24 @@ parsed with that in mind (:data:`MULTI_VALUE_FLAGS`).
 
 DIT is configured the way ``--baseline-production`` configures it: the target's
 tables, its history start, and the snapshot run's dates. A value that differs is
-therefore a real difference, not a different run. That holds for step 2 only:
-step 1 runs on DIT's default messages table, the staging cohort. Step 2's
-``--bq-in-segment-info`` is therefore the target's table, not the cohort's
-``segment_info`` that a default run reads, and needs no accepted difference: when
-production moves it (as on 2026-12-01, to the datalake table), the target follows.
-
-The target mirrors the daily DAG ``core.ais.v5``, worker sizing included (data
-volume MEDIUM since composer PR #3172). ``--snapshot core_ais_v5_backfill``
-therefore reports the backfill's sizing, e2-highmem-4 (HIGH), as a difference on
-both steps; that is expected (``ais.STEP_WORKER_SIZING``). Flags expected to differ are
+therefore a real difference, not a different run. Flags expected to differ are
 listed apart (:data:`EXPECTED_DIFFERENCES`): those DIT sets to its own values on
 purpose (:data:`DIT_OWNED_FLAGS`: outputs, identity, placement, labels, job
 names, worker cap, image) and the accepted ones (:data:`ACCEPTED_DIFFERENCES`,
 and :data:`THIN_ACCEPTED_DIFFERENCES` for step 1 only). Spellings that mean the
 same value are compared as one (:data:`EQUIVALENT_VALUES`).
+
+The target's tables configure step 2 only; step 1 runs on DIT's default
+messages table, the staging cohort. So step 2's ``--bq-in-segment-info`` is the
+target's table, not the cohort's ``segment_info`` that a default run reads, and
+needs no accepted difference: when production moves it (as on 2026-12-01, to the
+datalake table), the target follows.
+
+The target mirrors the daily DAG ``core.ais.v5``, worker sizing included (data
+volume MEDIUM since composer PR #3172). ``--snapshot core_ais_v5_backfill``
+reports what differs in the backfill DAG: the job-name prefix (a separate DAG)
+and the machine type of both steps, e2-highmem-4 (HIGH). Run at composer
+38c57d3cc on 2026-12-03; both are expected (``ais.STEP_WORKER_SIZING``).
 
 Exit code: 0 when nothing differs beyond the expected differences, 1 otherwise,
 2 when the snapshot or a task cannot be read. Mismatches are for the workflow
