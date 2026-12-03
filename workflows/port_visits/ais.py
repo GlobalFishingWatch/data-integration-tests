@@ -2430,11 +2430,10 @@ def step1_memory_hint(args: argparse.Namespace) -> Optional[str]:
     table even in a default run, so they do not count. The job length is the
     longest step-1 slice of the selected modes, or the window for
     ``--thin-once``."""
-    thin_once = getattr(args, "thin_once", False)
-    if args.runner != "dataflow" or not (STEP_THIN in args.steps or thin_once):
+    if args.runner != "dataflow" or not (STEP_THIN in args.steps or args.thin_once):
         return None
     slices = (
-        ((_parse_date(args.start), _parse_date(args.end)),) if thin_once
+        ((_parse_date(args.start), _parse_date(args.end)),) if args.thin_once
         else tuple(s for mode in args.modes for s in _slices_of(args, mode))
     )
     longest = max((last - first).days + 1 for first, last in slices)
@@ -2622,7 +2621,7 @@ def _check_incremental_support(
 
 def _source_tables_read(args: argparse.Namespace) -> list[str | None]:
     """The tables the selected steps read (for the staging-cost hint)."""
-    step1 = STEP_THIN in args.steps or getattr(args, "thin_once", False)
+    step1 = STEP_THIN in args.steps or args.thin_once
     return [
         *([_messages_table(args), args.named_anchorages] if step1 else []),
         *([args.thinned_message_table, _segment_info_table(args), _segs_activity_table(args)]

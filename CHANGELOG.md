@@ -66,7 +66,7 @@ Read from composer `origin/main` 38c57d3cc as data; nothing ran.
 - `tests/test_composer_drift_live.py::test_port_visits_is_in_sync_with_production` checks port visits' verdict only; the drift of other specs expected in sync is the runner's to report.
 
 #### Added
-- **A memory warning for long step-1 jobs on production data** (`workflows/port_visits/ais.py`): a Dataflow run whose step-1 messages table is outside the staging cohort, with a step-1 job longer than one day and step 1 on its mirrored machine type (no `--worker-machine-type`), logs one `memory hint:` warning suggesting `--worker-machine-type e2-highmem-4`, the backfill's choice. Never blocks. Pure helper `dit.workflow.long_job_memory_hint`, next to `production_sizing_hint`.
+- **A memory warning for long step-1 jobs on production data** (`workflows/port_visits/ais.py`): a Dataflow run whose step-1 messages table is outside the staging cohort, with a step-1 job longer than one day and step 1 on its mirrored machine type (no `--worker-machine-type`), logs one `memory hint:` warning suggesting `--worker-machine-type e2-highmem-4`, the backfill's choice. It also covers the `--thin-once` job of the incremental variants (one step-1 job over the whole window; entry above). Never blocks. Pure helper `dit.workflow.long_job_memory_hint`, next to `production_sizing_hint`.
 - `tests/test_composer_drift_live.py` checks every spec declared `in_sync=True`. The ones that drift today (pipe-gaps at v0.18.0; both pipe-segment specs at v6.1.0) are strict xfails with their reason, so a port that brings one back in sync fails until its entry is removed.
 
 #### Unchanged, on purpose
