@@ -16,7 +16,10 @@ same scaffolding around their pipeline-specific logic:
 * the run-cache wrapper that turns an ``execute_*`` call into a
   cache-lookup-or-recompute (adopted by pipe-gaps ``mode_equivalence`` and
   ``outage_recovery`` and by port-visits ``ais``; the pipe-events,
-  pipe-segment and encounters workflows have no cache integration).
+  pipe-segment and encounters workflows have no cache integration);
+* the expiry of every output table a run writes (``expire_outputs``,
+  ``outputs_expire``, ``--output-expiration-days``), which ``run_with_cache``
+  applies itself and the workflows without the cache call directly.
 
 Everything pipeline-specific (the phase/mode logic, output-table FQN builders,
 compare keys, ``DEFAULT_WORKER_IMAGE``, ``--bq-temp-dataset``,
@@ -26,12 +29,13 @@ compare keys, ``DEFAULT_WORKER_IMAGE``, ``--bq-temp-dataset``,
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
 import re
 import subprocess
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -87,6 +91,34 @@ def add_dataset_args(parser: argparse.ArgumentParser) -> None:
     """
     parser.add_argument("--dest-dataset", default=DEFAULT_DEST_DATASET,
                         help="BQ dataset for output tables; env-var fallback DIT_DEST_DATASET.")
+    add_output_expiration_arg(parser)
+
+
+#: The flag that replaces the expiry rule of a run's output tables.
+OUTPUT_EXPIRATION_FLAG = "--output-expiration-days"
+
+
+def _output_expiration_days(value: str) -> int:
+    return _int_at_least(value, name=OUTPUT_EXPIRATION_FLAG, minimum=1)
+
+
+def add_output_expiration_arg(parser: argparse.ArgumentParser) -> None:
+    """Add ``--output-expiration-days N`` (N >= 1, default: the rule).
+
+    Every output table a run writes expires (:func:`expire_outputs`); the flag
+    replaces the size rule for this run. Runner-only: it changes when a table
+    goes, not what it holds, so it enters no cache key. Added by
+    :func:`add_dataset_args`; a workflow with its own ``--dest-dataset`` calls
+    it itself.
+    """
+    parser.add_argument(
+        OUTPUT_EXPIRATION_FLAG, type=_output_expiration_days, default=None, metavar="N",
+        help="Days every output table of this run keeps (BigQuery expiration, set once "
+             "the run's tables are written). Default: by the size of the largest table "
+             "of each run record, 7 days above 1 TiB, else 30 (dit.bq."
+             "OUTPUT_EXPIRATION_BY_SIZE). A view gets its tables' expiry. Not part of "
+             "any cache key.",
+    )
 
 
 def add_dataflow_args(parser: argparse.ArgumentParser) -> None:
@@ -907,6 +939,63 @@ def resolve_run_context(
 
 
 # --------------------------------------------------------------------------
+# (d0) Expiry of a run's output tables (owner decision 2026-12-03)
+# --------------------------------------------------------------------------
+
+def expire_outputs(
+    fqns: Sequence[str], *, days: int | None = None, label: str = "",
+) -> datetime | None:
+    """Give the outputs of one run record one expiry (``dit.bq.
+    set_output_expiration``: by the largest table's size, or ``days``).
+    Returns the expiry (UTC), or ``None`` when nothing was set.
+
+    Best effort: an expiry that cannot be set (permission, BigQuery error) is
+    logged as a warning and never raises, so it cannot fail a run or replace
+    the run's own error. Call it once a record's tables are all written: a
+    later ``CREATE OR REPLACE`` of a table would drop its expiry. ``label``
+    names the record in the log (a mode, a variant, a binding).
+    """
+    unique = [fqn for fqn in dict.fromkeys(fqns) if fqn]
+    if not unique:
+        return None
+    from dit import bq as dit_bq  # google-cloud-bigquery only when used
+
+    named = f"{label}: " if label else ""
+    try:
+        result = dit_bq.set_output_expiration(unique, days=days)
+    except Exception as exc:  # best effort, by contract
+        logger.warning(
+            "%scould not set the expiry of %s (%s: %s); the tables keep no expiry and "
+            "stay until dropped (make dit-cancel, or by hand)",
+            named, ", ".join(unique), type(exc).__name__, exc,
+        )
+        return None
+    if not result.tables:
+        logger.info("%sno output table exists yet; no expiry set", named)
+        return None
+    how = (
+        f"{OUTPUT_EXPIRATION_FLAG} {result.days}" if result.overridden
+        else f"{result.days} days, largest table {result.largest_bytes / 2**30:.1f} GiB"
+    )
+    logger.info("%soutputs expire %s (%s): %s", named, result.expires.isoformat(),
+                how, ", ".join(result.tables))
+    return result.expires
+
+
+@contextlib.contextmanager
+def outputs_expire(
+    fqns: Sequence[str], *, days: int | None = None, label: str = "",
+) -> Iterator[None]:
+    """Run the block, then :func:`expire_outputs` on ``fqns``, whether the block
+    succeeded or raised: a failed run's tables expire too. The expiry is best
+    effort, so the block's own exception is the one that propagates."""
+    try:
+        yield
+    finally:
+        expire_outputs(fqns, days=days, label=label)
+
+
+# --------------------------------------------------------------------------
 # (d) run_with_cache — the generic cache wrapper
 # --------------------------------------------------------------------------
 
@@ -940,6 +1029,7 @@ def run_with_cache(
     log_label: str = "",
     use_cache: bool = True,
     record_failures: tuple[type[BaseException], ...] = (),
+    output_expiration_days: int | None = None,
 ) -> str:
     """Wrap an ``execute_*`` call with cache lookup + record-on-miss.
 
@@ -980,6 +1070,14 @@ def run_with_cache(
     tables (port visits' parallel slices): ``cancel_run`` finds the row by
     run id and drops them. ``read_cache`` returns succeeded rows only, so a
     failed row is never a hit. Any other exception writes no row, as before.
+
+    Expiry (owner decision 2026-12-03): once ``execute_fn`` returns or raises,
+    and before the row is written, every output of the row gets one expiry
+    (:func:`expire_outputs`: by the size of the largest table, or
+    ``output_expiration_days``, the run's ``--output-expiration-days``). So
+    :func:`expires_at_for` reads it into the row, and the cache entry lives as
+    long as its tables. Best effort: a failure to set it is a warning. A cache
+    hit leaves the existing tables' expiry alone.
 
     The caller builds the :class:`CacheKey` (using its own
     ``canonical_params_dict`` + workflow-file sha1) and passes it in, so this
@@ -1029,7 +1127,11 @@ def run_with_cache(
 
     started_at = datetime.now(timezone.utc)
     try:
-        execute_fn(**execute_kwargs)
+        # The expiry is set on leaving the block, success or not, so the row
+        # written below (succeeded or failed) reads it through expires_at_for.
+        with outputs_expire(output_tables, days=output_expiration_days,
+                            label=log_label or key_short):
+            execute_fn(**execute_kwargs)
     except record_failures:
         # The run may have written part of its tables. A failed row is never
         # a cache hit (read_cache takes succeeded rows only), but cancel_run

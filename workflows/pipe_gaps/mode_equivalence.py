@@ -384,6 +384,7 @@ def _run_with_cache(
         use_cache=not args.no_cache,
         # A mode that fails part-way is recorded too, so cleanup finds its tables.
         record_failures=raw_gaps.RECORDED_FAILURES,
+        output_expiration_days=getattr(args, "output_expiration_days", None),
     )
 
 

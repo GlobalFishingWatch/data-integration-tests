@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
+from dit import bq as dit_bq
 from dit.workflow import MAX_NUM_WORKERS_CEILING_ENV
+
+#: The fixed "now" of the fake output expiry.
+FAKE_EXPIRY_NOW = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
@@ -13,3 +19,25 @@ def _no_worker_cap_ceiling(monkeypatch):
     arguments; clear it so a developer's environment cannot change what the
     tests see. Tests that need it set it themselves."""
     monkeypatch.delenv(MAX_NUM_WORKERS_CEILING_ENV, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def output_expiry(monkeypatch) -> list[tuple[tuple[str, ...], int | None]]:
+    """Every test runs with a fake ``dit.bq.set_output_expiration``: setting an
+    output's expiry would otherwise build a BigQuery client and patch real
+    tables. The fake records each call as ``(fqns, days)``; a test that asks
+    for this fixture reads the list. Tests of the real function capture it at
+    import (``tests/test_bq.py``) and pass a fake client."""
+    calls: list[tuple[tuple[str, ...], int | None]] = []
+
+    def fake(fqns, *, days=None, now=None, client=None, project=None):
+        calls.append((tuple(fqns), days))
+        chosen = days if days is not None else dit_bq.DEFAULT_OUTPUT_EXPIRATION_DAYS
+        return dit_bq.OutputExpiration(
+            expires=FAKE_EXPIRY_NOW + timedelta(days=chosen), days=chosen,
+            overridden=days is not None, largest_bytes=0,
+            tables=tuple(dict.fromkeys(fqns)), missing=(),
+        )
+
+    monkeypatch.setattr(dit_bq, "set_output_expiration", fake)
+    return calls

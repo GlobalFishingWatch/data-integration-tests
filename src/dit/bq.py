@@ -8,7 +8,7 @@ import random
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Literal, Sequence
+from typing import Iterable, Literal, Sequence
 
 from google.cloud import bigquery
 
@@ -1119,3 +1119,117 @@ def pin_view_into_experiment(
         return dest_table
     client.query(sql).result()
     return dest_table
+
+
+# --------------------------------------------------------------------------
+# Expiry of DIT's output tables (owner decision 2026-12-03)
+# --------------------------------------------------------------------------
+#
+# The tables the pipelines write for a run get an expiry, as the pinned input
+# copies do (those keep their own 7 days). One expiry per run record: the size
+# of the record's largest table chooses the days, and every output of the
+# record, views included, gets the same expiration_timestamp. A view then
+# never outlives its table, and the run cache's TTL (dit.cache.expires_at_for,
+# the earliest expiry of a row's outputs) equals the tables' lifetime.
+
+#: Days an output keeps by the size of its record's largest table: ``(bytes,
+#: days)`` pairs. The largest threshold the table exceeds chooses; a record
+#: that exceeds none keeps :data:`DEFAULT_OUTPUT_EXPIRATION_DAYS`. Edit here to
+#: change the rule.
+OUTPUT_EXPIRATION_BY_SIZE: tuple[tuple[int, int], ...] = ((2**40, 7),)
+
+#: Days for a record whose largest table exceeds no threshold of
+#: :data:`OUTPUT_EXPIRATION_BY_SIZE`.
+DEFAULT_OUTPUT_EXPIRATION_DAYS = 30
+
+#: ``Table.table_type`` of a view: it has no size of its own.
+_VIEW = "VIEW"
+
+
+def output_expiration_days(
+    sizes: Iterable[int | None],
+    *,
+    by_size: Sequence[tuple[int, int]] = OUTPUT_EXPIRATION_BY_SIZE,
+    default: int = DEFAULT_OUTPUT_EXPIRATION_DAYS,
+) -> int:
+    """The days a run record's outputs keep, from its tables' sizes in bytes.
+    Pure.
+
+    The largest size counts (``None``, an unknown size, counts as 0): the
+    largest threshold of ``by_size`` it exceeds chooses the days, else
+    ``default``. With the defaults: more than 1 TiB, 7 days; else 30.
+    """
+    largest = max((size or 0 for size in sizes), default=0)
+    return next(
+        (days for threshold, days in sorted(by_size, reverse=True) if largest > threshold),
+        default,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class OutputExpiration:
+    """What :func:`set_output_expiration` did.
+
+    ``expires`` (UTC) is the expiry every table of ``tables`` now has;
+    ``days`` how it was chosen from (``overridden`` when the caller fixed it);
+    ``largest_bytes`` the size of the largest table among them, views left
+    out. ``missing`` are the names that do not exist (nothing set)."""
+
+    expires: datetime
+    days: int
+    overridden: bool
+    largest_bytes: int
+    tables: tuple[str, ...]
+    missing: tuple[str, ...]
+
+
+def set_output_expiration(
+    fqns: Sequence[str],
+    *,
+    days: int | None = None,
+    now: datetime | None = None,
+    client: bigquery.Client | None = None,
+    project: str = DEFAULT_PROJECT,
+) -> OutputExpiration:
+    """Give the outputs of one run record one expiry: ``now`` (UTC) plus
+    ``days``, or plus :func:`output_expiration_days` of their sizes when
+    ``days`` is ``None``.
+
+    Reads each table's metadata (``get_table``: ``num_bytes``,
+    ``table_type``); a view's size is not counted, since it has none. Sets
+    ``expires`` with ``update_table(table, ["expires"])`` (a ``tables.patch``
+    of ``expirationTime``, which BigQuery accepts for views as for tables). A
+    name that does not exist is skipped and listed in ``missing``. Any other
+    error propagates: callers that must not fail on it (every workflow) go
+    through ``dit.workflow.expire_outputs``.
+    """
+    if days is not None and days < 1:
+        raise ValueError(f"days must be >= 1; got {days}")
+    from google.cloud.exceptions import NotFound
+
+    client = client or bigquery.Client(project=project)
+
+    def lookup(fqn: str) -> bigquery.Table | None:
+        try:
+            return client.get_table(fqn)
+        except NotFound:
+            return None
+
+    looked_up = [(fqn, lookup(fqn)) for fqn in dict.fromkeys(fqns)]
+    found = [table for _, table in looked_up if table is not None]
+    largest = max(
+        (table.num_bytes or 0 for table in found if table.table_type != _VIEW), default=0,
+    )
+    chosen = days if days is not None else output_expiration_days([largest])
+    expires = (now or _utc_now()).astimezone(timezone.utc) + timedelta(days=chosen)
+    for table in found:
+        table.expires = expires
+        client.update_table(table, ["expires"])
+    return OutputExpiration(
+        expires=expires,
+        days=chosen,
+        overridden=days is not None,
+        largest_bytes=largest,
+        tables=tuple(fqn for fqn, table in looked_up if table is not None),
+        missing=tuple(fqn for fqn, table in looked_up if table is None),
+    )

@@ -426,8 +426,10 @@ def expires_at_for(table_fqns: list[str], *, client: Any = None) -> datetime:
 
     Any earlier-expiring output invalidates the whole cache entry — the
     row is unusable the moment any of its outputs expire. Returns
-    ``now + 1 day`` (UTC) if no input tables have an explicit expiration
-    (rare; means we'd cache for at most a day without a TTL handshake).
+    ``now + 1 day`` (UTC) if no input tables have an explicit expiration.
+    Since 2026-12-03 ``dit.workflow.run_with_cache`` gives a row's outputs
+    their expiry before calling this, so the fallback applies only when that
+    failed (it is best effort) or no output exists.
 
     Uses ``Client.get_table`` per table rather than INFORMATION_SCHEMA
     because table-level expiration is exposed cleanly on the SDK side

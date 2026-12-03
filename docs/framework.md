@@ -288,6 +288,18 @@ make dit-cancel RUN_ID=<12-hex id>      # or: dit cache-cancel <id> [--region <r
 
 It is idempotent. An id that matches neither a job nor a row is an error.
 
+### Output expiry
+
+Every output table a run writes expires (owner decision 2026-12-03). `tech_great_expectations` has no default table expiration, so before this a table nobody cancelled stayed forever, and the run cache, whose TTL is the earliest expiry among a row's outputs (`dit.cache.expires_at_for`), fell back to one day.
+
+- **The rule, per run record.** The largest table among the record's outputs chooses: more than 1 TiB, 7 days; anything else, 30 days. Views have no size and are not counted. Every output of the record, views included, gets the same `expiration_timestamp`, so a view never outlives its table. The thresholds are one table, `dit.bq.OUTPUT_EXPIRATION_BY_SIZE`, with the default in `DEFAULT_OUTPUT_EXPIRATION_DAYS`; the pure rule is `dit.bq.output_expiration_days`.
+- **The override.** `--output-expiration-days N` (N ≥ 1) replaces the rule for the run. It is runner-only and in no cache key. `dit.workflow.add_dataset_args` adds it; a workflow with its own `--dest-dataset` calls `add_output_expiration_arg`. The cross-version wrappers pass it through to their bindings.
+- **When.** Once a record's tables are written, whether the run succeeded or failed, so a failed mode's tables expire too. `dit.workflow.run_with_cache` does it after the execution and before the row is written, so the row's `expires_at` and the cache's TTL are the tables' lifetime. A cache hit leaves the existing expiry alone. The workflows without the cache wrap each record in `dit.workflow.outputs_expire`: encounters per mode (raw and merged), pipe-events per mode (the merged and filtered tables, every slice's `_v<date>` tables and the two views; names read at pipe-events v4.2.17), the segmenter per variant (its three tables), `identity_match_key.py` per binding (its adjusted interface's outputs).
+- **Best effort.** `dit.workflow.expire_outputs` logs a warning when the expiry cannot be set (permission, BigQuery error) and never raises, so it never fails a run or replaces the run's own error. The tables then keep no expiry, and the cache row falls back to one day.
+- **How.** `dit.bq.set_output_expiration` reads each table (`get_table`: `num_bytes`, `table_type`), skips names that do not exist, and sets `expires` with `update_table(table, ["expires"])`, a `tables.patch` of `expirationTime`, which BigQuery accepts for views too. Times are UTC.
+- **Not covered.** Pinned input copies and views keep their own expiry (7 days by default, `--pin-expiration-days`). Tables a pipeline creates under names DIT does not know are not covered: Beam's own staging tables in `--bq-temp-dataset`, for one.
+- **Permission, not verified.** Setting the expiry needs `bigquery.tables.update` on `tech_great_expectations`. `automated-testing@` can create tables there; that it can update them is likely (both come with the usual data-editor role) but has not been checked. A denied update shows as the warning above.
+
 `dit run` also traps SIGTERM and calls `cancel_run` for the active run, then exits 143 (`src/dit/cli.py`, `_on_sigterm`). Cloud Build sends SIGTERM when a build is cancelled, so a cancelled build stops its own Dataflow jobs. Limits: jobs are searched in `DIT_DATAFLOW_REGION` (default `us-central1`), and `DIT_NO_CANCEL_ON_SIGTERM` switches the trap off.
 
 Design: [`run-cache.md`](run-cache.md). Milestones: [`run-cache-impl.md`](run-cache-impl.md).

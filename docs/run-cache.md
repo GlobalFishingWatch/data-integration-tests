@@ -123,6 +123,8 @@ def maybe_cached_run(workflow_fn, args) -> RunReport:
 
 ## `expires_at` — single rule
 
+> **Update (2026-12-03).** `tech_great_expectations` has no default table expiration, so in practice no output had an expiry and every row fell back to one day (`dit.cache.expires_at_for`). Since 2026-12-03 `run_with_cache` gives every output of a row one expiry before writing the row (7 days when the largest table is above 1 TiB, else 30; `--output-expiration-days` overrides), so `expires_at` is that expiry. The paragraph below describes the design as written in 2026-05; the current behaviour is in [`framework.md`](framework.md) § 6, "Output expiry".
+
 `expires_at` reflects when the **physical `output_tables` are no longer guaranteed to exist** — not the dataset-level TTL.
 
 The two values aren't always the same. In the common case (output tables live in `scratch_*_ttl120d` or `tech_great_expectations` with a uniform `default_table_expiration_ms`), they coincide and `expires_at = started_at + default_table_expiration_ms`. But:

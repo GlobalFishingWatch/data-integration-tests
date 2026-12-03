@@ -306,11 +306,13 @@ from dit.workflow import (
     WorkerSizing,
     add_experiment_id_arg,
     add_max_num_workers_arg,
+    add_output_expiration_arg,
     add_worker_sizing_args,
     log_production_sizing_hint,
     log_worker_caps,
     log_worker_sizings,
     max_num_workers_options,
+    outputs_expire,
     resolve_run_context,
     resolve_worker_sizing,
     worker_cap,
@@ -672,6 +674,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help="pipe-segment checkout used for git worktrees.")
     p.add_argument("--dest-dataset", default=DEFAULT_DEST_DATASET,
                    help="BQ dataset holding the output tables produced by each binding's run.")
+    add_output_expiration_arg(p)
     p.add_argument("--reuse-pin", default=None, metavar="STAMP",
                    help="Reuse the pinned copy of an earlier run with the same --experiment-id, "
                         "--date-range and source instead of copying again. STAMP is the pin "
@@ -2008,16 +2011,26 @@ def _run_binding(
             pinned=pinned, worker_image=image_tag,
             binding=binding, pinned_inputs=pinned_inputs,
         )
-        for step, cli_args in argvs.items():
-            rc = _run_pipe_subcommand(
-                worktree_dir=worktree_dir, binding_name=name,
-                image_tag=image_tag, cli_args=cli_args,
-                build_from_source=args.build_from_source,
-                bq_temp_dataset=args.bq_temp_dataset,
-            )
-            if rc != 0:
-                logger.error("[%s] %s step failed with rc=%d", name, step, rc)
-                return rc
+        # The binding's tables are one record: they expire together once its
+        # last step is done, or failed.
+        outputs = [
+            output.table for output in _adjusted(
+                args, binding_name=name, suffix=suffix,
+                worker_image=image_tag, binding=binding,
+            ).interface.outputs
+        ]
+        with outputs_expire(outputs, days=getattr(args, "output_expiration_days", None),
+                            label=name):
+            for step, cli_args in argvs.items():
+                rc = _run_pipe_subcommand(
+                    worktree_dir=worktree_dir, binding_name=name,
+                    image_tag=image_tag, cli_args=cli_args,
+                    build_from_source=args.build_from_source,
+                    bq_temp_dataset=args.bq_temp_dataset,
+                )
+                if rc != 0:
+                    logger.error("[%s] %s step failed with rc=%d", name, step, rc)
+                    return rc
 
         return 0
     finally:

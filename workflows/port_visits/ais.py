@@ -1221,6 +1221,7 @@ def _run_with_cache(args: argparse.Namespace, mode: str, suffix: str, execute_fn
         # the slices that succeeded.
         use_cache=not args.no_cache and mode != MODE_PARALLEL,
         record_failures=(ParallelSlicesFailed,) if mode == MODE_PARALLEL else (),
+        output_expiration_days=getattr(args, "output_expiration_days", None),
     )
 
 

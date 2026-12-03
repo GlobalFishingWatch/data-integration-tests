@@ -172,7 +172,8 @@ view and not date-sharded tables. The incremental segmenter fails on a day
 without messages, so every day of the window must have some.
 
 Output tables go to `world-fishing-827.tech_great_expectations` by default
-(`--dest-dataset`). They have no expiration; the pinned copy expires after 7
+(`--dest-dataset`). They expire after 30 days (7 when a table of the record is
+above 1 TiB; `--output-expiration-days` overrides); the pinned copy expires after 7
 days by default.
 
 ## Run history
@@ -217,7 +218,8 @@ columns of `segments` and `fragments` are compared as multisets by
 - **No per-side adjustments in `ais.py`.** A base whose command line differs
   from the head's in more than the three incremental flags cannot run as
   `@base`; use `identity_match_key.py`.
-- **No run cache**, and output tables have no expiration: drop them by hand.
+- **No run cache.** Output tables expire (30 days, 7 above 1 TiB; since 2026-12-03);
+  drop them by hand sooner if needed.
 - **No parallel-slices mode** for either workflow; `segment` is declared
   sequential.
 - **`--direct-runner-max-days`:** memory on the build machine with many

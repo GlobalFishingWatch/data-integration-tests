@@ -145,9 +145,10 @@ def test_add_infra_args_namespace_identical_to_split_composition() -> None:
     ns_split = vars(p_split.parse_args([]))
 
     assert ns_combined == ns_split
-    # and the exact key set the two Beam workflows depend on:
+    # and the exact key set the two Beam workflows depend on (the output
+    # expiry override joined add_dataset_args on 2026-12-03):
     assert set(ns_combined) == {
-        "dest_dataset", "service_account",
+        "dest_dataset", "output_expiration_days", "service_account",
         "dataflow_region", "dataflow_temp_bucket", "dataflow_subnetwork",
     }
 
