@@ -1001,9 +1001,19 @@ def run_with_cache(
         # The run may have written part of its tables. A failed row is never
         # a cache hit (read_cache takes succeeded rows only), but cancel_run
         # finds it by run id, so `make dit-cancel` can drop those tables.
-        record(STATUS_FAILED, started_at)
-        logger.info("cache FAILED %skey=%s -> wrote run %s (status=%s)",
-                    label, key_short, ctx.run_id, STATUS_FAILED)
+        # Writing the row must not replace the run's own error: if it fails
+        # too (BigQuery, auth), log that and re-raise the original.
+        try:
+            record(STATUS_FAILED, started_at)
+        except Exception:
+            logger.exception(
+                "cache FAILED %skey=%s: could not write the failed row of run %s; "
+                "its tables are not registered for `make dit-cancel`",
+                label, key_short, ctx.run_id,
+            )
+        else:
+            logger.info("cache FAILED %skey=%s -> wrote run %s (status=%s)",
+                        label, key_short, ctx.run_id, STATUS_FAILED)
         raise
     record(STATUS_SUCCEEDED, started_at)
     logger.info(

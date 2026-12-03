@@ -6,6 +6,30 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-11-27: pipe-gaps workflows on v0.17.1
+
+#### Changed
+- **Both pipe-gaps workflows run pipe-gaps v0.17.1** (`raw-gaps`), the version the AIS v5 DAG is configured for (composer, read 2026-11-27). Default worker image `us-central1-docker.pkg.dev/gfw-int-infrastructure/core/pipe-gaps:v0.17.1`. **v0.10.0 is dropped**, with no switch: the workflows need a pipe-gaps checkout at v0.17.x, and no longer run one older than v0.11.0.
+  - Each job is `--start-date` / `--end-date`, half-open as before: no window moved.
+  - Each mode's output is a latest-state view (`three_way_<suffix>_<mode>`, `outage_<suffix>_<mode>`) over `<view>_versioned`. The comparison reads the views; there is no `_last_versions` view any more. The run cache records view and table, so `make dit-cancel` drops both.
+  - Passed explicitly: `--eval-last`, `--open-gaps-start-date 2012-01-01`, `--versioned-suffix versioned`, `--good-seg-stabilization-days 0`. `--min-gap-length` stays 1 by default (production: 4).
+  - Labels are required by pipe-gaps; DIT's run labels go on the Dataflow job and on every BigQuery read job.
+- **pipe-gaps worker sizing depends on the job's length** (`raw_gaps.default_sizing_for`): jobs of 8 days or more default to e2-highmem-2 / 50 GB, production's backfill sizing; shorter jobs keep e2-custom-2-3072 / 25 GB, its daily sizing. `--worker-machine-type` / `--disk-size-gb` still win, field by field, for every job, and `--dry-run` shows each job's sizing. A stopgap until the pipeline repositories define configurations per workload.
+- **`PIPE_GAPS_BEAM_VERSION` 2.71.0 → 2.76.0** (`Makefile`), v0.17.1's pin. Applies to `make install-pipe-gaps*`, `make install-all` and `make dit-cloud PIPELINE=pipe-gaps`. Recreate a laptop venv that holds pipe-gaps.
+- **`dit.runners.dataflow` passes the temp dataset through the DAG factory's `read_from_bigquery_kwargs` property**, and refuses (`TypeError`) a factory without one, where it overrode `read_from_bigquery_factory` before.
+- **`dit.bq.query_for_restricted_ssvids` reads the table it is given, with no suffix**: `mode_equivalence.py` passes `1_bf`'s latest-state view. Before, it appended `_last_versions` to the name and read that view; a caller that still passes a table name now reads the table, all versions of each gap.
+- **The pipe-gaps drift spec is in sync** with the AIS v5 DAG; what still differs is accepted, each with its reason.
+- Every cached pipe-gaps row misses once: the cache key now hashes the workflow file and `workflows/pipe_gaps/raw_gaps.py`.
+
+#### Added
+- **`--dry-run` on `workflows/pipe_gaps/mode_equivalence.py`**: logs every job of the selected modes and, where pipe-gaps v0.17.x is installed, builds each job's config and DAG offline. `outage_recovery.py`'s `--dry-run` does the same for its four jobs. Neither reads git state, calls the cloud or creates anything.
+- **`workflows/pipe_gaps/raw_gaps.py`**: one pipe-gaps job, shared by both workflows (the two copies of the config builder it replaces had not diverged).
+- **A pipe-gaps mode or stage that fails is recorded** in `dit_runs` with `status='failed'` (`raw_gaps.RECORDED_FAILURES`), so `make dit-cancel` finds its view and versioned table. Before, a failed mode wrote no row, and its tables stayed behind with no expiry.
+
+#### Verified
+- **Mode equivalence on the staging cohort, 2020, on Dataflow** (Cloud Build `92ef74c8`, 2026-12-02): 11 jobs, all three comparisons IDENTICAL, 40,125 gaps each. No `beam_temp_dataset_*` was created, so the temp-dataset hook works. The open-gap hand-over between daily jobs agrees with the single backfill.
+- **Full-year jobs need more memory than the daily sizing.** On e2-custom-2-3072 (3 GB, production's daily sizing), the full-year `1_bf` and `3_bftruncate` jobs failed with worker timeouts (build `06b2c285`); on e2-highmem-2 / 50 GB they passed (build `92ef74c8`).
+
 ### 2026-11-25: documentation rewrite
 
 Documentation only; no change to code, flags or workflow behaviour. Spans PRs #102 to #105.

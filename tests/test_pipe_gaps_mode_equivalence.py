@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from dit import workflow as dit_workflow
 from dit.workflow import RunContext
 
@@ -226,11 +228,76 @@ def test_run_with_cache_miss_runs_and_writes():
     execute_fn.assert_called_once_with(foo="bar")
     mock_write.assert_called_once()
     written_row = mock_write.call_args.args[0]
-    assert written_row.output_tables == ["proj.ds.fresh_bf_table"]
+    # The view first (the comparison target a hit returns), then its
+    # versioned table, so cancel_run drops both.
+    assert written_row.output_tables == [
+        "proj.ds.fresh_bf_table", "proj.ds.fresh_bf_table_versioned",
+    ]
     assert written_row.status == dit_workflow.STATUS_SUCCEEDED
     assert written_row.pipeline == "pipe-gaps"
     # Returns the FRESH FQN (we just computed it).
     assert result == "proj.ds.fresh_bf_table"
+
+
+def test_run_with_cache_records_a_failed_mode_so_cleanup_finds_its_tables():
+    """A job that fails part-way leaves its view and versioned table behind.
+    The row is written with status 'failed' before the error is re-raised, so
+    `make dit-cancel` can drop both (2026-12-02: two such tables were orphaned)."""
+    execute_fn = MagicMock(side_effect=RuntimeError("Dataflow pipeline failed"))
+    with (
+        patch.object(dit_workflow, "read_cache", return_value=None),
+        patch.object(dit_workflow, "write_cache") as mock_write,
+        patch.object(dit_workflow, "expires_at_for",
+                     return_value=datetime(2026, 9, 1, tzinfo=timezone.utc)),
+        pytest.raises(RuntimeError, match="Dataflow pipeline failed"),
+    ):
+        mod._run_with_cache(
+            execute_fn,
+            args=_args(),
+            mode=mod.MODE_BF,
+            output_fqn="proj.ds.fresh_bf_table",
+            execute_kwargs={},
+        )
+    mock_write.assert_called_once()
+    written_row = mock_write.call_args.args[0]
+    assert written_row.status == dit_workflow.STATUS_FAILED
+    assert written_row.output_tables == [
+        "proj.ds.fresh_bf_table", "proj.ds.fresh_bf_table_versioned",
+    ]
+
+
+def test_a_failing_failed_row_write_keeps_the_runs_own_error():
+    """If writing the failed row fails too, the run's own error propagates."""
+    execute_fn = MagicMock(side_effect=RuntimeError("Dataflow pipeline failed"))
+    with (
+        patch.object(dit_workflow, "read_cache", return_value=None),
+        patch.object(dit_workflow, "write_cache", side_effect=OSError("bq down")),
+        patch.object(dit_workflow, "expires_at_for",
+                     return_value=datetime(2026, 9, 1, tzinfo=timezone.utc)),
+        pytest.raises(RuntimeError, match="Dataflow pipeline failed"),
+    ):
+        mod._run_with_cache(
+            execute_fn, args=_args(), mode=mod.MODE_BF,
+            output_fqn="proj.ds.fresh_bf_table", execute_kwargs={},
+        )
+
+
+def test_both_pipe_gaps_workflows_record_failures():
+    """Both adapters pass the shared exception tuple to the generic wrapper."""
+    from workflows.pipe_gaps import outage_recovery, raw_gaps
+
+    for workflow in (mod, outage_recovery):
+        with (
+            patch.object(workflow, "_build_cache_key", return_value=MagicMock()),
+            patch.object(dit_workflow, "run_with_cache",
+                         return_value="proj.ds.v") as mock_rwc,
+        ):
+            workflow._run_with_cache(
+                MagicMock(), args=_args(), mode=mod.MODE_BF,
+                output_fqn="proj.ds.v", execute_kwargs={},
+            )
+        assert mock_rwc.call_args.kwargs["record_failures"] == raw_gaps.RECORDED_FAILURES
+    assert raw_gaps.RECORDED_FAILURES == (Exception,)
 
 
 def test_run_with_cache_empty_output_tables_treats_as_miss():
@@ -352,31 +419,4 @@ def test_dit_run_labels_full_set():
     assert "dit_worker_image_tag=v0-9-6" in labels
 
 
-def test_make_config_threads_labels_into_unknown_parsed_args():
-    from datetime import date
-
-    labels = ["dit_run_id=rid01", "dit_commit_sha=abc"]
-    cfg = mod._make_config(
-        start=date(2020, 1, 1), end=date(2020, 2, 1),
-        bq_input_messages="a", bq_input_segments="b", bq_output_gaps="c",
-        ssvids=(), min_gap_length=1.0, n_hours_before=12, window_period_d=2,
-        filter_good_seg=True, skip_open_gaps=False, labels=labels,
-    )
-    # The labels list flows into unknown_parsed_args, which the PipelineFactory
-    # spreads into the Beam Pipeline -> GoogleCloudOptions.labels.
-    assert cfg.unknown_parsed_args["labels"] == labels
-    # project is still present (not clobbered).
-    assert cfg.unknown_parsed_args["project"] == mod.PROJECT
-
-
-def test_make_config_no_labels_omits_key():
-    from datetime import date
-
-    cfg = mod._make_config(
-        start=date(2020, 1, 1), end=date(2020, 2, 1),
-        bq_input_messages="a", bq_input_segments="b", bq_output_gaps="c",
-        ssvids=(), min_gap_length=1.0, n_hours_before=12, window_period_d=2,
-        filter_good_seg=True, skip_open_gaps=False,
-    )
-    # No labels passed -> no labels key (so Beam doesn't get an empty list).
-    assert "labels" not in cfg.unknown_parsed_args
+# make_config, the argv and the real pipe-gaps config: tests/test_pipe_gaps_raw_gaps.py.
