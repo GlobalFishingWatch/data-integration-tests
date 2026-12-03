@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from google.cloud.exceptions import Forbidden, NotFound
+from google.cloud.exceptions import Forbidden, NotFound, PreconditionFailed
 
 from dit import bq as dit_bq
 from dit import workflow as dit_workflow
@@ -68,6 +68,15 @@ def test_the_largest_threshold_exceeded_chooses():
 # set_output_expiration against a fake client
 # --------------------------------------------------------------------------
 
+#: The DIT dataset, the only one whose tables get an expiry.
+DS = dit_bq.EXPIRY_DATASET
+
+
+def T(name: str) -> str:
+    """A table name in the DIT dataset."""
+    return f"{DS}.{name}"
+
+
 class FakeTable:
     def __init__(self, fqn: str, num_bytes: int | None = None, table_type: str = "TABLE"):
         self.fqn, self.num_bytes, self.table_type = fqn, num_bytes, table_type
@@ -75,19 +84,28 @@ class FakeTable:
 
 
 class FakeClient:
-    def __init__(self, *tables: FakeTable, fail_update: Exception | None = None):
+    """``fail_update`` maps a name to the errors its updates raise, one per
+    call, in order; ``fail_get`` a name to the error its reads raise."""
+
+    def __init__(self, *tables: FakeTable, fail_update=None, fail_get=None):
         self.tables = {table.fqn: table for table in tables}
-        self.fail_update = fail_update
+        self.fail_update = {fqn: list(errors) for fqn, errors in (fail_update or {}).items()}
+        self.fail_get = fail_get or {}
+        self.reads: list[str] = []
         self.updates: list[tuple[str, tuple[str, ...], datetime]] = []
 
     def get_table(self, fqn):
+        self.reads.append(fqn)
+        if fqn in self.fail_get:
+            raise self.fail_get[fqn]
         if fqn not in self.tables:
             raise NotFound(fqn)
         return self.tables[fqn]
 
     def update_table(self, table, fields):
-        if self.fail_update:
-            raise self.fail_update
+        errors = self.fail_update.get(table.fqn)
+        if errors:
+            raise errors.pop(0)
         self.updates.append((table.fqn, tuple(fields), table.expires))
         return table
 
@@ -97,26 +115,26 @@ def _set(client, fqns, **kwargs):
 
 
 def test_a_record_of_small_tables_and_a_view_keeps_30_days_one_expiry_for_all():
-    client = FakeClient(FakeTable("p.d.view", table_type="VIEW"),
-                        FakeTable("p.d.table", num_bytes=5 * 2**30))
+    client = FakeClient(FakeTable(T("view"), table_type="VIEW"),
+                        FakeTable(T("table"), num_bytes=5 * 2**30))
 
-    result = _set(client, ["p.d.view", "p.d.table"])
+    result = _set(client, [T("view"), T("table")])
 
     expires = NOW + timedelta(days=30)
-    assert client.updates == [("p.d.view", ("expires",), expires),
-                              ("p.d.table", ("expires",), expires)]
+    assert client.updates == [(T("view"), ("expires",), expires),
+                              (T("table"), ("expires",), expires)]
     assert result == dit_bq.OutputExpiration(
         expires=expires, days=30, overridden=False, largest_bytes=5 * 2**30,
-        tables=("p.d.view", "p.d.table"), missing=(),
+        tables=(T("view"), T("table")), missing=(), outside=(), failed=(),
     )
 
 
 def test_one_table_above_1_tib_gives_every_output_of_the_record_7_days():
-    client = FakeClient(FakeTable("p.d.small", num_bytes=10),
-                        FakeTable("p.d.big", num_bytes=TIB + 1),
-                        FakeTable("p.d.view", table_type="VIEW"))
+    client = FakeClient(FakeTable(T("small"), num_bytes=10),
+                        FakeTable(T("big"), num_bytes=TIB + 1),
+                        FakeTable(T("view"), table_type="VIEW"))
 
-    result = _set(client, ["p.d.small", "p.d.big", "p.d.view"])
+    result = _set(client, [T("small"), T("big"), T("view")])
 
     assert result.days == 7
     assert {expires for _, _, expires in client.updates} == {NOW + timedelta(days=7)}
@@ -124,66 +142,155 @@ def test_one_table_above_1_tib_gives_every_output_of_the_record_7_days():
 
 
 def test_a_view_has_no_size_of_its_own():
-    client = FakeClient(FakeTable("p.d.view", num_bytes=5 * TIB, table_type="VIEW"),
-                        FakeTable("p.d.table", num_bytes=None))
+    client = FakeClient(FakeTable(T("view"), num_bytes=5 * TIB, table_type="VIEW"),
+                        FakeTable(T("table"), num_bytes=None))
 
-    result = _set(client, ["p.d.view", "p.d.table"])
+    result = _set(client, [T("view"), T("table")])
 
     assert result.days == 30 and result.largest_bytes == 0
 
 
 def test_a_missing_table_is_skipped_and_listed():
-    client = FakeClient(FakeTable("p.d.there", num_bytes=1))
+    client = FakeClient(FakeTable(T("there"), num_bytes=1))
 
-    result = _set(client, ["p.d.gone", "p.d.there"])
+    result = _set(client, [T("gone"), T("there")])
 
-    assert [fqn for fqn, _, _ in client.updates] == ["p.d.there"]
-    assert result.tables == ("p.d.there",) and result.missing == ("p.d.gone",)
+    assert [fqn for fqn, _, _ in client.updates] == [T("there")]
+    assert result.tables == (T("there"),) and result.missing == (T("gone"),)
 
 
 def test_the_override_replaces_the_rule():
-    client = FakeClient(FakeTable("p.d.big", num_bytes=5 * TIB))
+    client = FakeClient(FakeTable(T("big"), num_bytes=5 * TIB))
 
-    result = _set(client, ["p.d.big"], days=3)
+    result = _set(client, [T("big")], days=3)
 
     assert result.days == 3 and result.overridden
-    assert client.updates == [("p.d.big", ("expires",), NOW + timedelta(days=3))]
+    assert client.updates == [(T("big"), ("expires",), NOW + timedelta(days=3))]
 
 
 def test_an_override_below_one_day_is_refused_before_any_call():
     client = MagicMock()
     with pytest.raises(ValueError, match="days must be >= 1"):
-        REAL_SET_OUTPUT_EXPIRATION(["p.d.t"], days=0, client=client)
+        REAL_SET_OUTPUT_EXPIRATION([T("t")], days=0, client=client)
     client.get_table.assert_not_called()
 
 
 def test_a_name_given_twice_is_set_once():
-    client = FakeClient(FakeTable("p.d.t", num_bytes=1))
-    _set(client, ["p.d.t", "p.d.t"])
+    client = FakeClient(FakeTable(T("t"), num_bytes=1))
+    _set(client, [T("t"), T("t")])
     assert len(client.updates) == 1
 
 
 def test_the_expiry_is_in_utc():
-    client = FakeClient(FakeTable("p.d.t", num_bytes=1))
+    client = FakeClient(FakeTable(T("t"), num_bytes=1))
     local = NOW.astimezone(timezone(timedelta(hours=1)))
 
-    result = REAL_SET_OUTPUT_EXPIRATION(["p.d.t"], now=local, client=client)
+    result = REAL_SET_OUTPUT_EXPIRATION([T("t")], now=local, client=client)
 
     assert result.expires.tzinfo == timezone.utc
     assert result.expires == NOW + timedelta(days=30)
 
 
 def test_now_defaults_to_the_module_clock():
-    client = FakeClient(FakeTable("p.d.t", num_bytes=1))
+    client = FakeClient(FakeTable(T("t"), num_bytes=1))
     with patch.object(dit_bq, "_utc_now", return_value=NOW):
-        result = REAL_SET_OUTPUT_EXPIRATION(["p.d.t"], client=client)
+        result = REAL_SET_OUTPUT_EXPIRATION([T("t")], client=client)
     assert result.expires == NOW + timedelta(days=30)
 
 
-def test_an_error_other_than_not_found_propagates():
-    client = FakeClient(FakeTable("p.d.t", num_bytes=1), fail_update=Forbidden("no"))
-    with pytest.raises(Forbidden):
-        _set(client, ["p.d.t"])
+# -- one table at a time ------------------------------------------------------
+
+def test_a_failing_table_does_not_stop_the_others():
+    tables = [FakeTable(T(f"t{i}"), num_bytes=1) for i in range(5)]
+    client = FakeClient(*tables, fail_update={T("t2"): [Forbidden("denied")]})
+
+    result = _set(client, [table.fqn for table in tables])
+
+    assert result.tables == (T("t0"), T("t1"), T("t3"), T("t4"))
+    ((fqn, error),) = result.failed
+    assert fqn == T("t2") and error.startswith("Forbidden") and "denied" in error
+
+
+def test_a_precondition_failure_is_retried_once_after_a_fresh_read():
+    client = FakeClient(FakeTable(T("t"), num_bytes=1),
+                        fail_update={T("t"): [PreconditionFailed("etag")]})
+
+    result = _set(client, [T("t")])
+
+    assert result.tables == (T("t"),) and result.failed == ()
+    assert client.reads == [T("t"), T("t")]
+
+
+def test_a_second_precondition_failure_is_a_failure():
+    client = FakeClient(FakeTable(T("t"), num_bytes=1),
+                        fail_update={T("t"): [PreconditionFailed("etag"),
+                                              PreconditionFailed("etag again")]})
+
+    result = _set(client, [T("t")])
+
+    assert result.tables == ()
+    assert [fqn for fqn, _ in result.failed] == [T("t")]
+    assert "etag again" in result.failed[0][1]
+
+
+def test_a_table_dropped_before_its_update_is_missing():
+    client = FakeClient(FakeTable(T("t"), num_bytes=1), fail_update={T("t"): [NotFound("t")]})
+
+    result = _set(client, [T("t")])
+
+    assert result.missing == (T("t"),) and result.failed == ()
+
+
+def test_a_table_dropped_before_the_retry_read_is_missing():
+    class DroppedOnRetry(FakeClient):
+        def get_table(self, fqn):
+            if self.reads:
+                self.reads.append(fqn)
+                raise NotFound(fqn)
+            return super().get_table(fqn)
+
+    client = DroppedOnRetry(FakeTable(T("t"), num_bytes=1),
+                            fail_update={T("t"): [PreconditionFailed("etag")]})
+
+    assert _set(client, [T("t")]).missing == (T("t"),)
+
+
+def test_a_failed_read_is_a_failure_of_that_table_only():
+    client = FakeClient(FakeTable(T("a"), num_bytes=1), FakeTable(T("b"), num_bytes=1),
+                        fail_get={T("a"): Forbidden("no read")})
+
+    result = _set(client, [T("a"), T("b")])
+
+    assert result.tables == (T("b"),)
+    assert [fqn for fqn, _ in result.failed] == [T("a")]
+
+
+# -- only the DIT dataset -----------------------------------------------------
+
+def test_the_dit_dataset_is_the_canonical_one():
+    assert DS == f"{dit_bq.DEFAULT_PROJECT}.{dit_bq.CANONICAL_DATASET}"
+    assert DS == "world-fishing-827.tech_great_expectations"
+
+
+@pytest.mark.parametrize("name", [
+    "world-fishing-827.scratch_someone_ttl120d.port_visits_sfx_1_bf",  # another dataset
+    "other-project.tech_great_expectations.t",                         # another project
+    "tech_great_expectations.t",                                       # not project.dataset.table
+])
+def test_a_table_outside_the_dit_dataset_is_never_touched(name):
+    client = FakeClient(FakeTable(name, num_bytes=1), FakeTable(T("t"), num_bytes=1))
+
+    result = _set(client, [name, T("t")])
+
+    assert result.outside == (name,)
+    assert result.tables == (T("t"),)
+    assert name not in client.reads
+    assert [fqn for fqn, _, _ in client.updates] == [T("t")]
+
+
+def test_another_dataset_can_be_named_explicitly():
+    client = FakeClient(FakeTable("p.d.t", num_bytes=1))
+    assert _set(client, ["p.d.t"], dataset="p.d").tables == ("p.d.t",)
 
 
 # --------------------------------------------------------------------------
@@ -211,6 +318,39 @@ def test_a_failing_expiry_is_a_warning(monkeypatch, caplog):
         assert dit_workflow.expire_outputs(["p.d.a"], label="1_bf") is None
     assert "1_bf: could not set the expiry of p.d.a" in caplog.text
     assert "tables.update denied" in caplog.text
+
+
+def test_the_log_names_what_got_the_expiry_and_what_did_not(monkeypatch, caplog):
+    outside = "world-fishing-827.scratch_someone.t"
+    client = FakeClient(FakeTable(T("ok"), num_bytes=1), FakeTable(T("denied"), num_bytes=1),
+                        fail_update={T("denied"): [Forbidden("no update")]})
+    monkeypatch.setattr(
+        dit_bq, "set_output_expiration",
+        lambda fqns, *, days=None: REAL_SET_OUTPUT_EXPIRATION(fqns, days=days, now=NOW,
+                                                              client=client),
+    )
+    with caplog.at_level(logging.INFO, logger="dit.workflow"):
+        expires = dit_workflow.expire_outputs(
+            [T("ok"), T("denied"), T("gone"), outside], label="2_bfd")
+
+    assert expires == NOW + timedelta(days=30)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(outside in m and f"not in {DS}" in m for m in warnings)
+    assert any(T("denied") in m and "no update" in m for m in warnings)
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any(m.startswith("2_bfd: outputs expire") and T("ok") in m
+               and T("denied") not in m for m in infos)
+    assert any(T("gone") in m and "does not exist" in m for m in infos)
+
+
+def test_a_record_outside_the_dit_dataset_gets_no_expiry_and_the_run_goes_on(monkeypatch):
+    client = FakeClient(FakeTable("world-fishing-827.scratch_someone.t", num_bytes=1))
+    monkeypatch.setattr(
+        dit_bq, "set_output_expiration",
+        lambda fqns, *, days=None: REAL_SET_OUTPUT_EXPIRATION(fqns, days=days, client=client),
+    )
+    assert dit_workflow.expire_outputs(["world-fishing-827.scratch_someone.t"]) is None
+    assert client.reads == [] and client.updates == []
 
 
 def test_outputs_expire_after_the_block(output_expiry):
@@ -653,6 +793,29 @@ def test_identity_match_key_expires_the_bindings_tables(output_expiry, rc):
         imk._output_prefix(table, dest_dataset="ds", suffix="sfx")
         for table in (*imk.SEGMENT_OUTPUT_TABLES, *imk.DOWNSTREAM_OUTPUT_TABLES)
     )
+
+
+def test_identity_match_key_uses_the_outputs_main_passes(output_expiry):
+    """``main`` hands over the outputs of the interface it built (``_sides``);
+    the binding builds its interface once more only for the argv."""
+    imk, args = _imk_args()
+    ctx = SimpleNamespace(worker_image="registry.example.invalid/pipe-segment:v0",
+                          pipeline_commit="c", unreviewed=False)
+    real_adjusted = imk._adjusted
+    with (
+        patch.object(imk.subprocess, "run"),
+        patch.object(imk, "_verify_gpsdio_segment", return_value="pin"),
+        patch.object(imk, "resolve_run_context", return_value=ctx),
+        patch.object(imk.dit_docker, "run", return_value=0),
+        patch.object(imk, "_adjusted", side_effect=real_adjusted) as adjusted,
+    ):
+        imk._run_binding(
+            name="before", ref="v5.0.3", args=args, suffix="sfx",
+            pinned=imk._PinnedSources(normalized_messages="p.d.normalized"),
+            outputs=["world-fishing-827.ds.from_sides"],
+        )
+    assert adjusted.call_count == 1  # _step_argvs only
+    assert output_expiry == [(("world-fishing-827.ds.from_sides",), None)]
 
 
 def test_identity_match_key_dry_run_sets_no_expiry(output_expiry):

@@ -1145,6 +1145,12 @@ DEFAULT_OUTPUT_EXPIRATION_DAYS = 30
 #: ``Table.table_type`` of a view: it has no size of its own.
 _VIEW = "VIEW"
 
+#: The only dataset whose tables DIT gives an expiry: every DIT artifact lives
+#: there (working agreement). An output name comes from ``--dest-dataset`` and
+#: a user-supplied ``--suffix``, so outside it a name could be an existing
+#: table that is not DIT's; giving that one an expiry would delete it later.
+EXPIRY_DATASET = f"{DEFAULT_PROJECT}.{CANONICAL_DATASET}"
+
 
 def output_expiration_days(
     sizes: Iterable[int | None],
@@ -1168,12 +1174,14 @@ def output_expiration_days(
 
 @dataclasses.dataclass(frozen=True)
 class OutputExpiration:
-    """What :func:`set_output_expiration` did.
+    """What :func:`set_output_expiration` did, per table.
 
     ``expires`` (UTC) is the expiry every table of ``tables`` now has;
-    ``days`` how it was chosen from (``overridden`` when the caller fixed it);
-    ``largest_bytes`` the size of the largest table among them, views left
-    out. ``missing`` are the names that do not exist (nothing set)."""
+    ``days`` how it was chosen (``overridden`` when the caller fixed it);
+    ``largest_bytes`` the size of the largest table read, views left out.
+    The other names got no expiry: ``missing`` do not exist (or were dropped
+    in between), ``outside`` are not in :data:`EXPIRY_DATASET` and were not
+    touched, ``failed`` holds ``(name, error)`` for the rest."""
 
     expires: datetime
     days: int
@@ -1181,6 +1189,22 @@ class OutputExpiration:
     largest_bytes: int
     tables: tuple[str, ...]
     missing: tuple[str, ...]
+    outside: tuple[str, ...] = ()
+    failed: tuple[tuple[str, str], ...] = ()
+
+
+def _dataset_of(fqn: str) -> str | None:
+    """``project.dataset`` of a ``project.dataset.table`` name, else ``None``."""
+    parts = fqn.split(".")
+    return f"{parts[0]}.{parts[1]}" if len(parts) == 3 and all(parts) else None
+
+
+def _describe_error(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+# What one table's update came to: ("set" | "missing" | "failed", error or "").
+_Outcome = tuple[str, str]
 
 
 def set_output_expiration(
@@ -1190,46 +1214,79 @@ def set_output_expiration(
     now: datetime | None = None,
     client: bigquery.Client | None = None,
     project: str = DEFAULT_PROJECT,
+    dataset: str = EXPIRY_DATASET,
 ) -> OutputExpiration:
     """Give the outputs of one run record one expiry: ``now`` (UTC) plus
     ``days``, or plus :func:`output_expiration_days` of their sizes when
     ``days`` is ``None``.
 
-    Reads each table's metadata (``get_table``: ``num_bytes``,
-    ``table_type``); a view's size is not counted, since it has none. Sets
-    ``expires`` with ``update_table(table, ["expires"])`` (a ``tables.patch``
-    of ``expirationTime``, which BigQuery accepts for views as for tables). A
-    name that does not exist is skipped and listed in ``missing``. Any other
-    error propagates: callers that must not fail on it (every workflow) go
-    through ``dit.workflow.expire_outputs``.
+    Only names in ``dataset`` (``project.dataset``, by default the DIT
+    dataset) are touched; the others are listed in ``outside`` and neither
+    read nor changed. Reads each table's metadata (``get_table``:
+    ``num_bytes``, ``table_type``); a view's size is not counted, since it has
+    none. Sets ``expires`` with ``update_table(table, ["expires"])`` (a
+    ``tables.patch`` of ``expirationTime``, which BigQuery accepts for views as
+    for tables).
+
+    Each table is handled on its own, so one failure leaves the others set: a
+    name that does not exist, at the read or at the update (dropped in
+    between), goes to ``missing``; a precondition failure at the update (the
+    table changed since it was read, e.g. a job still writing) is retried once
+    after a fresh read; any other error goes to ``failed`` with its message.
+    Callers that log the outcome go through ``dit.workflow.expire_outputs``.
     """
     if days is not None and days < 1:
         raise ValueError(f"days must be >= 1; got {days}")
-    from google.cloud.exceptions import NotFound
+    from google.cloud.exceptions import NotFound, PreconditionFailed
 
+    unique = list(dict.fromkeys(fqns))
+    inside = [fqn for fqn in unique if _dataset_of(fqn) == dataset]
+    outside = tuple(fqn for fqn in unique if _dataset_of(fqn) != dataset)
     client = client or bigquery.Client(project=project)
 
-    def lookup(fqn: str) -> bigquery.Table | None:
+    def read(fqn: str) -> tuple[bigquery.Table | None, _Outcome | None]:
         try:
-            return client.get_table(fqn)
+            return client.get_table(fqn), None
         except NotFound:
-            return None
+            return None, ("missing", "")
+        except Exception as exc:  # per table, by contract
+            return None, ("failed", _describe_error(exc))
 
-    looked_up = [(fqn, lookup(fqn)) for fqn in dict.fromkeys(fqns)]
-    found = [table for _, table in looked_up if table is not None]
+    def update(fqn: str, table: bigquery.Table, expires: datetime, retry: bool) -> _Outcome:
+        table.expires = expires
+        try:
+            client.update_table(table, ["expires"])
+            return "set", ""
+        except NotFound:
+            return "missing", ""
+        except PreconditionFailed as exc:
+            if not retry:
+                return "failed", _describe_error(exc)
+            fresh, problem = read(fqn)
+            return problem or update(fqn, fresh, expires, retry=False)
+        except Exception as exc:  # per table, by contract
+            return "failed", _describe_error(exc)
+
+    reads = {fqn: read(fqn) for fqn in inside}
+    found = {fqn: table for fqn, (table, _) in reads.items() if table is not None}
     largest = max(
-        (table.num_bytes or 0 for table in found if table.table_type != _VIEW), default=0,
+        (t.num_bytes or 0 for t in found.values() if t.table_type != _VIEW), default=0,
     )
     chosen = days if days is not None else output_expiration_days([largest])
     expires = (now or _utc_now()).astimezone(timezone.utc) + timedelta(days=chosen)
-    for table in found:
-        table.expires = expires
-        client.update_table(table, ["expires"])
+    outcomes: dict[str, _Outcome] = {
+        fqn: problem if problem else update(fqn, table, expires, retry=True)
+        for fqn, (table, problem) in reads.items()
+    }
     return OutputExpiration(
         expires=expires,
         days=chosen,
         overridden=days is not None,
         largest_bytes=largest,
-        tables=tuple(fqn for fqn, table in looked_up if table is not None),
-        missing=tuple(fqn for fqn, table in looked_up if table is None),
+        tables=tuple(fqn for fqn, (status, _) in outcomes.items() if status == "set"),
+        missing=tuple(fqn for fqn, (status, _) in outcomes.items() if status == "missing"),
+        outside=outside,
+        failed=tuple(
+            (fqn, error) for fqn, (status, error) in outcomes.items() if status == "failed"
+        ),
     )

@@ -1953,15 +1953,25 @@ def _run_binding(
     suffix: str,
     binding: adjust.BindingInfo | None = None,
     pinned_inputs: Mapping[str, str] | None = None,
+    outputs: Sequence[str] | None = None,
 ) -> int:
     """Run one binding's steps in a worktree of its ref.
 
     ``binding`` is what the adjustment rules know about the binding (``main``
     reads it from the ref's own source); ``pinned_inputs`` the pinned copy of
     each of its inputs by role. Both default to what a run without
-    adjustments needs: see :func:`_step_argvs`.
+    adjustments needs: see :func:`_step_argvs`. ``outputs`` are the tables
+    the binding writes, which expire together once its steps are done;
+    ``main`` passes them from the adjusted interface it already built
+    (:func:`_sides`), and a caller that does not gets the offline interface's.
     """
     binding = binding or _binding_info(args, name)
+    if outputs is None:
+        outputs = [
+            output.table for output in _adjusted(
+                args, binding_name=name, suffix=suffix, worker_image=None, binding=binding,
+            ).interface.outputs
+        ]
     requested_image = _binding_image(args, name)
     worktree_dir = tempfile.mkdtemp(prefix=f"dit-pipe-segment-{name}-")
     try:
@@ -2013,12 +2023,6 @@ def _run_binding(
         )
         # The binding's tables are one record: they expire together once its
         # last step is done, or failed.
-        outputs = [
-            output.table for output in _adjusted(
-                args, binding_name=name, suffix=suffix,
-                worker_image=image_tag, binding=binding,
-            ).interface.outputs
-        ]
         with outputs_expire(outputs, days=getattr(args, "output_expiration_days", None),
                             label=name):
             for step, cli_args in argvs.items():
@@ -2359,6 +2363,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             suffix=suffix_by_binding[name],
             binding=sides[name].binding,
             pinned_inputs=pinned_inputs,
+            outputs=[output.table for output in interfaces[name].outputs],
         )
         rc_by_binding[name] = rc
 

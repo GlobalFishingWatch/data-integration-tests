@@ -116,8 +116,9 @@ def add_output_expiration_arg(parser: argparse.ArgumentParser) -> None:
         help="Days every output table of this run keeps (BigQuery expiration, set once "
              "the run's tables are written). Default: by the size of the largest table "
              "of each run record, 7 days above 1 TiB, else 30 (dit.bq."
-             "OUTPUT_EXPIRATION_BY_SIZE). A view gets its tables' expiry. Not part of "
-             "any cache key.",
+             "OUTPUT_EXPIRATION_BY_SIZE). A view gets its tables' expiry. Only tables in "
+             "world-fishing-827.tech_great_expectations get one; outputs in any other "
+             "dataset are left alone. Not part of any cache key.",
     )
 
 
@@ -947,13 +948,18 @@ def expire_outputs(
 ) -> datetime | None:
     """Give the outputs of one run record one expiry (``dit.bq.
     set_output_expiration``: by the largest table's size, or ``days``).
-    Returns the expiry (UTC), or ``None`` when nothing was set.
+    Returns the expiry (UTC) when at least one table got it, else ``None``.
 
-    Best effort: an expiry that cannot be set (permission, BigQuery error) is
-    logged as a warning and never raises, so it cannot fail a run or replace
-    the run's own error. Call it once a record's tables are all written: a
-    later ``CREATE OR REPLACE`` of a table would drop its expiry. ``label``
-    names the record in the log (a mode, a variant, a binding).
+    Only tables in the DIT dataset (``dit.bq.EXPIRY_DATASET``) are touched;
+    any other name is skipped with a warning, so a run pointed at another
+    dataset never gives an existing table an expiry. Best effort: a table
+    whose expiry cannot be set (permission, BigQuery error) is named in a
+    warning, the others are still set, and nothing raises, so it cannot fail
+    a run or replace the run's own error. The log names every table that got
+    the expiry and every one that did not, with why. Call it once a record's
+    tables are all written: a later ``CREATE OR REPLACE`` of a table would
+    drop its expiry. ``label`` names the record in the log (a mode, a variant,
+    a binding).
     """
     unique = [fqn for fqn in dict.fromkeys(fqns) if fqn]
     if not unique:
@@ -961,17 +967,23 @@ def expire_outputs(
     from dit import bq as dit_bq  # google-cloud-bigquery only when used
 
     named = f"{label}: " if label else ""
+    keep = "it keeps no expiry from DIT and stays until dropped (make dit-cancel, or by hand)"
     try:
         result = dit_bq.set_output_expiration(unique, days=days)
     except Exception as exc:  # best effort, by contract
-        logger.warning(
-            "%scould not set the expiry of %s (%s: %s); the tables keep no expiry and "
-            "stay until dropped (make dit-cancel, or by hand)",
-            named, ", ".join(unique), type(exc).__name__, exc,
-        )
+        logger.warning("%scould not set the expiry of %s (%s: %s); %s",
+                       named, ", ".join(unique), type(exc).__name__, exc, keep)
         return None
+    for fqn in result.outside:
+        logger.warning(
+            "%sno expiry for %s: not in %s, the only dataset whose tables DIT gives an "
+            "expiry (it may not be DIT's table)", named, fqn, dit_bq.EXPIRY_DATASET,
+        )
+    for fqn, error in result.failed:
+        logger.warning("%scould not set the expiry of %s (%s); %s", named, fqn, error, keep)
+    if result.missing:
+        logger.info("%sno expiry for %s: does not exist", named, ", ".join(result.missing))
     if not result.tables:
-        logger.info("%sno output table exists yet; no expiry set", named)
         return None
     how = (
         f"{OUTPUT_EXPIRATION_FLAG} {result.days}" if result.overridden
@@ -988,7 +1000,10 @@ def outputs_expire(
 ) -> Iterator[None]:
     """Run the block, then :func:`expire_outputs` on ``fqns``, whether the block
     succeeded or raised: a failed run's tables expire too. The expiry is best
-    effort, so the block's own exception is the one that propagates."""
+    effort, so the block's own exception is the one that propagates.
+
+    On SIGTERM, ``dit run`` calls ``cancel_run`` first and then exits through
+    this block: tables ``cancel_run`` dropped are skipped as missing."""
     try:
         yield
     finally:

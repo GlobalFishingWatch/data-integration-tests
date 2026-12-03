@@ -231,7 +231,7 @@ How snapshots are built: [`framework.md`](framework.md) § 7.
 | What | How | When |
 |---|---|---|
 | A run's jobs and tables | `make dit-cancel RUN_ID=<id>` | A stuck or unwanted run |
-| Output tables | They expire: 7 days when the largest table of a run record is above 1 TiB, else 30 days; `--output-expiration-days N` overrides ([`framework.md`](framework.md) § 6, "Output expiry"). Earlier, nothing expired them. `make dit-cancel` drops the tables a run recorded at once. | Since 2026-12-03 |
+| Output tables | They expire: 7 days when the largest table of a run record is above 1 TiB, else 30 days; `--output-expiration-days N` overrides ([`framework.md`](framework.md) § 6, "Output expiry"). Only in `tech_great_expectations`: a run into a personal scratch dataset gets no expiry from DIT (those datasets usually have their own). Earlier, nothing expired them. `make dit-cancel` drops the tables a run recorded at once. | Since 2026-12-03 |
 | Pinned copies and views | They expire after seven days by default | |
 | Snapshot refs | Never, by design. They are a few bytes in a hidden ref namespace. `make clean-snapshot` exists for secret remediation only. | |
 | Images under `gcr.io/world-fishing-827/dit/` | By hand; there is no cleanup policy ([`conventions.md`](conventions.md) § Cleanup) | |
