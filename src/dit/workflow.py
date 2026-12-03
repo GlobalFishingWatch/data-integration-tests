@@ -971,8 +971,9 @@ def expire_outputs(
     try:
         result = dit_bq.set_output_expiration(unique, days=days)
     except Exception as exc:  # best effort, by contract
-        logger.warning("%scould not set the expiry of %s (%s: %s); %s",
-                       named, ", ".join(unique), type(exc).__name__, exc, keep)
+        logger.warning("%sexpiry step failed as a whole, no table of the record got an "
+                       "expiry (%s: %s): %s; %s",
+                       named, type(exc).__name__, exc, ", ".join(unique), keep)
         return None
     for fqn in result.outside:
         logger.warning(
@@ -980,7 +981,8 @@ def expire_outputs(
             "expiry (it may not be DIT's table)", named, fqn, dit_bq.EXPIRY_DATASET,
         )
     for fqn, error in result.failed:
-        logger.warning("%scould not set the expiry of %s (%s); %s", named, fqn, error, keep)
+        logger.warning("%scould not set the expiry of table %s (%s); the record's other "
+                       "tables are unaffected; %s", named, fqn, error, keep)
     if result.missing:
         logger.info("%sno expiry for %s: does not exist", named, ", ".join(result.missing))
     if not result.tables:

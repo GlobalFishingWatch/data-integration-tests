@@ -276,6 +276,7 @@ def test_the_dit_dataset_is_the_canonical_one():
     "world-fishing-827.scratch_someone_ttl120d.port_visits_sfx_1_bf",  # another dataset
     "other-project.tech_great_expectations.t",                         # another project
     "tech_great_expectations.t",                                       # not project.dataset.table
+    f"{DS}.port_visits_sfx_1_bf$20201231",                            # a partition decorator
 ])
 def test_a_table_outside_the_dit_dataset_is_never_touched(name):
     client = FakeClient(FakeTable(name, num_bytes=1), FakeTable(T("t"), num_bytes=1))
@@ -316,7 +317,7 @@ def test_a_failing_expiry_is_a_warning(monkeypatch, caplog):
     monkeypatch.setattr(dit_bq, "set_output_expiration", refuse)
     with caplog.at_level(logging.WARNING, logger="dit.workflow"):
         assert dit_workflow.expire_outputs(["p.d.a"], label="1_bf") is None
-    assert "1_bf: could not set the expiry of p.d.a" in caplog.text
+    assert "1_bf: expiry step failed as a whole" in caplog.text and "p.d.a" in caplog.text
     assert "tables.update denied" in caplog.text
 
 
@@ -336,7 +337,9 @@ def test_the_log_names_what_got_the_expiry_and_what_did_not(monkeypatch, caplog)
     assert expires == NOW + timedelta(days=30)
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any(outside in m and f"not in {DS}" in m for m in warnings)
-    assert any(T("denied") in m and "no update" in m for m in warnings)
+    assert any(T("denied") in m and "no update" in m and "other tables are unaffected" in m
+               for m in warnings)
+    assert not any("failed as a whole" in m for m in warnings)
     infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
     assert any(m.startswith("2_bfd: outputs expire") and T("ok") in m
                and T("denied") not in m for m in infos)

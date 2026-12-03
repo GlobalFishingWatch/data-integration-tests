@@ -1194,9 +1194,12 @@ class OutputExpiration:
 
 
 def _dataset_of(fqn: str) -> str | None:
-    """``project.dataset`` of a ``project.dataset.table`` name, else ``None``."""
+    """``project.dataset`` of a plain ``project.dataset.table`` name, else
+    ``None``. A table part with ``$`` (a partition decorator, ``t$20201231``)
+    is not a plain table, so it counts as outside and is never touched."""
     parts = fqn.split(".")
-    return f"{parts[0]}.{parts[1]}" if len(parts) == 3 and all(parts) else None
+    plain = len(parts) == 3 and all(parts) and "$" not in parts[2]
+    return f"{parts[0]}.{parts[1]}" if plain else None
 
 
 def _describe_error(exc: Exception) -> str:
@@ -1269,6 +1272,8 @@ def set_output_expiration(
 
     reads = {fqn: read(fqn) for fqn in inside}
     found = {fqn: table for fqn, (table, _) in reads.items() if table is not None}
+    # Only tables whose read succeeded count: a large table that failed its read
+    # can leave the record at 30 days where it would have had 7.
     largest = max(
         (t.num_bytes or 0 for t in found.values() if t.table_type != _VIEW), default=0,
     )
