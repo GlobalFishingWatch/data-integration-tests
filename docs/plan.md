@@ -300,8 +300,8 @@ Five tracks. 1–3 are independent and parallelisable; 4 depends on 2+3; 5 depen
 `dit run workflows/port_visits/ais.py --start <date> --end <date> --suffix <hex> --parallel`:
 1. Runs DIT's overlay image of pipe-anchorages v5.0.1 (`--image-tag` / `--worker-image` name another overlay image).
 2. Runs three pipeline invocations in parallel: `_1_bf`, `_2_bfd`, `_3_bftruncate`.
-3. Compares all three pairs with `dit.compare.compare_tables(..., keys=["visit_id"], view_suffix="")`.
-4. Returns 0 if all three match.
+3. Compares each mode with `1_bf`, two pairs, with `dit.compare.compare_tables(..., keys=["visit_id"], view_suffix="")` (`--compare reference`, the default since 2026-12-03; `--compare all-pairs` compares all three).
+4. Returns 0 if every pair compared matches.
 
 Optional: `--steps` selects the steps to run (default `thin_port_messages,port_visits`), and the modes compare the last selected step's output. `--steps port_visits --thinned-message-table=<FQN>` skips step 1 (`thin_port_messages`) and points step 2 (`port_visits`) at the supplied table. Used when the change under test lives only in step 2 — saves the dominant cost of running the thin step over full AIS data. `--steps thin_port_messages` runs step 1 alone and compares the thinned tables on `(identifier, timestamp)`. `cross_version_ais.py` exposes the same flags at the wrapper level and pins what the selected steps read, so both bindings see byte-identical input (with step 2 alone, a copy of the thinned table over the run's dates, and no `messages_positions`). Before 2026-10-22 the thinned table alone implied skipping step 1; now that has to be explicit.
 
