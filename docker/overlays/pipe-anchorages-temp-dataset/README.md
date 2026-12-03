@@ -6,7 +6,7 @@ Since 2026-11-19 an overlay image is the **default image** of the port-visits wo
 
 **Status (2026-11-25):** the default image is built and self-checked, but no Dataflow job has run on it yet. The images that have run on Dataflow are the two October images below (PIPELINE-4690).
 
-**2026-12-02:** a second patch generation, `temp_dataset_incremental.patch`, for pipe-anchorages PR #184 (incremental port visits). Neither image of that test is built yet; see "The images of the pipe-anchorages PR #184 test" below.
+**2026-12-02:** a second patch generation, `temp_dataset_incremental.patch`, for pipe-anchorages PR #184 (incremental port visits). Both images of that test are pushed since 2026-12-03, and nothing has run on them yet; see "The images of the pipe-anchorages PR #184 test" below.
 
 ## Why it exists
 
@@ -82,9 +82,9 @@ Superseded, broken for Dataflow (patch `21aed7a5` missed `ReadNamedAnchorages`):
 
 The build fails if no patch applies (`git apply --check`), and after building runs `verify_overlay.py --patch <patch>` inside the image. That self-check asserts the variable is honoured, Beam forwards `temp_dataset` to the export source, the source then skips dataset creation, and every patched module imports the helper. Its static half, which needs neither pipe-anchorages nor Beam and also runs in DIT's tests, counts the BigQuery reads of the **whole package** (since 2026-12-02; before, only the two pipelines DIT runs): every `ReadFromBigQuery.from_query` call, per module, must be exactly what the patch covers plus the two reads left alone on purpose, and every covered read must unpack `temp_dataset_kwargs()` in its `read_from_bigquery_kwargs`. A direct call to Beam's `ReadFromBigQuery` or `ReadAllFromBigQuery` fails it too. So a read added upstream, anywhere in the package, fails the build instead of the Dataflow job. It also checks the `pipe-anchorages` console script.
 
-### The images of the pipe-anchorages PR #184 test (not built)
+### The images of the pipe-anchorages PR #184 test (pushed 2026-12-03)
 
-The incremental port-visits test (`workflows/port_visits/README.md` § "Incremental port visits") needs two images that do not exist yet. Building and pushing them needs the owner's go-ahead. With a pipe-anchorages checkout that holds both commits (the PR head after `git fetch origin pull/184/head:refs/remotes/origin/pr-184`):
+The incremental port-visits test (`workflows/port_visits/README.md` § "Incremental port visits") needs two images. Both are in the registry since 2026-12-03 (digests below, read with `gcloud container images describe`); no Dataflow job has run on them yet. They were built with these commands, from a pipe-anchorages checkout that holds both commits (the PR head after `git fetch origin pull/184/head:refs/remotes/origin/pr-184`):
 
 ```bash
 cd docker/overlays/pipe-anchorages-temp-dataset
@@ -94,12 +94,12 @@ CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT= ./build.sh "$PROJECTS/anchorages_pipe
 CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT= ./build.sh "$PROJECTS/anchorages_pipeline" cd3f9b0 pr184 --push
 ```
 
-Expected images (the tag is `<label>-<commit7>-temp-dataset-<patch8>`, so it is known before the build):
+The images (the tag is `<label>-<commit7>-temp-dataset-<patch8>`, so it was known before the build):
 
-| side | commit | patch | image |
-|---|---|---|---|
-| base | main a9a9d4c (v5.1.1) | `temp_dataset.patch` | `gcr.io/world-fishing-827/dit/pipe-anchorages:v5.1.1-a9a9d4c-temp-dataset-905dc761` |
-| head | PR #184 cd3f9b0 | `temp_dataset_incremental.patch` | `gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-cd3f9b0-temp-dataset-0ba56e19` |
+| side | commit | patch | image | digest |
+|---|---|---|---|---|
+| base | main a9a9d4c (v5.1.1) | `temp_dataset.patch` | `gcr.io/world-fishing-827/dit/pipe-anchorages:v5.1.1-a9a9d4c-temp-dataset-905dc761` | `sha256:8b4f231d4c0452b309122a8050e2d30d0c191933c73aa80c13eba6d0ac5d2b06` |
+| head | PR #184 cd3f9b0 | `temp_dataset_incremental.patch` | `gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-cd3f9b0-temp-dataset-0ba56e19` | `sha256:83fbff28b6d146290aec20f7da38b91903185c3bce6c847d804f7e01d98d4985` |
 
 The head's tag names its commit, which is how `workflows/port_visits/ais.py` knows the image holds `--incremental` (`INCREMENTAL_COMMITS`). Both build with their own Dockerfile (Beam 2.78, Python 3.13 since pipe-anchorages v5.1.0). A later head of the PR needs a new image, its commit added to `INCREMENTAL_COMMITS` (or `--assume-incremental-support`), and possibly a new patch generation if its read sites move.
 

@@ -22,6 +22,7 @@ from dit.bq import (
     SourceWindow,
     all_rows_predicate,
     check_time_travel,
+    derived_source_fqn,
     derived_source_into_experiment,
     format_pin_stamp,
     parse_pin_stamp,
@@ -456,6 +457,26 @@ def test_derived_source_into_experiment_default_view_and_expiration() -> None:
     assert "WHERE DATE(timestamp) NOT BETWEEN '2020-08-25' AND '2020-08-26'" in sql
     # Default 7-day expiration -> 2026-06-15T12:00:00+00:00
     assert 'OPTIONS(expiration_timestamp=TIMESTAMP("2026-06-15T12:00:00+00:00"))' in sql
+
+
+@pytest.mark.parametrize("project", ["world-fishing-827", "gfw-int-vms-v3"])
+def test_derived_source_fqn_names_what_derived_source_into_experiment_creates(project) -> None:
+    """The pure name helper (a run record lists the view before it exists)
+    agrees with the helper that creates it, sanitisation included."""
+    client = _make_client_mock()
+    with patch("google.cloud.bigquery.Client", return_value=client):
+        created = derived_source_into_experiment(
+            "p.d.port_visits_state_sfx_2_bfd_inc", experiment_id="pr-184",
+            role="state-20201231", where_clause="TRUE", project=project,
+        )
+    named = derived_source_fqn(
+        "p.d.port_visits_state_sfx_2_bfd_inc", experiment_id="pr-184",
+        role="state-20201231", project=project,
+    )
+    assert named == created == (
+        f"{project}.tech_great_expectations."
+        "dit_exp_pr_184_state_20201231_port_visits_state_sfx_2_bfd_inc"
+    )
 
 
 def test_derived_source_into_experiment_materialise_true_emits_create_table() -> None:

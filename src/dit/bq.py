@@ -386,6 +386,21 @@ def snapshot_into_experiment(
     return dest_table
 
 
+def derived_source_fqn(
+    source_table: str,
+    *,
+    experiment_id: str,
+    role: str,
+    project: str = DEFAULT_PROJECT,
+) -> str:
+    """Dest FQN :func:`derived_source_into_experiment` creates for these
+    arguments. Pure: a caller can name the view before it exists, e.g. to
+    list it among a run record's outputs."""
+    return _experiment_table_fqn(
+        source_table, experiment_id=experiment_id, role=role, project=project,
+    )
+
+
 def derived_source_into_experiment(
     source_table: str,
     *,
@@ -446,7 +461,7 @@ def derived_source_into_experiment(
     the cross-org dodge path (e.g. when both source and dest must live in
     the same org for downstream consumers).
     """
-    dest_table = _experiment_table_fqn(
+    dest_table = derived_source_fqn(
         source_table, experiment_id=experiment_id, role=role, project=project,
     )
     expiration = _utc_now() + timedelta(days=expiration_days)

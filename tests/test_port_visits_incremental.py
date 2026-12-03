@@ -533,8 +533,12 @@ def test_only_plain_variants_read_the_cache_and_state_tables_are_recorded() -> N
 
     assert plain["use_cache"] is True and inc["use_cache"] is False and base["use_cache"] is False
     assert inc["output_fqn"].endswith("port_visits_sfx_2_bfd_inc")
+    # The state table, then the view of the last day the state comparison reads.
     assert [t.rsplit(".", 1)[1] for t in inc["extra_output_tables"]] == [
-        "port_visits_state_sfx_2_bfd_inc"]
+        "port_visits_state_sfx_2_bfd_inc",
+        "dit_exp_pin01_state_20201231_port_visits_state_sfx_2_bfd_inc"]
+    assert inc["extra_output_tables"][1].startswith("world-fishing-827.tech_great_expectations.")
+    assert plain["extra_output_tables"] == () and base["extra_output_tables"] == ()
     assert inc["cache_key"].params["visits"] == "incremental"
     assert base["cache_key"].params["base_image"] == BASE
     assert "visits" not in plain["cache_key"].params
@@ -542,35 +546,104 @@ def test_only_plain_variants_read_the_cache_and_state_tables_are_recorded() -> N
         mod.canonical_params_dict(_args(), mod.MODE_BF))
 
 
+def test_a_lone_state_writer_records_no_view_and_creates_none() -> None:
+    """With one variant writing state there is no state comparison, so no view."""
+    args = _args("--steps", "port_visits", "--thin-once", "--modes", "1_bf,1_bf:full-state",
+                 *IMAGES[:4])
+    assert [t.rsplit(".", 1)[1] for t in _cache_kwargs(args, "1_bf:full-state")[
+        "extra_output_tables"]] == ["port_visits_state_sfx_1_bf_fs"]
+    with (
+        patch.object(mod.dit_docker, "run", return_value=0),
+        patch.object(mod.dit_bq, "derived_source_into_experiment") as derive,
+    ):
+        mod.execute_variant(args, "sfx", variant=_variant("1_bf:full-state"))
+    derive.assert_not_called()
+
+
+def test_a_compared_variant_creates_its_view_after_its_jobs() -> None:
+    args = _args(*PR184)
+    order = []
+    with (
+        patch.object(mod.dit_docker, "run",
+                     side_effect=lambda image, argv, **k: order.append("job") or 0),
+        patch.object(mod.dit_bq, "derived_source_into_experiment",
+                     side_effect=lambda source, **k: order.append(("view", source, k))
+                     or "v"),
+    ):
+        mod.execute_variant(args, "sfx", variant=_variant("2_bfd:incremental"))
+    *jobs, (_, source, kwargs) = order
+    assert jobs == ["job"] * 4
+    assert source.endswith("port_visits_state_sfx_2_bfd_inc")
+    assert (kwargs["role"], kwargs["where_clause"]) == (
+        "state_20201231", "as_of_date = '2020-12-31'")
+    # The view it creates is the one its record lists.
+    assert mod.dit_bq.derived_source_fqn(
+        source, experiment_id=kwargs["experiment_id"], role=kwargs["role"],
+        project=kwargs["project"],
+    ) == mod._state_view(args, "sfx", _variant("2_bfd:incremental"))
+
+
+def test_a_failed_job_creates_no_view() -> None:
+    args = _args(*PR184)
+    with (
+        patch.object(mod.dit_docker, "run", return_value=1),
+        patch.object(mod.dit_bq, "derived_source_into_experiment") as derive,
+        pytest.raises(SystemExit),
+    ):
+        mod.execute_variant(args, "sfx", variant=_variant("1_bf:incremental"))
+    derive.assert_not_called()
+
+
 # --------------------------------------------------------------------------
 # the state comparison
 # --------------------------------------------------------------------------
 
 def test_state_is_compared_among_head_variants_through_views_of_the_last_day() -> None:
+    """In a run the variants created their views (``execute_variant``), so the
+    comparison names them and creates nothing."""
     args = _args(*PR184, "--compare", "reference")
-    views, compared = [], []
+    compared = []
     with (
-        patch.object(mod.dit_bq, "derived_source_into_experiment",
-                     side_effect=lambda source, **k: views.append((source, k)) or f"v.{source}"),
+        patch.object(mod.dit_bq, "derived_source_into_experiment") as derive,
         patch.object(mod.dit_compare, "compare_tables",
                      side_effect=lambda a, b, **k: compared.append((a, b, k["keys"])) or 0),
     ):
         verdicts = mod.compare_state(args, "sfx")
 
+    derive.assert_not_called()
     assert verdicts == {
         ("1_bf:full-state", "1_bf:incremental"): "IDENTICAL",
         ("1_bf:full-state", "2_bfd:incremental"): "IDENTICAL",
         ("1_bf:full-state", "7_bfdrerun:incremental"): "IDENTICAL",
     }
+    view = "world-fishing-827.tech_great_expectations.dit_exp_pin01_state_20201231_" \
+           "port_visits_state_sfx_"
+    assert [(a.removeprefix(view), b.removeprefix(view)) for a, b, _ in compared] == [
+        ("1_bf_fs", "1_bf_inc"), ("1_bf_fs", "2_bfd_inc"), ("1_bf_fs", "7_bfdrerun_inc")]
+    assert {keys for *_, keys in compared} == {mod.STATE_COMPARE_KEYS}
+
+
+def test_a_compare_only_run_creates_the_missing_views_outside_any_record(output_expiry) -> None:
+    """``--skip-pipelines`` compares an earlier run's tables: the views are
+    created if missing, with the derived-view helper's own expiry, and no
+    output expiry is set."""
+    args = _args(*PR184, "--skip-pipelines", "--suffix", "sfx")
+    views = []
+    with (
+        patch.object(mod.dit_bq, "derived_source_into_experiment",
+                     side_effect=lambda source, **k: views.append((source, k)) or f"v.{source}"),
+        patch.object(mod.dit_compare, "compare_tables", return_value=0) as compare,
+    ):
+        mod.compare_state(args, "sfx")
+
     assert [s.rsplit(".", 1)[1] for s, _ in views] == [
         "port_visits_state_sfx_1_bf_fs", "port_visits_state_sfx_1_bf_inc",
         "port_visits_state_sfx_2_bfd_inc", "port_visits_state_sfx_7_bfdrerun_inc"]
     assert {(k["role"], k["where_clause"]) for _, k in views} == {
         ("state_20201231", "as_of_date = '2020-12-31'")}
-    assert [(a.split("_sfx_")[1], b.split("_sfx_")[1]) for a, b, _ in compared] == [
-        ("1_bf_fs", "1_bf_inc"), ("1_bf_fs", "2_bfd_inc"), ("1_bf_fs", "7_bfdrerun_inc")]
-    assert all(a.startswith("v.") and b.startswith("v.") for a, b, _ in compared)
-    assert {keys for *_, keys in compared} == {mod.STATE_COMPARE_KEYS}
+    assert all("expiration_days" not in k for _, k in views)
+    assert all(call.args[0].startswith("v.") for call in compare.call_args_list)
+    assert output_expiry == []
 
 
 def test_no_state_comparison_without_two_writers() -> None:
@@ -706,3 +779,79 @@ def test_the_pr_184_run_in_order(caplog) -> None:
     assert len(inputs) == 1 and inputs.pop().endswith("_input")
     # 5 visits comparisons with the reference, 3 state comparisons.
     assert compare.call_count == 8
+
+
+# --------------------------------------------------------------------------
+# output expiry: one per run record, never on a pinned copy
+# --------------------------------------------------------------------------
+
+def _run_main_with_the_real_cache_wrapper(cli: list[str], views: list[str]) -> int:
+    """main() with the real ``run_with_cache``; the cache table, docker,
+    BigQuery and the comparison are patched. ``views`` collects the views
+    created."""
+    def derive(source, **kwargs):
+        name = mod.dit_bq.derived_source_fqn(
+            source, experiment_id=kwargs["experiment_id"], role=kwargs["role"],
+            project=kwargs["project"])
+        views.append(name)
+        return name
+
+    with (
+        patch.object(dit_workflow, "resolve_pipeline_commit", return_value=("cd3f9b0", True)),
+        patch.object(dit_workflow, "snapshot_parent", return_value=None),
+        patch.object(dit_workflow, "dit_commit", return_value="ditsha0"),
+        patch.object(dit_workflow, "resolve_worker_image_to_digest", side_effect=lambda i: i),
+        patch.object(mod, "resolve_worker_image_to_digest", side_effect=lambda i: i),
+        patch.object(dit_workflow, "read_cache", return_value=None),
+        patch.object(dit_workflow, "expires_at_for",
+                     return_value=datetime(2027, 1, 1, tzinfo=timezone.utc)),
+        patch.object(dit_workflow, "write_cache"),
+        patch.object(mod.dit_docker, "run", return_value=0),
+        patch.object(mod.dit_bq, "nonempty_tables", return_value=[]),
+        patch.object(mod.dit_bq, "pin_source_into_experiment",
+                     return_value="world-fishing-827.tech_great_expectations.pinned_copy"),
+        patch.object(mod.dit_bq, "derived_source_into_experiment", side_effect=derive),
+        patch.object(mod.dit_compare, "compare_tables", return_value=0),
+    ):
+        return mod.main(cli)
+
+
+def test_every_output_of_the_pr_184_run_expires_with_its_record(output_expiry) -> None:
+    """One expiry per run record, over all its outputs: the ``--thin-once`` table
+    alone; each variant's visits table, plus, where the state is compared, its
+    state table and its view of the last day. ``--output-expiration-days``
+    reaches every record, the ``--thin-once`` job's included."""
+    views: list[str] = []
+    assert _run_main_with_the_real_cache_wrapper(
+        [*PR184, "--experiment-id", "pr184", "--output-expiration-days", "4"], views) == 0
+
+    assert {days for _, days in output_expiry} == {4}
+    names = [tuple(fqn.rsplit(".", 1)[1] for fqn in fqns) for fqns, _ in output_expiry]
+    (thin_once,), *records = names
+    suffix = thin_once.removeprefix("port_events_").removesuffix("_input")
+    state = f"dit_exp_pr184_state_20201231_port_visits_state_{suffix}_"
+    assert records == [
+        (f"port_visits_{suffix}_1_bf_base",),
+        (f"port_visits_{suffix}_1_bf",),
+        *[(f"port_visits_{suffix}_{tag}", f"port_visits_state_{suffix}_{tag}", f"{state}{tag}")
+          for tag in ("1_bf_fs", "1_bf_inc", "2_bfd_inc", "7_bfdrerun_inc")],
+    ]
+    # The views the variants created are the ones their records expire.
+    assert sorted(views) == sorted(fqns[2] for fqns, _ in output_expiry[3:])
+    assert all(fqn.startswith("world-fishing-827.tech_great_expectations.")
+               for fqns, _ in output_expiry for fqn in fqns)
+
+
+def test_a_pinned_copy_never_gets_the_output_expiry(output_expiry) -> None:
+    """A variant run pins ``--thinned-message-table`` by copy; the copy keeps its
+    own ``--pin-expiration-days`` and is in no record."""
+    views: list[str] = []
+    cli = ["--steps", "port_visits", "--thinned-message-table", "p.d.raw_port_events",
+           "--modes", "1_bf,1_bf:full-state,1_bf:incremental", *IMAGES[:4],
+           "--experiment-id", "pr184"]
+    assert _run_main_with_the_real_cache_wrapper(cli, views) == 0
+
+    expired = [fqn for fqns, _ in output_expiry for fqn in fqns]
+    assert len(output_expiry) == 3 and len(views) == 2
+    assert "world-fishing-827.tech_great_expectations.pinned_copy" not in expired
+    assert all(days is None for _, days in output_expiry)

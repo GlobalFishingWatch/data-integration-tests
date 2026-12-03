@@ -123,7 +123,13 @@ Step 2's input when no variant runs step 1 (``--steps port_visits``):
   run over hours.
 
 Only plain variants read the run cache; the others write their rows (with
-the state table) for cleanup only. The incremental step is declared
+the state table and, when the state is compared, the view of the last day)
+for cleanup only. Every output is in a run record: a variant's visits,
+thinned and state tables and its view in the variant's, the ``--thin-once``
+table in its own. Each record's outputs get one expiry when it is done
+(``dit.workflow.run_with_cache``; ``--output-expiration-days``). The pinned
+copy of ``--thinned-message-table`` is in no record and keeps its own
+``--pin-expiration-days``. The incremental step is declared
 sequential in ``workflows/port_visits/orchestration.py``
 (``port_visits[incremental]``, claimed by the PR).
 
@@ -1435,8 +1441,16 @@ def execute_bfdrerun(args: argparse.Namespace, suffix: str) -> None:
 
 
 def execute_variant(args: argparse.Namespace, suffix: str, *, variant: Variant) -> None:
-    """Run a sequential variant that is not plain: its mode's slices in order."""
+    """Run a sequential variant that is not plain: its mode's slices in order.
+
+    A variant whose state is compared (:func:`compared_state_variants`) then
+    creates its view of the window's last day (:func:`_create_state_view`).
+    The view is one of the variant's run-record outputs (:func:`_run_with_cache`),
+    so it gets the record's expiry with the variant's tables and ``make
+    dit-cancel`` drops it with them. A failed job raises before the view."""
     _run_in_order(args, suffix, variant.mode, variant)
+    if variant in compared_state_variants(args.variants):
+        _create_state_view(args, suffix, variant)
 
 
 class ParallelSlicesFailed(Exception):
@@ -1666,10 +1680,15 @@ def _run_with_cache(
     ``--thinned-message-table``, never a cleanup target).
 
     ``variant`` (default: the plain variant of ``mode``) names the tables. A
-    variant that writes state records its state table too. Only plain variants
-    read the cache: the others hand back more tables than the cache returns
-    (the state table), or run another image (``@base``). Their rows are still
-    written, for cleanup, under keys no plain variant can hit.
+    variant that writes state records its state table too, and, when its state
+    is compared, its view of the window's last day (:func:`_state_view`, created
+    by :func:`execute_variant`). So every output of the variant is one record:
+    one expiry for all of them (``run_with_cache``, by the largest table, or
+    ``--output-expiration-days``), and ``make dit-cancel`` drops all of them.
+    Only plain variants read the cache: the others hand back more tables than
+    the cache returns (the state table), or run another image (``@base``).
+    Their rows are still written, for cleanup, under keys no plain variant can
+    hit.
     """
     variant = variant or Variant(mode)
     cache_key = _build_cache_key(args, mode, variant)
@@ -1678,6 +1697,8 @@ def _run_with_cache(
         *((_thinned_table(args, suffix, variant.tag),)
           if list(args.steps) == list(SELECTABLE_STEPS) else ()),
         *((_state_table(args, suffix, variant.tag),) if variant.writes_state else ()),
+        *((_state_view(args, suffix, variant),)
+          if variant in compared_state_variants(getattr(args, "variants", ())) else ()),
     )
     return dit_workflow.run_with_cache(
         execute_fn,
@@ -1768,10 +1789,47 @@ def state_variants(variants: Sequence[Variant]) -> list[Variant]:
     return [v for v in variants if v.writes_state and v.mode in SEQUENTIAL_MODES]
 
 
+def compared_state_variants(variants: Sequence[Variant]) -> list[Variant]:
+    """The variants whose state is compared: :func:`state_variants` when there
+    are at least two, else none (one has nothing to be compared with)."""
+    writers = state_variants(variants)
+    return writers if len(writers) > 1 else []
+
+
 def _state_view_role(end: date) -> str:
     """Role of the views of the last day, in their names: ``state_<YYYYMMDD>``,
     so a view of another day never shares a name with this one."""
     return f"state_{end:%Y%m%d}"
+
+
+def _state_view(args: argparse.Namespace, suffix: str, variant: Variant) -> str:
+    """Name of ``variant``'s view of the window's last day, in
+    ``tech_great_expectations``. Pure (``dit.bq.derived_source_fqn``)."""
+    return dit_bq.derived_source_fqn(
+        _state_table(args, suffix, variant.tag),
+        experiment_id=args.experiment_id,
+        role=_state_view_role(_parse_date(args.end)),
+        project=PROJECT,
+    )
+
+
+def _create_state_view(args: argparse.Namespace, suffix: str, variant: Variant) -> str:
+    """Create ``variant``'s view of the window's last day if it does not exist
+    (``dit.bq.derived_source_into_experiment``: ``CREATE VIEW IF NOT EXISTS``,
+    filtering the state table's partition column, which it requires) and
+    return its name, :func:`_state_view`.
+
+    The view is created with the helper's own 7-day expiration. In a run it is
+    one of the variant's record outputs, so the record's expiry replaces that
+    once the variant is done (:func:`execute_variant`)."""
+    end = _parse_date(args.end)
+    return dit_bq.derived_source_into_experiment(
+        _state_table(args, suffix, variant.tag),
+        experiment_id=args.experiment_id,
+        role=_state_view_role(end),
+        where_clause=f"as_of_date = '{end.isoformat()}'",
+        project=PROJECT,
+    )
 
 
 #: A comparison's verdict, from ``dit.compare.compare_tables``'s return value:
@@ -1824,32 +1882,30 @@ def compare_state(args: argparse.Namespace, suffix: str) -> StateVerdicts:
 
     A multi-job variant's state table holds the last day of each of its jobs;
     only the window's last day is the same for every variant, so each table is
-    read through a view of that day (``dit.bq.derived_source_into_experiment``:
-    ``CREATE VIEW IF NOT EXISTS`` in ``tech_great_expectations``, 7-day
-    expiration). The view filters the partition column, which the state table
-    requires (``require_partition_filter``).
+    read through a view of that day (:func:`_state_view`). The view filters the
+    partition column, which the state table requires
+    (``require_partition_filter``).
+
+    In a run each variant created its own view, as one of its record's outputs
+    (:func:`execute_variant`), so nothing is created here. With
+    ``--skip-pipelines`` (an earlier run's tables) a missing view is created
+    here (:func:`_create_state_view`); it belongs to no record and keeps the
+    derived-view helper's own 7 days, like a pinned copy.
 
     The base side writes no state, so the plain full variants and the base are
     compared on visits only. See ``STATE_COMPARE_CAVEAT`` for how far a state
     verdict goes.
     """
-    writers = state_variants(args.variants)
-    if len(writers) < 2:
-        if writers:
+    writers = compared_state_variants(args.variants)
+    if not writers:
+        lone = state_variants(args.variants)
+        if lone:
             logger.info("only one variant writes state (%s): no state comparison",
-                        writers[0].label)
+                        lone[0].label)
         return {}
     end = _parse_date(args.end)
-    views = {
-        variant.label: dit_bq.derived_source_into_experiment(
-            _state_table(args, suffix, variant.tag),
-            experiment_id=args.experiment_id,
-            role=_state_view_role(end),
-            where_clause=f"as_of_date = '{end.isoformat()}'",
-            project=PROJECT,
-        )
-        for variant in writers
-    }
+    view_of = _create_state_view if args.skip_pipelines else _state_view
+    views = {variant.label: view_of(args, suffix, variant) for variant in writers}
     logger.info("state of %s compared on %s (%s); caveat: %s", end,
                 ",".join(STATE_COMPARE_KEYS), args.compare, STATE_COMPARE_CAVEAT)
     verdicts: StateVerdicts = {}
@@ -1988,7 +2044,11 @@ def execute_thin_once(args: argparse.Namespace, suffix: str) -> None:
 
 
 def _thin_once(args: argparse.Namespace, suffix: str) -> str:
-    """Run (or reuse from the run cache) the ``--thin-once`` job; returns its table."""
+    """Run (or reuse from the run cache) the ``--thin-once`` job; returns its table.
+
+    The table is its own run record, so ``run_with_cache`` gives it its expiry
+    once the job is done (the variants only read it), with
+    ``--output-expiration-days`` passed on as for every variant."""
     key = CacheKey(
         pipeline_commit=args.commit_sha,
         worker_image_digest=args.worker_image_digest,
@@ -2006,6 +2066,7 @@ def _thin_once(args: argparse.Namespace, suffix: str) -> str:
         execute_kwargs={"args": args, "suffix": suffix},
         log_label=f"{STEP_THIN} (--thin-once)",
         use_cache=not args.no_cache,
+        output_expiration_days=getattr(args, "output_expiration_days", None),
     )
 
 

@@ -23,7 +23,7 @@ Port visits is the generation half of the port-visit events. The product step (`
 | Production, VMS v5 DAGs | v5.0.1 | same | [`docs/composer-snapshots-2026-10.md`](../../docs/composer-snapshots-2026-10.md) § 6, read 2026-11-19 |
 | Production, AIS v3 and VMS v3 DAGs | v4.6.4 | old v4 CLI (`thin_port_messages` / `port_visits`) | same, read 2026-11-19 |
 | **DIT default** | **v5.0.1**, as DIT's temp-dataset overlay image | v5 CLI only | `ais.DEFAULT_PIPELINE_VERSION`, `ais.DEFAULT_OVERLAY_IMAGE` |
-| PR #184 test (not built) | head cd3f9b0 against its base main a9a9d4c (v5.1.1), both as overlay images | v5 CLI, plus the PR's `--incremental` and state flags on the head | § "Incremental port visits" below |
+| PR #184 test (images pushed, not run) | head cd3f9b0 against its base main a9a9d4c (v5.1.1), both as overlay images | v5 CLI, plus the PR's `--incremental` and state flags on the head | § "Incremental port visits" below |
 
 DIT dropped the v4 CLI and the `--pipeline-cli` switch on 2026-11-19. Passing `--pipeline-cli` now fails with the reason.
 
@@ -149,7 +149,7 @@ The default window is `2020-01-01` to `2020-12-31`. `--start` and `--end` are **
 
 Every mode except `6_parallel` goes through the run cache. The key holds the pipeline commit, the worker-image digest, the submitter-image digest, this file's sha1 and the mode's output-affecting parameters: dates, the resolved source tables of the selected steps, named anchorages, `tail_days` for the daily modes, the steps when not both. `--no-cache` recomputes (for a determinism rerun) and still records the run.
 
-Only the plain variants (the head's `full`, below) read the cache. The others write their rows, with their state tables, for cleanup only; their keys hold the visits value, the side and the base image, so no plain variant can hit them. The `--thin-once` job shares its key with `--steps thin_port_messages --modes 1_bf`, which runs the same job.
+Only the plain variants (the head's `full`, below) read the cache. The others write their rows, with their state tables and their views of the last day, for cleanup only; their keys hold the visits value, the side and the base image, so no plain variant can hit them. The `--thin-once` job shares its key with `--steps thin_port_messages --modes 1_bf`, which runs the same job.
 
 ## Incremental port visits (pipe-anchorages PR #184)
 
@@ -190,7 +190,7 @@ The test runs step 2 alone (`--steps port_visits`), so the inputs are the same f
 ### What is compared
 
 - **Visits** of every sequential variant, on `visit_id`. `--compare reference`, the default since 2026-12-03 (owner decision, as in the segmenter), compares each with the first selected (the reference, `1_bf:full@base` when selected); a run of the default modes compares `1_bf` with `2_bfd` and with `3_bftruncate`, two pairs. `--compare all-pairs` compares every pair, three for the default modes, as the workflow did until then; it tells which of two non-reference variants moved. The verdict is the same either way.
-- **State** of the window's last day, on `(ssvid, vessel_id, as_of_date)`, among the variants that write it (head only: the base has no state). Each state table holds the last day of each of its jobs, so it is read through a view of `as_of_date = --end` (`dit.bq.derived_source_into_experiment`, a view in `tech_great_expectations` with a 7-day expiry). The key is unique by construction, read from the PR: one state row per `(ssvid, vessel_id)` key per run, every row of a run dated `end_date - 1`, and the run deletes that day first.
+- **State** of the window's last day, on `(ssvid, vessel_id, as_of_date)`, among the variants that write it (head only: the base has no state). Each state table holds the last day of each of its jobs, so it is read through a view of `as_of_date = --end` (`dit.bq.derived_source_into_experiment`, a view in `tech_great_expectations`). Each compared variant creates its own view after its last job, and the view is one of the variant's run-record outputs: it expires with the variant's tables and `make dit-cancel` drops it. A compare-only run (`--skip-pipelines`) creates a missing view with a 7-day expiry, in no record. The key is unique by construction, read from the PR: one state row per `(ssvid, vessel_id)` key per run, every row of a run dated `end_date - 1`, and the run deletes that day first.
 - **A state verdict is weaker evidence than a visits verdict, and does not cover the open visits.** Read in table-check v0.3.1 (`backend/schema.py`, the version `requirements.txt` pins), not run:
   - `open_visits` is a REPEATED RECORD whose rows hold a REPEATED `events` record. table-check classifies an array whose element has a REPEATED child as unsupported and leaves the column out of the comparison, with a warning. So a state IDENTICAL says nothing about the open visits.
   - `active_port` is a nullable RECORD of three scalars since the PR head cd3f9b0 (three nullable columns at 2bc6bde). table-check flattens a non-repeated RECORD to `active_port.s2id`, `.lat` and `.lon` and compares each NULL-safe; the sub-fields' REQUIRED mode does not enter its query.
@@ -201,7 +201,7 @@ The test runs step 2 alone (`--steps port_visits`), so the inputs are the same f
 
 ### Running the PR #184 test
 
-The two overlay images are not built yet; building them needs the owner's go-ahead. Commands and expected tags: [`docker/overlays/pipe-anchorages-temp-dataset/README.md`](../../docker/overlays/pipe-anchorages-temp-dataset/README.md) § "The images of the pipe-anchorages PR #184 test".
+The two overlay images are built and pushed (2026-12-03; digests and build commands: [`docker/overlays/pipe-anchorages-temp-dataset/README.md`](../../docker/overlays/pipe-anchorages-temp-dataset/README.md) § "The images of the pipe-anchorages PR #184 test"). The run itself needs the owner's go-ahead.
 
 ```bash
 DIT=<path to this repository>
@@ -236,7 +236,7 @@ dit run "$DIT/workflows/port_visits/ais.py" \
 | `2_bfd:incremental` | head | backfill, then day by day from the state: the hand-over |
 | `7_bfdrerun:incremental` | head | the same, then the three days again in order: the delete hook and idempotent reruns |
 
-The run starts with the `--thin-once` job, then the six variants (`--parallel` runs the variants side by side; each variant's jobs run in order). It writes 6 visits tables, 4 state tables and 4 views of the last day, compares visits 5 times and state 3 times.
+The run starts with the `--thin-once` job, then the six variants (`--parallel` runs the variants side by side; each variant's jobs run in order). It writes 6 visits tables, 4 state tables and 4 views of the last day, compares visits 5 times and state 3 times. Each output expires with its run record (30 days on the staging cohort; `--output-expiration-days N` to change it): the `--thin-once` table on its own, each variant's tables and view together.
 
 **Cost** (estimate, not measured): 16 Dataflow jobs on the staging cohort, each a few minutes on one to a few workers, plus about 4.4 GB of BigQuery reads for the input; roughly USD 1 to 3 at list prices with e2-standard-2, more with the production-mirrored defaults (e2-custom-4-10496 for step 1, which the `--thin-once` job runs on, and e2-custom-4-10752 for step 2). Basis: Dataflow list prices and the staging job durations measured for the segmenter (build `4bb84ec0`: about five minutes per one-day job, most of it worker start and stop); no port-visits staging run has a measured cost.
 
@@ -369,7 +369,7 @@ The October runs predate v5.0.1 and used the October overlay images; the 2026-11
 
 - no production-baseline run since production moved to v5.0.1;
 - `6_parallel` has never run (code and tests only, 2026-11-24);
-- the incremental port-visits test of pipe-anchorages PR #184 (code, tests and a dry run only, 2026-12-02; its images are not built).
+- the incremental port-visits test of pipe-anchorages PR #184 (code, tests and a dry run only, 2026-12-02; its two images are built and pushed since 2026-12-03, and nothing has run on them).
 
 ## Known limits and open items
 
