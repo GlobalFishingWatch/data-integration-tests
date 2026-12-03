@@ -222,6 +222,13 @@ class ProductionTarget:
     deployed_version: str
     worker_machine_type: str
     disk_size_gb: int
+    #: The first day (UTC) on which a production job is taken to have read
+    #: ``segment_info_table``, and the table production read before it. A
+    #: baseline for a job that started earlier is refused
+    #: (:func:`segment_info_cutover_problem`): it would pin another lineage
+    #: than production read. ``None``: no cutover.
+    segment_info_since: Optional[date] = None
+    segment_info_before: Optional[str] = None
 
     def job_name(self, production_date: date) -> str:
         return f"{self.job_name_prefix}{production_date:%Y%m%d}"
@@ -250,6 +257,12 @@ class ProductionTarget:
 #:   2026-12-03: the datalake table was created 2026-12-01 and last modified
 #:   2026-12-03; the v3 table was last modified 2026-12-01. Which table
 #:   production's port-visits jobs read was not checked in the job history.
+#:   ``segment_info_since`` is 2026-12-02, the first whole day after the PR
+#:   merged (2026-12-01 19:55 UTC). The datalake table was created at 17:32
+#:   UTC that day: a job that started earlier that day cannot have read it,
+#:   and one that started later may have run before the change was deployed,
+#:   so every job of 2026-12-01 is refused. When the change was deployed was
+#:   not read; a job of 2026-12-02 is taken to have read the datalake table.
 #: * Worker sizing: core.ais.v5 gives port visits ``DataVolume.MEDIUM``, so
 #:   PortVisitsTaskConfig.machine_types[MEDIUM], e2-custom-4-10752 (composer PR
 #:   #3172; the rendered snapshot tests/render_dags/snapshots/core_ais_v5.py,
@@ -274,9 +287,37 @@ PRODUCTION_TARGETS = {
             deployed_version="pipe-anchorages v5.0.1",
             worker_machine_type="e2-custom-4-10752",
             disk_size_gb=50,
+            segment_info_since=date(2026, 12, 2),
+            segment_info_before="global-fishing-watch.pipe_ais_v3_published.segment_info",
         ),
     )
 }
+
+
+def segment_info_cutover_problem(
+    target: ProductionTarget, inputs_as_of: datetime,
+) -> Optional[str]:
+    """Why a baseline of the production job that read its inputs at
+    ``inputs_as_of`` cannot use ``target``, or ``None``. Pure.
+
+    The target names the ``segment_info`` table production reads since
+    ``target.segment_info_since``; a job that started earlier read
+    ``target.segment_info_before``. Pinning the newer table as of the earlier
+    moment would be another lineage than production's, or a time-travel read
+    from before the table existed."""
+    since = target.segment_info_since
+    started = inputs_as_of.astimezone(timezone.utc)
+    if since is None or started.date() >= since:
+        return None
+    return (
+        f"error: production's job started at {started.isoformat()}, before "
+        f"{since.isoformat()}, when target {target.name} starts reading segment_info "
+        f"from {target.segment_info_table}. Production read "
+        f"{target.segment_info_before or 'another table'} until then, so a baseline of "
+        f"this job would not pin the lineage production read. Pick a --production-date "
+        f"whose job started on or after {since.isoformat()}; no target describes the "
+        f"earlier lineage."
+    )
 
 
 # --------------------------------------------------------------------------
@@ -773,6 +814,11 @@ def _pin_production(args: argparse.Namespace, target: ProductionTarget) -> _Pinn
     the job's end, as time-travel views (no copies), after checking both stay
     readable for the run and that no input changed during production's run."""
     inputs_as_of, output_as_of = _production_times(args, target)
+    # Before any time-travel check or pin: a job from before the target's
+    # segment_info cutover read another table.
+    problem = segment_info_cutover_problem(target, inputs_as_of)
+    if problem:
+        raise SystemExit(problem)
     specs = [
         dataclasses.replace(spec, role=_PRODUCTION_INPUT_ROLE) for spec in _pin_specs(args)
     ]

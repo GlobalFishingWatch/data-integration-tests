@@ -188,6 +188,16 @@ def _describe_date(value: composer.Templated) -> str:
     return "derived from the run's interval" if "{" in value.text else ""
 
 
+#: ``ProductionTarget`` fields with no counterpart in the rendered DAG, and why.
+#: Every other field is checked (a test holds the two lists together).
+UNCHECKED_TARGET_FIELDS = {
+    "name": "DIT's own name for the target",
+    "segment_info_since": "history: when production started reading segment_info_table; "
+                          "a snapshot shows one run, not when its configuration changed",
+    "segment_info_before": "history: the segment_info table production read before then",
+}
+
+
 def production_target_checks(
     target: ProductionTarget, dag: composer.RenderedDag, source: TargetSource,
 ) -> tuple[FieldCheck, ...]:

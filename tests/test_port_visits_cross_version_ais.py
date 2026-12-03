@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -476,12 +476,23 @@ def test_production_as_of_overrides_need_whole_seconds_and_a_zone() -> None:
         _production_args("--production-output-as-of", "2026-10-23T09:04:17.5Z")
 
 
-def _pin_production(args: argparse.Namespace, *, last_modified: datetime | None = None):
+#: The pin mechanics below replay production's job of 2026-10-23, which ran
+#: before the target's segment_info cutover (2026-12-02) and would be refused.
+#: They test pinning, not lineage, so they use the target with no cutover; the
+#: cutover has its own tests below.
+_MECHANICS_TARGET = dataclasses.replace(_TARGET, segment_info_since=None)
+
+
+def _pin_production(
+    args: argparse.Namespace, *, last_modified: datetime | None = None,
+    target: mod.ProductionTarget = _MECHANICS_TARGET,
+    create_time: datetime = _T0, end_time: datetime = _T1,
+):
     """Run ``_pin_production`` with the job lookup and BigQuery mocked; the
     inputs were last modified before production's job by default."""
     run = mod.dit_production.ProductionRun(
         job_id="2026-10-23_00_46_26-1", name=_TARGET.job_name(date(2026, 10, 20)),
-        create_time=_T0, end_time=_T1,
+        create_time=create_time, end_time=end_time,
     )
     with (
         patch.object(mod.dit_production, "find_dataflow_job", return_value=run) as find,
@@ -492,7 +503,7 @@ def _pin_production(args: argparse.Namespace, *, last_modified: datetime | None 
         patch.object(mod.dit_bq, "pin_view_into_experiment",
                      side_effect=lambda src, **kw: f"view:{src}") as view,
     ):
-        pinned = mod._pin_production(args, _TARGET)
+        pinned = mod._pin_production(args, target)
     return pinned, find, check, view
 
 
@@ -570,6 +581,76 @@ def test_pin_production_dry_run_creates_no_views() -> None:
     assert all(call.kwargs["dry_run"] is True for call in view.call_args_list)
 
 
+# segment_info cutover: the AIS v5 DAG reads the datalake segment_info since
+# composer PR #3175 (merged 2026-12-01); before, the v3 table.
+
+def test_the_target_names_its_segment_info_cutover() -> None:
+    assert _TARGET.segment_info_table == "gfw-int-ais-datalake.segments_v1.segment_info"
+    assert _TARGET.segment_info_since == date(2026, 12, 2)
+    assert _TARGET.segment_info_before == (
+        "global-fishing-watch.pipe_ais_v3_published.segment_info"
+    )
+
+
+@pytest.mark.parametrize(("started", "refused"), [
+    (datetime(2026, 10, 23, 7, 46, 26, tzinfo=timezone.utc), True),
+    (datetime(2026, 12, 1, 23, 59, 59, tzinfo=timezone.utc), True),  # the day of the merge
+    (datetime(2026, 12, 2, 0, 0, 0, tzinfo=timezone.utc), False),
+    (datetime(2026, 12, 4, 2, 0, 0, tzinfo=timezone.utc), False),
+    # The day is read in UTC: 2026-12-01 22:00 at UTC-3 is 2026-12-02 01:00 UTC.
+    (datetime(2026, 12, 1, 22, 0, 0, tzinfo=timezone(timedelta(hours=-3))), False),
+])
+def test_segment_info_cutover_problem(started: datetime, refused: bool) -> None:
+    problem = mod.segment_info_cutover_problem(_TARGET, started)
+    assert (problem is not None) is refused
+    if refused:
+        assert "2026-12-02" in problem
+        assert _TARGET.segment_info_before in problem
+        assert _TARGET.segment_info_table in problem
+
+
+def test_a_target_without_a_cutover_refuses_nothing() -> None:
+    assert mod.segment_info_cutover_problem(_MECHANICS_TARGET, _T0) is None
+
+
+def test_pin_production_refuses_a_job_before_the_cutover_before_anything_is_pinned() -> None:
+    """Production's job of 2026-10-23 read the v3 segment_info."""
+    run = mod.dit_production.ProductionRun(
+        job_id="j", name=_TARGET.job_name(date(2026, 10, 20)), create_time=_T0, end_time=_T1,
+    )
+    with (
+        patch.object(mod.dit_production, "find_dataflow_job", return_value=run),
+        patch.object(mod.dit_bq, "check_time_travel") as check,
+        patch.object(mod.dit_bq, "table_last_modified") as modified,
+        patch.object(mod.dit_bq, "pin_view_into_experiment") as view,
+        pytest.raises(SystemExit, match="pipe_ais_v3_published.segment_info"),
+    ):
+        mod._pin_production(_production_args(), _TARGET)
+    check.assert_not_called()
+    modified.assert_not_called()
+    view.assert_not_called()
+
+
+def test_pin_production_refuses_explicit_times_before_the_cutover() -> None:
+    args = _production_args(
+        "--production-inputs-as-of", "2026-11-30T02:00:00Z",
+        "--production-output-as-of", "2026-11-30T03:30:00Z",
+    )
+    with pytest.raises(SystemExit, match="before 2026-12-02"):
+        mod._pin_production(args, _TARGET)
+
+
+def test_pin_production_pins_the_datalake_segment_info_after_the_cutover() -> None:
+    started = datetime(2026, 12, 4, 2, 0, 0, tzinfo=timezone.utc)
+    _, _, _, view = _pin_production(
+        _production_args(), target=_TARGET,
+        create_time=started, end_time=datetime(2026, 12, 4, 3, 30, tzinfo=timezone.utc),
+        last_modified=datetime(2026, 12, 4, 1, tzinfo=timezone.utc),
+    )
+    as_of_by_source = {call.args[0]: call.kwargs["as_of"] for call in view.call_args_list}
+    assert as_of_by_source["gfw-int-ais-datalake.segments_v1.segment_info"] == started
+
+
 def test_pin_production_reads_all_of_an_output_that_requires_a_partition_filter() -> None:
     """Production's port-visits table requires a partition filter on
     ``end_timestamp`` since pipe-anchorages v5.0.1, and BigQuery rejects
@@ -608,7 +689,7 @@ def test_pin_production_reads_all_of_an_output_that_requires_a_partition_filter(
                 "--production-inputs-as-of", "2026-10-23T07:46:26Z",
                 "--production-output-as-of", "2026-10-23T09:04:17Z",
             ),
-            _TARGET,
+            _MECHANICS_TARGET,
         )
 
     # --dry-run: every statement sent is a dry run of one view's SELECT.
