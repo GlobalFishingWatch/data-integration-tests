@@ -84,6 +84,27 @@ Notes:
 
 Most-recent-first: prepend new entries above the existing ones. Each entry is one commit's worth of plan-doc changes; cite which sections moved.
 
+### 2026-12-04 — A Python 3.13 ditbox variant, opt-in per run
+
+**Trigger.** pipe-anchorages requires Python >= 3.13 since v5.1.0, and pipe-gaps since v0.18.0, which the AIS v5 DAG has been configured for since 2026-12-02. ditbox is built on `python:3.12-slim`, so `make dit-cloud` could not install those refs. The PR #184 tests of 2026-12-03 therefore ran from a laptop. The owner stopped the April production run because a laptop run blocks suspend and stalls the job chain when the laptop sleeps, and asked for Cloud Build instead.
+
+**Decision: a variant, not a switch.**
+- The Dockerfile takes `PYTHON_VERSION` (default 3.12).
+- `make publish-ditbox DITBOX_PYTHON=3.13` pushes `:py313` and `:py313-<sha>`.
+- `make dit-cloud DITBOX=py313` runs in it, through the `_DITBOX_IMAGE` substitution, whose default is `ditbox:latest`.
+- `:latest` stays on 3.12, so no other run changes. This follows the refactor discipline: `:latest` is shared runtime.
+- Switching the default needs every pipeline's DIT default checked on 3.13. pipe-gaps v0.17.1 and pipe-segment v5.1.0 declare `>= 3.12`; pipe-events v4.2.17 declares no bound. None was tried on 3.13.
+
+**Review fixes (same day).**
+- A guard step in the ditbox build refuses a non-3.12 Python on `:latest`, even when the build is submitted directly.
+- The SHA tag is one complete substitution (`_SHA_TAG`) and is never empty.
+- `DITBOX_PYTHON` must be a minor version.
+- `make dit-cloud DITBOX=<variant>` stops before submitting unless `BEAM_VERSION` was given explicitly (`$(origin BEAM_VERSION)` is `file` for the per-pipeline default). That default is the 3.12-era pin, and uv would reject it against a newer ref's `~=` requirement.
+
+**Not verified at commit time.** The variant image's build, and a run in it. The first use is the PR #184 April production test.
+
+**Sections moved.** `docker/ditbox/Dockerfile` (header, `ARG PYTHON_VERSION`); `docker/ditbox/cloudbuild.yaml` (`_PYTHON_VERSION`, `_TAG`, `_SHA_TAG_PREFIX`, the build arg); `cloudbuild-dit.yaml` (`_DITBOX_IMAGE`, step `name`); `Makefile` (`publish-ditbox` with `DITBOX_PYTHON`, `dit-cloud` with `DITBOX`); `docs/framework.md` § 8 (the variable table, ditbox); CHANGELOG § 2026-12-04.
+
 ### 2026-12-03 — Review fixes on PR #109 (output expiry): only the DIT dataset; one table at a time
 
 An independent review found nothing blocking. Applied:
