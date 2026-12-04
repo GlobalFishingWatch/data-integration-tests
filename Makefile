@@ -236,9 +236,10 @@ DITBOX_PYTHON ?= 3.12
 DITBOX_VARIANT = $(if $(filter 3.12,$(DITBOX_PYTHON)),,py$(subst .,,$(DITBOX_PYTHON)))
 
 publish-ditbox:
+	@echo "$(DITBOX_PYTHON)" | grep -qE '^3\.[0-9]+$$' || { echo "DITBOX_PYTHON must be a minor version like 3.12 or 3.13; got: $(DITBOX_PYTHON)" >&2; exit 1; }
 	gcloud builds submit \
 	    --config=docker/ditbox/cloudbuild.yaml \
-	    --substitutions=_GIT_SHA=$$(git rev-parse --short HEAD),_PYTHON_VERSION=$(DITBOX_PYTHON),_TAG=$(or $(DITBOX_VARIANT),latest),_SHA_TAG_PREFIX=$(if $(DITBOX_VARIANT),$(DITBOX_VARIANT)-,) \
+	    --substitutions=_PYTHON_VERSION=$(DITBOX_PYTHON),_TAG=$(or $(DITBOX_VARIANT),latest),_SHA_TAG=$(if $(DITBOX_VARIANT),$(DITBOX_VARIANT)-,)$$(git rev-parse --short HEAD) \
 	    .
 
 # === Cloud Build: ad-hoc dit run ===
@@ -324,6 +325,10 @@ dit-cloud:
 	@test -n "$(WORKFLOW)" || { echo "WORKFLOW required: WORKFLOW=workflows/..." >&2; exit 1; }
 	@test -n "$(PIPELINE)" || { echo "PIPELINE required: anchorages_pipeline | pipe-gaps | pipe-events | pipe-segment" >&2; exit 1; }
 	@test -d "$(PROJECTS)/$(PIPELINE)" || { echo "pipeline dir not found: $(PROJECTS)/$(PIPELINE)" >&2; exit 1; }
+	@if [ -n "$(DITBOX)" ] && [ "$(DITBOX)" != latest ] && [ "$(origin BEAM_VERSION)" = file ]; then \
+	    echo "DITBOX=$(DITBOX) needs an explicit BEAM_VERSION: the per-pipeline default ($(BEAM_VERSION)) is the pin of the 3.12-era release; a ref that needs another ditbox usually pins a newer Beam (pipe-anchorages v5.1.1 and PR #184's cd3f9b0: 2.78.0). Pass BEAM_VERSION=x.y.z, or BEAM_VERSION= for none." >&2; \
+	    exit 1; \
+	fi
 	@PIPELINE_COMMIT=""; \
 	if [ -n "$(REF)" ]; then \
 	    PIPELINE_COMMIT=$$(git -C "$(PROJECTS)/$(PIPELINE)" rev-parse --short "$(REF)"); \

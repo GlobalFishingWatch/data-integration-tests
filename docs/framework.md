@@ -486,7 +486,8 @@ The build runs as `automated-testing@world-fishing-827`, for at most 24 hours. I
 
 **A Python 3.13 variant.** pipe-anchorages requires Python 3.13 since v5.1.0, and pipe-gaps since v0.18.0. ditbox's 3.12 cannot install those refs, so a run of them failed in the build's install step, and such runs went to a laptop.
 - `make publish-ditbox DITBOX_PYTHON=3.13` builds the same Dockerfile on `python:3.13-slim` and pushes `:py313` and `:py313-<short sha>`. It never touches `:latest`.
-- A run opts in with `make dit-cloud DITBOX=py313`. Such a ref usually pins a newer Beam too, so pass `BEAM_VERSION`: pipe-anchorages v5.1.1 and PR #184's cd3f9b0 pin 2.78.0.
+- A run opts in with `make dit-cloud DITBOX=py313`. It must also pass `BEAM_VERSION` explicitly, or `make` stops before submitting: such a ref pins a newer Beam than the per-pipeline default. pipe-anchorages v5.1.1 and PR #184's cd3f9b0 pin 2.78.0.
+- A guard step in the ditbox build refuses to push a non-3.12 Python to `:latest`.
 - The default stays `:latest` on 3.12 until every pipeline's DIT default installs on 3.13. pipe-gaps v0.17.1 and pipe-segment v5.1.0 declare `>= 3.12`; pipe-events v4.2.17 declares nothing; none of these was tried on 3.13.
 
 Two consequences:

@@ -1,13 +1,18 @@
 # Cloud Build config for publishing the ditbox tooling image.
 #
 # Usage:
-#   make publish-ditbox          # tags :latest and :<short-sha>
+#   make publish-ditbox                     # Python 3.12: tags :latest and :<short-sha>
+#   make publish-ditbox DITBOX_PYTHON=3.13  # variant: tags :py313 and :py313-<short-sha>
 #
 # Or directly:
 #   gcloud builds submit \
 #       --config=docker/ditbox/cloudbuild.yaml \
-#       --substitutions=_GIT_SHA=$(git rev-parse --short HEAD) \
+#       --substitutions=_SHA_TAG=$(git rev-parse --short HEAD) \
 #       .
+#
+# A guard step refuses any build that would push a Python other than 3.12 to
+# :latest, so a direct submit with only _PYTHON_VERSION=3.13 fails instead of
+# silently changing the image every run uses.
 #
 # The build context is the repo root so the Dockerfile can `COPY requirements.txt`.
 #
@@ -23,18 +28,34 @@ substitutions:
   # only needs uploadArtifacts on world-fishing-827 (project-level), no
   # repositories.create.
   _IMAGE: gcr.io/world-fishing-827/dit/ditbox
-  _GIT_SHA: dev
-  # Python of the base image, and the tag prefix of the variant. The default
-  # variant is tagged :latest and :<sha>; another variant, e.g. _PYTHON_VERSION=3.13
-  # _TAG=py313, is tagged :py313 and :py313-<sha> and never touches :latest.
+  # Python of the base image and the image's two tags. The default variant is
+  # tagged :latest and :<sha>; another variant, e.g. _PYTHON_VERSION=3.13
+  # _TAG=py313 _SHA_TAG=py313-<sha>, never touches :latest (the guard step
+  # enforces it).
   _PYTHON_VERSION: "3.12"
   _TAG: latest
-  _SHA_TAG_PREFIX: ""
+  _SHA_TAG: dev
   # Shared org-wide kaniko cache repo. We have project-level uploadArtifacts
   # on world-fishing-827, so writes here work without a per-repo grant.
   _CACHE_REPO: gcr.io/world-fishing-827/github.com/globalfishingwatch/kaniko-cache
 
 steps:
+  # :latest is shared runtime: every `make dit-cloud` run without DITBOX pulls
+  # it. Only Python 3.12 may go there until every pipeline's DIT default has
+  # been checked on another version.
+  - id: guard-latest
+    name: bash
+    args:
+      - -c
+      - |
+        if [ "${_TAG}" = latest ] && [ "${_PYTHON_VERSION}" != 3.12 ]; then
+          echo "refusing to push Python ${_PYTHON_VERSION} to :latest; pass _TAG and _SHA_TAG for a variant (make publish-ditbox DITBOX_PYTHON=...)" >&2
+          exit 1
+        fi
+        case "${_SHA_TAG}" in
+          latest) echo "refusing _SHA_TAG=latest" >&2; exit 1 ;;
+        esac
+
   # Pinned by digest: gcr.io/kaniko-project/executor doesn't publish versioned
   # tags (only :latest and :debug live there), so digest pinning is the only
   # reproducible option. Refresh by running:
@@ -43,7 +64,7 @@ steps:
   - name: gcr.io/kaniko-project/executor@sha256:4e7a52dd1f14872430652bb3b027405b8dfd17c4538751c620ac005741ef9698
     args:
       - --destination=${_IMAGE}:${_TAG}
-      - --destination=${_IMAGE}:${_SHA_TAG_PREFIX}${_GIT_SHA}
+      - --destination=${_IMAGE}:${_SHA_TAG}
       - --build-arg=PYTHON_VERSION=${_PYTHON_VERSION}
       - --cache=true
       - --cache-ttl=8760h

@@ -95,6 +95,12 @@ Most-recent-first: prepend new entries above the existing ones. Each entry is on
 - `:latest` stays on 3.12, so no other run changes. This follows the refactor discipline: `:latest` is shared runtime.
 - Switching the default needs every pipeline's DIT default checked on 3.13. pipe-gaps v0.17.1 and pipe-segment v5.1.0 declare `>= 3.12`; pipe-events v4.2.17 declares no bound. None was tried on 3.13.
 
+**Review fixes (same day).**
+- A guard step in the ditbox build refuses a non-3.12 Python on `:latest`, even when the build is submitted directly.
+- The SHA tag is one complete substitution (`_SHA_TAG`) and is never empty.
+- `DITBOX_PYTHON` must be a minor version.
+- `make dit-cloud DITBOX=<variant>` stops before submitting unless `BEAM_VERSION` was given explicitly (`$(origin BEAM_VERSION)` is `file` for the per-pipeline default). That default is the 3.12-era pin, and uv would reject it against a newer ref's `~=` requirement.
+
 **Not verified at commit time.** The variant image's build, and a run in it. The first use is the PR #184 April production test.
 
 **Sections moved.** `docker/ditbox/Dockerfile` (header, `ARG PYTHON_VERSION`); `docker/ditbox/cloudbuild.yaml` (`_PYTHON_VERSION`, `_TAG`, `_SHA_TAG_PREFIX`, the build arg); `cloudbuild-dit.yaml` (`_DITBOX_IMAGE`, step `name`); `Makefile` (`publish-ditbox` with `DITBOX_PYTHON`, `dit-cloud` with `DITBOX`); `docs/framework.md` § 8 (the variable table, ditbox); CHANGELOG § 2026-12-04.

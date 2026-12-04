@@ -395,8 +395,9 @@ gcr.io/world-fishing-827/
 ├── anchorages_pipeline/, encounters_pipeline/, ...   canonical pipeline namespaces: read-only for DIT
 │
 └── dit/                                              DIT's namespace: read and write
-    ├── ditbox:latest, :<short-sha>
-    │       tooling image for Cloud Build runs
+    ├── ditbox:latest, :<short-sha>; :py313, :py313-<short-sha>
+    │       tooling image for Cloud Build runs (Python 3.12; the py313
+    │       variant is opt-in with make dit-cloud DITBOX=py313)
     │
     ├── <pipeline>:dit-<pipeline_commit>
     │       built automatically for unreviewed code
