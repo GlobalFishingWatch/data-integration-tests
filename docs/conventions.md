@@ -71,7 +71,7 @@ Which image a run uses, and when one is built automatically, is decided per run:
 
 | Purpose | Path | Tag scheme |
 |---|---|---|
-| ditbox tooling image | `gcr.io/world-fishing-827/dit/ditbox` | `:latest` + `:<short-sha>` |
+| ditbox tooling image | `gcr.io/world-fishing-827/dit/ditbox` | `:latest` + `:<short-sha>` (Python 3.12); `:py313` + `:py313-<short-sha>` (Python 3.13 variant, opt-in with `make dit-cloud DITBOX=py313`) |
 | Auto-built pipeline image (M-pivot-4 + docker-runner generalisation) | `gcr.io/world-fishing-827/dit/<pipeline>` | `:dit-<pipeline_commit>` |
 | Per-binding pipeline image (cross-version) | `gcr.io/world-fishing-827/dit/<pipeline>` | `:<experiment-id>-<binding-name>` |
 | Overlay image (published base + unmerged patch) | `gcr.io/world-fishing-827/dit/<pipeline>` | `:<base-version>-<what>-<patch-sha>` |

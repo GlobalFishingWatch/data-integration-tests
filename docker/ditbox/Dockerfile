@@ -1,8 +1,11 @@
 # ditbox -- tooling layer for dit Cloud Build runs.
 #
 # Contents:
-#   - Python 3.12 (matches pipe-anchorages' requires-python>=3.12; pipe-gaps
-#     and pipe-events install fine on the same base)
+#   - Python, 3.12 by default (build arg PYTHON_VERSION). A second variant on 3.13
+#     (tag :py313) serves pipelines whose releases require it: pipe-anchorages
+#     requires Python >= 3.13 since v5.1.0, pipe-gaps since v0.18.0. Runs choose it
+#     with `make dit-cloud DITBOX=py313`; the default :latest stays on 3.12.
+#     `make publish-ditbox DITBOX_PYTHON=3.13` builds the variant.
 #   - git, make, curl, gnupg
 #   - gcloud CLI (incl. bq) for BigQuery operations in workflows
 #   - docker CLI (talks to the build VM's docker daemon through
@@ -19,7 +22,8 @@
 #   - pipeline deps (pipe-gaps / anchorages_pipeline / pipe-events) -- installed per-run by
 #     the workflow's --binding ref.
 
-FROM python:3.12-slim
+ARG PYTHON_VERSION=3.12
+FROM python:${PYTHON_VERSION}-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \

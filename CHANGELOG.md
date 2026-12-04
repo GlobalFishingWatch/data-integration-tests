@@ -6,6 +6,12 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-04: a Python 3.13 ditbox for Cloud Build runs
+
+#### Added
+- **`make publish-ditbox DITBOX_PYTHON=3.13`** builds ditbox on Python 3.13 and pushes `gcr.io/world-fishing-827/dit/ditbox:py313` and `:py313-<sha>`. The default build is unchanged (`:latest`, `:<sha>`, Python 3.12).
+- **`make dit-cloud DITBOX=py313`** runs a build in that image (`_DITBOX_IMAGE` in `cloudbuild-dit.yaml`; default `ditbox:latest`). This is for pipeline refs that require Python 3.13: pipe-anchorages >= v5.1.0 and pipe-gaps >= v0.18.0. Until now these could only run from a laptop. Such refs usually need `BEAM_VERSION` too (2.78.0 for pipe-anchorages v5.1.1 and PR #184's cd3f9b0).
+
 ### 2026-12-03: every output table expires
 
 Owner decision of 2026-12-03. Nothing ran: no BigQuery write, no `update_table` against a real table.

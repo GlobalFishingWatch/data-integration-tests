@@ -24,6 +24,12 @@ substitutions:
   # repositories.create.
   _IMAGE: gcr.io/world-fishing-827/dit/ditbox
   _GIT_SHA: dev
+  # Python of the base image, and the tag prefix of the variant. The default
+  # variant is tagged :latest and :<sha>; another variant, e.g. _PYTHON_VERSION=3.13
+  # _TAG=py313, is tagged :py313 and :py313-<sha> and never touches :latest.
+  _PYTHON_VERSION: "3.12"
+  _TAG: latest
+  _SHA_TAG_PREFIX: ""
   # Shared org-wide kaniko cache repo. We have project-level uploadArtifacts
   # on world-fishing-827, so writes here work without a per-repo grant.
   _CACHE_REPO: gcr.io/world-fishing-827/github.com/globalfishingwatch/kaniko-cache
@@ -36,8 +42,9 @@ steps:
   #       --format='value(image_summary.digest)'
   - name: gcr.io/kaniko-project/executor@sha256:4e7a52dd1f14872430652bb3b027405b8dfd17c4538751c620ac005741ef9698
     args:
-      - --destination=${_IMAGE}:latest
-      - --destination=${_IMAGE}:${_GIT_SHA}
+      - --destination=${_IMAGE}:${_TAG}
+      - --destination=${_IMAGE}:${_SHA_TAG_PREFIX}${_GIT_SHA}
+      - --build-arg=PYTHON_VERSION=${_PYTHON_VERSION}
       - --cache=true
       - --cache-ttl=8760h
       - --cache-repo=${_CACHE_REPO}

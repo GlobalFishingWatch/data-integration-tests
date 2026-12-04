@@ -464,6 +464,7 @@ Read from the `dit-cloud` target in the [`Makefile`](../Makefile).
 | `REF` | Pipeline ref to install, non-editable. Empty: the uploaded working tree, editable. |
 | `DIT_REF` | DIT ref to clone (default `main`). A branch or tag: it is passed to `git clone --branch`. |
 | `BEAM_VERSION` | Pins apache-beam in the build. Defaults per pipeline from the Makefile's constants. |
+| `DITBOX` | ditbox image tag the build runs in (default `latest`, Python 3.12). `py313` for a pipeline ref that requires Python 3.13, see below. |
 | `WAIT`, `REQUIRE_CLEAN` | See above |
 
 ### What happens in the build
@@ -482,6 +483,11 @@ The build runs as `automated-testing@world-fishing-827`, for at most 24 hours. I
 `gcr.io/world-fishing-827/dit/ditbox` is a tooling image: Python 3.12, git, gcloud with `bq`, the docker CLI, gitleaks, `uv`, and DIT's own requirements ([`docker/ditbox/Dockerfile`](../docker/ditbox/Dockerfile)). It holds neither DIT nor any pipeline. Both are installed per run, so a change to either needs no image rebuild.
 
 `make publish-ditbox` rebuilds it with kaniko and pushes `:latest` and `:<short sha>`.
+
+**A Python 3.13 variant.** pipe-anchorages requires Python 3.13 since v5.1.0, and pipe-gaps since v0.18.0. ditbox's 3.12 cannot install those refs, so a run of them failed in the build's install step, and such runs went to a laptop.
+- `make publish-ditbox DITBOX_PYTHON=3.13` builds the same Dockerfile on `python:3.13-slim` and pushes `:py313` and `:py313-<short sha>`. It never touches `:latest`.
+- A run opts in with `make dit-cloud DITBOX=py313`. Such a ref usually pins a newer Beam too, so pass `BEAM_VERSION`: pipe-anchorages v5.1.1 and PR #184's cd3f9b0 pin 2.78.0.
+- The default stays `:latest` on 3.12 until every pipeline's DIT default installs on 3.13. pipe-gaps v0.17.1 and pipe-segment v5.1.0 declare `>= 3.12`; pipe-events v4.2.17 declares nothing; none of these was tried on 3.13.
 
 Two consequences:
 

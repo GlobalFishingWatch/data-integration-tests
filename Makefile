@@ -225,13 +225,20 @@ clean-snapshots:
 # === Cloud Build: ditbox image ===
 #
 # Builds and pushes the ditbox tooling image used by cloudbuild-dit.yaml runs.
-# Tags both :latest and :<short-sha>. The build context is the repo root so the
-# Dockerfile can COPY requirements.txt.
+# The build context is the repo root so the Dockerfile can COPY requirements.txt.
+#
+# Default (Python 3.12): tags :latest and :<short-sha>, the image every run uses.
+# DITBOX_PYTHON=3.13: the Python 3.13 variant, tagged :py313 and :py313-<short-sha>.
+# It never touches :latest. Runs opt in with `make dit-cloud DITBOX=py313`.
+# Needed by pipelines whose releases require Python >= 3.13 (pipe-anchorages
+# since v5.1.0, pipe-gaps since v0.18.0).
+DITBOX_PYTHON ?= 3.12
+DITBOX_VARIANT = $(if $(filter 3.12,$(DITBOX_PYTHON)),,py$(subst .,,$(DITBOX_PYTHON)))
 
 publish-ditbox:
 	gcloud builds submit \
 	    --config=docker/ditbox/cloudbuild.yaml \
-	    --substitutions=_GIT_SHA=$$(git rev-parse --short HEAD) \
+	    --substitutions=_GIT_SHA=$$(git rev-parse --short HEAD),_PYTHON_VERSION=$(DITBOX_PYTHON),_TAG=$(or $(DITBOX_VARIANT),latest),_SHA_TAG_PREFIX=$(if $(DITBOX_VARIANT),$(DITBOX_VARIANT)-,) \
 	    .
 
 # === Cloud Build: ad-hoc dit run ===
@@ -252,6 +259,11 @@ publish-ditbox:
 #                          # pipe-segment:v5.1.0 = 2.71.0). Auto-defaulted below
 #                          # per PIPELINE from the constants at the top of this
 #                          # Makefile (same values the laptop install targets use).
+#   DITBOX=<tag>      # ditbox image tag the run executes in (default latest, Python 3.12).
+#                      # DITBOX=py313 for a pipeline ref that requires Python >= 3.13
+#                      # (pipe-anchorages >= v5.1.0, pipe-gaps >= v0.18.0); such a ref
+#                      # usually needs its own BEAM_VERSION too (pipe-anchorages
+#                      # v5.1.1 and PR #184's cd3f9b0 pin 2.78.0).
 #
 # Example:
 #   make dit-cloud \
@@ -333,11 +345,11 @@ dit-cloud:
 	if git -C "$(PROJECTS)/$(PIPELINE)" merge-base --is-ancestor "$$PIPELINE_COMMIT" origin/main 2>/dev/null; then \
 	    UNREVIEWED=false; \
 	fi; \
-	echo ">>> pipeline_commit=$$PIPELINE_COMMIT unreviewed=$$UNREVIEWED" >&2; \
+	echo ">>> pipeline_commit=$$PIPELINE_COMMIT unreviewed=$$UNREVIEWED ditbox=$(or $(DITBOX),latest)" >&2; \
 	gcloud builds submit $(ASYNC_FLAG) \
 	    --config=cloudbuild-dit.yaml \
 	    --ignore-file=$(CURDIR)/.gcloudignore \
-	    --substitutions="^@@^_WORKFLOW=$(WORKFLOW)@@_PIPELINE=$(PIPELINE)@@_ARGS=$(ARGS)@@_REF=$(REF)@@_DIT_REF=$(or $(DIT_REF),main)@@_BEAM_VERSION=$(BEAM_VERSION)@@_PIPELINE_COMMIT=$$PIPELINE_COMMIT@@_UNREVIEWED=$$UNREVIEWED" \
+	    --substitutions="^@@^_WORKFLOW=$(WORKFLOW)@@_PIPELINE=$(PIPELINE)@@_ARGS=$(ARGS)@@_REF=$(REF)@@_DIT_REF=$(or $(DIT_REF),main)@@_BEAM_VERSION=$(BEAM_VERSION)@@_PIPELINE_COMMIT=$$PIPELINE_COMMIT@@_UNREVIEWED=$$UNREVIEWED@@_DITBOX_IMAGE=gcr.io/world-fishing-827/dit/ditbox:$(or $(DITBOX),latest)" \
 	    "$(PROJECTS)/$(PIPELINE)"
 
 # === Run cleanup: cancel a run's Dataflow jobs + drop its output tables ===
