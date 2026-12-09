@@ -212,6 +212,10 @@ with `--production-input`, 4.9 GB.
   switched off (`dit.compare.compare_tables(..., exact=True)`). The eight
   identity columns are non-repeated RECORDs, which `table-check` v0.3.1
   flattens and compares field by field.
+- The summary prints DIFFERENT for any non-zero code from the comparison, as
+  the other workflows do. That code can also mean the comparison itself failed
+  (`table-check` could not run or wrote no summary); read the log before
+  reading it as a difference.
 
 ### Images
 
@@ -224,6 +228,10 @@ the two workflows above:
   when it exists;
 - `--image-tag` is always respected; `--build-from-source` runs the working
   tree (head only; the base still runs its image).
+- A dirty checkout is recorded as `HEAD` by the docker runner, with no snapshot,
+  so the image lacks the uncommitted changes. The run warns loudly; commit them
+  or pass `--build-from-source`. (`make dit-cloud` snapshots a dirty tree, so
+  in Cloud Build the commit holds them.)
 
 One refusal: reviewed code that is not the commit tagged v6.1.1, on the default
 image. After the PR is merged, a clean `origin/main` is reviewed, and the head
@@ -236,13 +244,16 @@ Each variant goes through the run cache, one table per record. The key holds
 the code (the head's commit and image digest; the base's image digest), the
 window, every call's days and the pinned copy's name. So only a rerun with
 `--reuse-pin <stamp>` can hit: after a new PR commit, the base variants are
-reused and the head variants run again. Tables expire after 30 days.
+reused and the head variants run again. Tables expire after 30 days. A base
+variant's `dit_runs` row records the base image's provenance: for production's
+image, v6.1.1's commit (81780b9), reviewed, with no snapshot parent.
 
 `--job-costs <run_id>` prints the bytes billed, slot time and elapsed time of
 a run's BigQuery jobs, per side and mode, from
 `world-fishing-827.tech_dq_monitoring.v_all_gcp_projects_queries`. That log is
-about 6 hours behind, so run it later. Each read is capped at 5 GB; a dry run
-over three days of the log estimated 0.48 GB. The PR reports bytes and wall
+about 6 hours behind, so run it later. Each read is capped at 5 GB; a BigQuery
+dry run of the query over its default search window (creation days 2026-12-06
+to 2026-12-09, both included) estimated 0.48 GB. The PR reports bytes and wall
 time only; slot time is what its repetition of rows (up to 30 times) costs.
 
 ### Running it for PR #257

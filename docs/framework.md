@@ -326,7 +326,7 @@ Every run records a committed git ref of the pipeline (`dit.snapshot.resolve_pip
 
 "Dirty" means changes to tracked files only (`dit.git_info.git_info`).
 
-**A dirty tree with the docker runner.** The uncommitted changes run only with `--build-from-source`, where `docker compose` builds the container from the working tree. Without that flag the container comes from an image, and the image rules below apply: an automatic build exports the recorded commit (`git archive`), which is `HEAD` here, so the uncommitted changes are not in it. Commit first, or pass `--build-from-source`.
+**A dirty tree with the docker runner.** The uncommitted changes run only with `--build-from-source`, where `docker compose` builds the container from the working tree. Without that flag the container comes from an image, and the image rules below apply: an automatic build exports the recorded commit (`git archive`), which is `HEAD` here, so the uncommitted changes are not in it. Commit first, or pass `--build-from-source`. A workflow can say so at run time with `dit.git_info.warn_if_image_misses_dirty_tree` (since 2026-12-09; used by `pipe_segment/segment_vessel_daily.py`), which is silent with `--build-from-source` and in Cloud Build, where `make dit-cloud` has snapshotted the tree.
 
 ### Snapshots of a dirty tree
 

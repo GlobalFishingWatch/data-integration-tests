@@ -609,6 +609,49 @@ def test_a_failed_call_ends_the_variant_and_writes_a_failed_row() -> None:
     assert row.output_tables == [f"{GE}.segment_vessel_daily_{SUFFIX}_2_bfd"]
 
 
+def _written_rows(args, variants) -> dict:
+    """The ``dit_runs`` row each of ``variants`` writes on a cache miss."""
+    rows = {}
+    for variant in variants:
+        with (patch.object(dit_workflow, "read_cache", return_value=None),
+              patch.object(dit_workflow, "expires_at_for", return_value=EXPIRES),
+              patch.object(dit_workflow, "write_cache") as write,
+              patch.object(mod.dit_docker, "run", return_value=0)):
+            mod.run_variant_cached(args, variant, suffix=SUFFIX, source=PIN)
+        (rows[variant],), _ = write.call_args
+    return rows
+
+
+def test_a_base_row_records_the_base_images_provenance_and_a_head_row_the_runs() -> None:
+    args = _stamped(_args("--modes", "1_bf@base,1_bf"))
+    # The run's own context: an unreviewed snapshot of the checkout.
+    args.run_context = RunContext(
+        pipeline_commit="5a95b0f", unreviewed=True, pipeline_commit_parent="abc1234",
+        worker_image=BUILT, worker_image_digest="head@sha256:head", run_id="0123456789ab",
+        dit_commit="ditsha0",
+    )
+    args.image_tag = BUILT
+
+    rows = _written_rows(args, [BASE, HEAD_BF])
+
+    base, head = rows[BASE], rows[HEAD_BF]
+    # The base's table was written by production's v6.1.1, not by the checkout.
+    assert (base.pipeline_commit, base.unreviewed_code, base.pipeline_commit_parent) == (
+        mod.PRODUCTION_COMMIT, False, None)
+    assert (base.worker_image, base.run_id) == (mod.PRODUCTION_IMAGE, "0123456789ab")
+    assert (head.pipeline_commit, head.unreviewed_code, head.pipeline_commit_parent) == (
+        "5a95b0f", True, "abc1234")
+    assert head.worker_image == BUILT
+
+
+def test_a_base_row_of_another_image_says_what_dit_cannot_know() -> None:
+    assert mod.base_provenance(mod.PRODUCTION_IMAGE) == (mod.PRODUCTION_COMMIT, False)
+    # Neither commit nor review state of an arbitrary image is known: the
+    # marker, and unreviewed, as dit.snapshot.is_unreviewed answers when unsure.
+    assert mod.base_provenance("example.invalid/pipe-segment:pr-1") == (
+        mod.BASE_SIDE_COMMIT, True)
+
+
 # --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
@@ -626,6 +669,7 @@ class _Boundaries:
         self.compared: list[tuple[str, str, dict]] = []
         self.pins: list[dict] = []
         self.context: dict = {}
+        self.dirty_checks: list[dict] = []
         self.ran = False
 
     def _resolve(self, **kwargs):
@@ -665,6 +709,10 @@ class _Boundaries:
         rc = self.compare_rc
         return rc(a, b) if callable(rc) else rc
 
+    def _dirty_warning(self, repo_dir, **kwargs):
+        self.dirty_checks.append(kwargs)
+        return False
+
     @contextlib.contextmanager
     def patched(self):
         with (
@@ -673,6 +721,8 @@ class _Boundaries:
                          side_effect=lambda *a, **k: (self.calls.append("resolve_pipeline_commit"),
                                                       ("abc1234", self.unreviewed))[1]),
             patch.object(mod, "_tag_commit", side_effect=lambda *a: self.tag_commit),
+            patch.object(mod.dit_git_info, "warn_if_image_misses_dirty_tree",
+                         side_effect=self._dirty_warning),
             patch.object(mod, "_image_digest", side_effect=lambda image: (
                 self.calls.append("digest"), f"{image}@sha256:b")[1]),
             patch.object(mod, "nonempty_tables", side_effect=self._nonempty),
@@ -750,6 +800,17 @@ def test_main_builds_nothing_when_no_head_variant_runs() -> None:
     assert rc == 0
     assert b.context["check_images"] is mod._no_images
     assert {image for image, _, _ in b.docker} == {mod.PRODUCTION_IMAGE}
+    # No head image runs, so a dirty checkout does not matter.
+    assert b.dirty_checks == []
+
+
+@pytest.mark.parametrize("cli_args", [(), ("--dry-run",), ("--build-from-source",)])
+def test_main_checks_for_a_dirty_tree_the_head_image_would_miss(cli_args) -> None:
+    rc, b = _main("--modes", "1_bf@base,1_bf", *cli_args)
+
+    assert rc == 0
+    assert b.dirty_checks == [{"commit": "abc1234",
+                               "build_from_source": "--build-from-source" in cli_args}]
 
 
 def test_main_compares_exactly_with_the_reference_and_fails_on_a_difference() -> None:

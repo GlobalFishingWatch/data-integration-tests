@@ -20,6 +20,8 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
   - A Cloud Build run needs `DITBOX=py313 BEAM_VERSION=2.78.0`. The PR #257 command: `workflows/pipe_segment/README.md`.
 - **Drift spec `pipe_segment/segment_vessel_daily`** against `core_ais_v5`, task `segment.segment_vessel_daily`: in sync at composer 728f967eb.
 - **`dit.compare.compare_tables(..., exact=True)`** passes `--tolerance=0 --rel-tolerance=0`, switching off `table-check`'s default float tolerances. Cannot be combined with `tolerance`.
+- **`dit.git_info.warn_if_image_misses_dirty_tree`**: for docker-runner workflows, a loud warning when the pipeline checkout has uncommitted changes that the run's image will not hold (the docker runner records a dirty tree as `HEAD` and makes no snapshot). Silent with `--build-from-source` and in Cloud Build (`DIT_PIPELINE_COMMIT` set). Used by the new workflow.
+- In the new workflow, a base variant's `dit_runs` row records the base image's provenance (for production's image: v6.1.1's commit, reviewed, no snapshot parent), not the checkout's.
 
 #### Verified
 - The workflow's `--dry-run` from a local clone at the PR head (personal account; reads and BigQuery dry runs only): 7 variants, 54 calls, 6 comparisons; the copy is estimated at 0.074 GB (4.9 GB with `--production-input`). Nothing was created.

@@ -150,6 +150,11 @@ policy is the plain one, as for pipe-events (``dit.worker_image``):
 * an explicit ``--image-tag`` is always respected; ``--build-from-source``
   runs the working tree through ``docker compose`` (head only).
 
+The docker runner records a dirty checkout as ``HEAD`` and makes no snapshot,
+so an image of that commit lacks the uncommitted changes. The run then warns
+loudly (``dit.git_info.warn_if_image_misses_dirty_tree``); only
+``--build-from-source`` runs them.
+
 This differs from DIT's two other pipe-segment workflows, which default to an
 overlay image and never auto-build: their Beam steps need the overlay.
 
@@ -171,6 +176,9 @@ name. A new pin has a new name, so only a rerun with ``--reuse-pin`` can hit:
 after a new PR commit, the base variants hit and the head variants run again.
 ``--no-cache`` recomputes. A head built from the working tree never reads the
 cache (an uncommitted change is not in the key); its row is still written.
+A base variant's row records the base image's provenance, not the
+checkout's: v6.1.1's commit, reviewed, for production's image
+(``base_provenance``).
 Every record's table gets an expiry (30 days, 7 above 1 TiB).
 
 Cloud Build
@@ -212,6 +220,7 @@ from google.cloud import bigquery
 
 from dit import bq as dit_bq
 from dit import compare as dit_compare
+from dit import git_info as dit_git_info
 from dit import slices as dit_slices
 from dit import workflow as dit_workflow
 from dit.cache import CacheKey, resolve_worker_image_to_digest, sha1_of_workflow_file
@@ -253,6 +262,9 @@ PRODUCTION_VERSION = "v6.1.1"
 PRODUCTION_IMAGE = (
     "us-central1-docker.pkg.dev/gfw-int-infrastructure/core/pipe-segment:" + PRODUCTION_VERSION
 )
+#: The commit tagged PRODUCTION_VERSION (81780b9c92c5..., ``git rev-parse
+#: v6.1.1^{commit}``, 2026-12-09): what a base row on PRODUCTION_IMAGE records.
+PRODUCTION_COMMIT = "81780b9"
 
 #: The head's default image: production's. Reviewed code at v6.1.1 runs it;
 #: unreviewed code gets an image built from its commit instead.
@@ -358,7 +370,9 @@ BASE_SIDE_COMMIT = "base-image"
 #: The query log ``--job-costs`` reads: every project's BigQuery jobs, with
 #: their labels; about 6 hours behind.
 QUERY_LOG = "world-fishing-827.tech_dq_monitoring.v_all_gcp_projects_queries"
-#: A dry run over two days of the log estimated 0.55 GB (2026-12-09).
+#: A BigQuery dry run of ``job_costs_query`` over the default search window
+#: (creation days 2026-12-06 to 2026-12-09, both included) estimated 0.48 GB
+#: (2026-12-09).
 JOB_COSTS_MAX_BYTES = 5 * 10**9
 DEFAULT_JOB_COSTS_DAYS = 3
 #: A run id, as ``resolve_run_context`` makes it.
@@ -706,16 +720,42 @@ def cache_key(args: argparse.Namespace, variant: Variant, *, source: str) -> Cac
     )
 
 
+def base_provenance(base_image: str) -> tuple[str, bool]:
+    """``(pipeline_commit, unreviewed)`` that a base variant's ``dit_runs``
+    row records. Pure.
+
+    The table was written by the base image, not by the checkout, so the
+    row must not carry the checkout's commit. Production's default image is
+    the release v6.1.1: its commit, reviewed. Of any other ``--base-image``
+    DIT knows neither commit nor review state: ``BASE_SIDE_COMMIT``, and
+    unreviewed, as ``dit.snapshot.is_unreviewed`` answers when unsure."""
+    if base_image == PRODUCTION_IMAGE:
+        return PRODUCTION_COMMIT, False
+    return BASE_SIDE_COMMIT, True
+
+
+def variant_context(args: argparse.Namespace, variant: Variant):
+    """The run context a variant's row is written from. A base variant's
+    replaces the commit, review state, snapshot parent and image with the
+    base image's (:func:`base_provenance`); the run id stays the run's, so
+    ``make dit-cancel`` finds every row of the run."""
+    ctx = args.run_context
+    if variant.side != SIDE_BASE:
+        return ctx
+    commit, unreviewed = base_provenance(args.base_image)
+    return dataclasses.replace(
+        ctx, pipeline_commit=commit, unreviewed=unreviewed, pipeline_commit_parent=None,
+        worker_image=args.base_image, worker_image_digest=args.base_image_digest,
+    )
+
+
 def run_variant_cached(
     args: argparse.Namespace, variant: Variant, *, suffix: str, source: str,
 ) -> str:
     """Run ``variant`` through the run cache; return the table to compare
-    (an earlier run's on a hit). A base variant's row records the base image."""
-    ctx = args.run_context
-    if variant.side == SIDE_BASE:
-        ctx = dataclasses.replace(
-            ctx, worker_image=args.base_image, worker_image_digest=args.base_image_digest,
-        )
+    (an earlier run's on a hit). A base variant's row records the base
+    image's provenance (:func:`variant_context`)."""
+    ctx = variant_context(args, variant)
     return dit_workflow.run_with_cache(
         run_variant,
         ctx=ctx,
@@ -1142,7 +1182,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     add_experiment_id_arg(p)
     p.add_argument("--suffix", default=None,
                    help="Output-table suffix; generated from the experiment id, the "
-                        "pipe-segment commit and a random part when omitted.")
+                        "pipe-segment commit and a random part when omitted. '-' becomes "
+                        "'_' in table names, so a-b and a_b name the same tables. Run one "
+                        "run per suffix at a time: two runs that start together can both "
+                        "find the tables empty and overwrite each other's days.")
     p.add_argument("--require-clean", action="store_true",
                    help="Error on a dirty tree instead of recording HEAD as unreviewed.")
     p.add_argument("--skip-pipelines", action="store_true",
@@ -1280,6 +1323,10 @@ def _dry_run(args: argparse.Namespace, repo_dir: str) -> int:
         repo_dir, PIPELINE_NAME, runner="docker", require_clean=False,
     )
     args.commit_sha, args.run_id = commit, "dry-run"
+    if _has_side(args, SIDE_HEAD):
+        dit_git_info.warn_if_image_misses_dirty_tree(
+            repo_dir, commit=commit, build_from_source=args.build_from_source,
+        )
     head_image = planned_head_image(args, commit, unreviewed)
     check_reviewed_head(
         args, commit=commit, unreviewed=unreviewed, head_image=head_image,
@@ -1326,6 +1373,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.run_id = ctx.run_id
     args.image_tag = ctx.worker_image
     args.head_image_digest = ctx.worker_image_digest
+    if runs_head:
+        # The docker runner records a dirty tree as HEAD and makes no snapshot.
+        dit_git_info.warn_if_image_misses_dirty_tree(
+            repo_dir, commit=ctx.pipeline_commit, build_from_source=args.build_from_source,
+        )
     check_reviewed_head(
         args, commit=ctx.pipeline_commit, unreviewed=ctx.unreviewed, head_image=ctx.worker_image,
         tag_commit=_tag_commit(repo_dir, PRODUCTION_VERSION),
