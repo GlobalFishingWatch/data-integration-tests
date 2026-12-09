@@ -6,6 +6,17 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-04: a Python 3.13 ditbox for Cloud Build runs
+
+#### Added
+- **`make publish-ditbox DITBOX_PYTHON=3.13`** builds ditbox on Python 3.13 and pushes `gcr.io/world-fishing-827/dit/ditbox:py313` and `:py313-<sha>`. The default build is unchanged (`:latest`, `:<sha>`, Python 3.12).
+- **`make dit-cloud DITBOX=py313`** runs a build in that image (`_DITBOX_IMAGE` in `cloudbuild-dit.yaml`; default `ditbox:latest`). This is for pipeline refs that require Python 3.13: pipe-anchorages >= v5.1.0 and pipe-gaps >= v0.18.0. Until now these could only run from a laptop. A variant needs an explicit `BEAM_VERSION`, for example 2.78.0 for pipe-anchorages v5.1.1 and PR #184's cd3f9b0; without one, `make dit-cloud` stops before submitting. The per-pipeline default is the 3.12-era release's pin and would not install. `BEAM_VERSION=` means no pin.
+- **A guard step in `docker/ditbox/cloudbuild.yaml`** refuses to push any Python other than 3.12 to `:latest`, even when the build is submitted directly rather than through the Makefile. The SHA tag is now one complete substitution (`_SHA_TAG`, replacing `_GIT_SHA`). `DITBOX_PYTHON` must be a minor version (`3.13`, not `3.13.1`).
+
+#### Verified
+- `ditbox:py313` built and pushed from this branch (Cloud Build `118b4e01`, `sha256:11b24c28510b2756f415ae46b0fd67b23621b3e15406cb4b9c24d39627636f8b`); `:latest` unchanged.
+- Used by pipe-anchorages PR #184's April 2026 production test (Cloud Build `d76e37e4`, 2026-12-04, `DITBOX=py313 BEAM_VERSION=2.78.0`): Python 3.13.18, apache-beam 2.78.0 and pipe-anchorages 5.1.1 from `cd3f9b0` installed; 31 Dataflow jobs ran from nested docker containers; the comparison and the output expiry ran. A dry run in the same image went first (`20bd0998`).
+
 ### 2026-12-03: every output table expires
 
 Owner decision of 2026-12-03. Nothing ran: no BigQuery write, no `update_table` against a real table.

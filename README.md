@@ -147,6 +147,7 @@ What exists today. One line each; the linked doc has the detail. This section an
 | Dataflow temp and staging paths under `gs://<bucket>/dit/` | `dit.dataflow_paths` | 2026-10-22 | § 8 |
 | Per-user settings through `DIT_*` environment variables | `dit.workflow`, `.envrc.example` | 2026-05-14 | § 8 |
 | Cloud Build runtime: `make dit-cloud`, `ditbox`, `make publish-ditbox` | `cloudbuild-dit.yaml`, `docker/ditbox/` | 2026-05-15 | § 9 |
+| A Python 3.13 ditbox, opt-in per run (`DITBOX=py313`), for pipeline refs that need it | `docker/ditbox/`, `Makefile` | 2026-12-04 | § 8 |
 | Credentials in Cloud Build without a key file (`--network=cloudbuild`) | `dit.runners.docker` | 2026-06-03 | § 9 |
 | Production DAGs read as data; `dit composer-dag <snapshot>` ([PIPELINE-4700](https://globalfishingwatch.atlassian.net/browse/PIPELINE-4700)) | `dit.composer` | 2026-10-23 | [`composer-drift.md`](docs/composer-drift.md) |
 | Drift check for every workflow, with frozen specs for older versions | `dit.drift`, `workflows/composer_drift.py` | 2026-11-19; frozen 2026-11-24 | [`composer-drift.md`](docs/composer-drift.md) |
