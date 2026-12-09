@@ -114,6 +114,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Optional, Sequence
 
+from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit import dates as dit_dates
 from dit import workflow as dit_workflow
@@ -203,6 +204,17 @@ DEFAULT_SPATIAL_MEASURES_FQN = f"{PROJECT}.pipe_static.spatial_measures_20201105
 DEFAULT_START = "2020-01-01"
 DEFAULT_END = "2020-12-31"
 DEFAULT_TAIL_DAYS = 3
+
+# --cohort (dit.cohorts): the three sources a flag left unset reads. The
+# staging datalake holds the tables its DAG gives encounters v5.0.0; v4.4.0's
+# queries read the same columns and dry-run on them (2026-12-09). The spatial
+# measures stay a reference table outside any cohort.
+DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
+    "source_messages_fqn": dit_cohorts.ROLE_MESSAGES_POSITIONS,
+    "source_segment_info_fqn": dit_cohorts.ROLE_SEGMENT_INFO,
+    "source_segs_activity_fqn": dit_cohorts.ROLE_SEGS_ACTIVITY,
+}
 
 # Dataflow autoscaling ceiling. Mirrors prod's
 # detect_encounters_config.max_num_workers (composer-dags dags/core/vms/config.py),
@@ -732,22 +744,28 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--runner", default="dataflow", choices=["dataflow", "docker"],
                    help="dataflow: submit DataflowRunner from inside the container "
                         "(default). docker: DirectRunner inside the container.")
-    p.add_argument("--source-messages-fqn", default=DEFAULT_SOURCE_MESSAGES_FQN,
+    dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
+    p.add_argument("--source-messages-fqn", default=None,
                    help=f"Messages source (create_raw_encounters --source_table). "
-                        f"Default: {DEFAULT_SOURCE_MESSAGES_FQN}")
-    p.add_argument("--source-segment-info-fqn", default=DEFAULT_SOURCE_SEGMENT_INFO_FQN,
+                        f"Default: the cohort's ({DEFAULT_COHORT}: {DEFAULT_SOURCE_MESSAGES_FQN})")
+    p.add_argument("--source-segment-info-fqn", default=None,
                    help=f"segment_info (merge_encounters --vessel_id_table). "
-                        f"Default: {DEFAULT_SOURCE_SEGMENT_INFO_FQN}")
-    p.add_argument("--source-segs-activity-fqn", default=DEFAULT_SOURCE_SEGS_ACTIVITY_FQN,
+                        f"Default: the cohort's ({DEFAULT_COHORT}: "
+                        f"{DEFAULT_SOURCE_SEGMENT_INFO_FQN})")
+    p.add_argument("--source-segs-activity-fqn", default=None,
                    help=f"segs_activity, source of the bad-segs subquery. "
-                        f"Default: {DEFAULT_SOURCE_SEGS_ACTIVITY_FQN}")
+                        f"Default: the cohort's ({DEFAULT_COHORT}: "
+                        f"{DEFAULT_SOURCE_SEGS_ACTIVITY_FQN})")
     p.add_argument("--spatial-measures-fqn", default=DEFAULT_SPATIAL_MEASURES_FQN,
                    help="spatial_measures table. NOT in the staging cohort -- this "
                         "default reads a static PROD reference table (read-only). "
                         f"Default: {DEFAULT_SPATIAL_MEASURES_FQN}")
-    p.add_argument("--start", default=DEFAULT_START,
-                   help="Inclusive start date (also the merge step's full-history start).")
-    p.add_argument("--end", default=DEFAULT_END, help="Inclusive end date.")
+    p.add_argument("--start", default=None,
+                   help=f"Inclusive start date (also the merge step's full-history start). "
+                        f"Default: {DEFAULT_START} on {DEFAULT_COHORT}, else the cohort's window.")
+    p.add_argument("--end", default=None,
+                   help=f"Inclusive end date. Default: {DEFAULT_END} on {DEFAULT_COHORT}, "
+                        f"else the cohort's window.")
     p.add_argument("--tail-days", type=int, default=DEFAULT_TAIL_DAYS,
                    help="Number of trailing days re-run day-by-day in the "
                         "daily-slice modes.")
@@ -800,6 +818,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help_suffix="This workflow has no run-cache integration yet.",
     )
     args = p.parse_args(argv)
+    cohort = dit_cohorts.get(args.cohort)
+    dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
+    dit_cohorts.fill_dates(
+        args, cohort, default_cohort=DEFAULT_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
+    )
     # Validate before any cloud call: a typo'd mode that silently ran nothing
     # would look exactly like a passing run.
     args.modes = parse_modes(args.modes, choices=SELECTABLE_MODES)
@@ -870,6 +893,11 @@ def run(
     args.unreviewed = ctx.unreviewed
     args.worker_image = ctx.worker_image
     args.run_id = ctx.run_id
+    # Read live: record the sources' last-modified times (None on a frozen
+    # cohort) and check them again before comparing.
+    args.source_versions = dit_cohorts.source_versions([
+        args.source_messages_fqn, args.source_segment_info_fqn, args.source_segs_activity_fqn,
+    ])
 
     suffix = _resolve_suffix(args)
 
@@ -929,6 +957,7 @@ def run(
 
     if args.skip_comparisons:
         return 0
+    dit_cohorts.warn_if_sources_changed(getattr(args, "source_versions", None))
     return compare_all(raw_fqns, merged_fqns, args.modes)
 
 

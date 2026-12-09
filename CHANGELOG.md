@@ -27,6 +27,31 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 - The workflow's `--dry-run` from a local clone at the PR head (personal account; reads and BigQuery dry runs only): 7 variants, 54 calls, 6 comparisons; the copy is estimated at 0.074 GB (4.9 GB with `--production-input`). Nothing was created.
 - The drift check of the new spec at composer `origin/main` 728f967eb: in sync.
 
+### 2026-12-09: the staging datalake as a named source set (`--cohort staging-datalake`)
+
+The staging datalake (`gfw-int-ais-staging-datalake`) is the staging copy of production's pipe5 datalake: 500 vessels (a superset of the 2020 cohort's 142), 2012-01-01 to 2026-11-19, not frozen. Inventory: README § "Source data targets", "Target 1b".
+
+#### Added
+- **`dit.cohorts`**: named source sets. `STAGING_2020` (`pipe_ais_test_202408290000`) and `STAGING_DATALAKE`, each with its tables by role, the days every table has data, a narrow default window (the datalake's: June 2026), whether it is frozen, and its vessel count. Helpers: `add_cohort_arg`, `fill_sources`, `fill_dates`, `source_versions`, `warn_if_sources_changed`.
+- **`--cohort {staging-2020,staging-datalake}`** on seven workflows: `pipe_gaps/mode_equivalence.py`, `pipe_gaps/outage_recovery.py`, `port_visits/ais.py`, `port_visits/cross_version_ais.py`, `encounters/ais.py`, `pipe_segment/ais.py` and `pipe_segment/identity_match_key.py`. It gives every source flag left unset the cohort's table, and on the datalake the dates its window (outage recovery: the same stage shape over it). Explicit flags win. The default stays `staging-2020`: no workflow has run on the datalake yet. On the datalake, pipe-gaps reads `research_messages`, the table its DAG and production's give pipe-gaps; the 2020 cohort keeps `messages_positions`.
+- **Workflows that read their sources live** (pipe-gaps mode equivalence, port visits, encounters) record the sources' last-modified times when a source is neither a frozen cohort's table nor a DIT pin, and warn before comparing when one changed during the run. "Frozen" for the 2020 cohort means no running pipeline rewrites it: its tables were last modified on 2024-08-30, `normalized_messages` on 2026-06-03 (only the pipe-segment workflows read it, and they pin it).
+- **Reading the versions is best effort.** A source whose metadata cannot be read (no permission, a transient error) logs a warning and the run goes on. That run then reads no run-cache row, and its own row gets a key no other run computes (`unreadable:<unique value>`), so it is recorded for cleanup but never returned to a later run: never a stale result. A change of that source during the run is not detected. A view's last-modified time is its definition's, so a change of the data beneath a view does not show (no workflow passes a view through this path today).
+
+#### Changed
+- **Run-cache keys of `pipe_gaps/mode_equivalence.py` and `port_visits/ais.py` gain `source_versions`** when a source is neither a frozen cohort's table nor one of DIT's pinned copies (`dit_exp_*` in `tech_great_expectations`): the staging datalake, and any production table passed by flag. A row computed on other data is no longer a hit. Such runs miss once after this change, and again whenever their sources change. Runs on the 2020 cohort, and cross-version bindings (which read pinned copies), keep their keys and read no metadata.
+- **`encounters/vms.py`** (which runs `encounters/ais.py`'s code) reads its VMS sources' last-modified times at run start and end, and warns when one changed during the run. It has no run cache, so nothing else changes.
+- **Results on the two cohorts are not comparable.** Other vessels, other years, another pipeline lineage (pipe5: pipe-segment v6.1.1, pipe-measures 6.0.3, pipe-research 6.1.0). A run on the datalake is not a rerun of an earlier 2020 result.
+- **`--no-pin` on `outage_recovery.py` is refused when a source may change**: when either source is neither a frozen cohort's table nor a DIT pin (`dit.cohorts.is_frozen_source`), whatever `--cohort` says. So the datalake's tables, and production tables such as the VMS ones its docstring names, can no longer be read live by it; until now its help only warned against that. The 2020 cohort's tables still may.
+- **The staging cost hint** (`dit.workflow.is_staging_source`) treats the staging datalake as staging data.
+- `encounters/vms.py`'s namespace has `cohort = None` (VMS is a target of its own; no flag).
+- Source flags and date flags of the seven workflows default to `None` in the parser and are filled after parsing; a run without flags resolves the same values as before (tested per workflow).
+
+#### Not possible yet
+- **`pipe_events/fishing.py` and `cross_version_fishing.py`**: pipe-events v4.2.17 needs `product_vessel_info_summary`, which the datalake does not have. The 2020 cohort's covers 132 of the datalake's 500 vessels (its 327 vessel ids all exist in the datalake's `segment_vessel`), so steps 2 and 3 would drop the other vessels. The datalake's own fishing tables are written by pipe-events v9; the way in is the port to v9.0.0.
+
+#### Not verified
+- No run on the datalake. Schema fit was checked by reading each pipeline's queries at DIT's version and by BigQuery dry runs against the datalake tables, and the cohort figures by metadata reads and small queries (3.0 GB billed in total). Whether `automated-testing@` can read the project is not tested (see README).
+
 ### 2026-12-04: a Python 3.13 ditbox for Cloud Build runs
 
 #### Added

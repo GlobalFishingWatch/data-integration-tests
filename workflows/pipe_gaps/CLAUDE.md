@@ -51,7 +51,9 @@ pipe-gaps where v0.17.1 is installed.
    Today this is satisfied: the recovery range is `[outage_start -
    recovery_buffer_days, end]` (the recovery stage runs `pipe-gaps
    raw-gaps --start-date <recovery_start> --end-date <end + 1>` against the
-   pinned copy or, with `--no-pin`, the live source), which always
+   pinned copy or, with `--no-pin`, the live source; `--no-pin` is refused
+   since 2026-12-09 for any source that `dit.cohorts.is_frozen_source`
+   rejects, so only a frozen cohort's tables or DIT pins are read live), which always
    terminates at `end`. Keep it
    that way in any redesign. The same applies to any future "recovery"
    / "fix" stage in any sibling workflow.
@@ -183,7 +185,10 @@ every job ends at `--end`.
    as a param of its own.
 4. **`--synthetic-outage` filters the copy, not the source.** Stages 1
    and 2 read the view; stage 3 and the oracle read the unfiltered
-   copy. With `--no-pin` the view filters the live source.
+   copy. With `--no-pin` the view filters the live source. `--no-pin` is
+   refused for any source that `dit.cohorts.is_frozen_source` rejects (the
+   staging datalake, production tables): only sources that do not change
+   may be read live, since the jobs record no version of them.
 
 ### Worked example
 

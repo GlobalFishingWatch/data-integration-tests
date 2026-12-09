@@ -1032,7 +1032,11 @@ def require_empty_tables(
 
 
 def table_last_modified(table_fqn: str, *, project: str = DEFAULT_PROJECT) -> datetime:
-    """``lastModifiedTime`` of ``table_fqn``, timezone-aware."""
+    """``lastModifiedTime`` of ``table_fqn``, timezone-aware.
+
+    For a view this is when its definition last changed, not when the tables
+    beneath it did: it does not show a change of a view's data.
+    """
     return bigquery.Client(project=project).get_table(table_fqn).modified
 
 

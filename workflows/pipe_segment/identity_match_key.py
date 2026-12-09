@@ -294,6 +294,7 @@ from typing import Iterator, Optional, Sequence
 
 from dit import adjust
 from dit import bq as dit_bq
+from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit.dataflow_paths import dataflow_staging_location, dataflow_temp_location
 from dit.job_names import make_job_name
@@ -723,11 +724,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help="Optional SSVID filter to thin the source data (forwarded to "
                         "segment's --ssvid_filter_query). Highly recommended for DirectRunner "
                         "smoke tests; format: comma-separated double-quoted strings.")
+    dit_cohorts.add_cohort_arg(p, default=dit_cohorts.STAGING_2020.name)
     p.add_argument("--source-normalized-table",
-                   default=DEFAULT_SRC_NORMALIZED_TABLE,
+                   default=None,
                    help=f"Fully-qualified FQN of the normalized AIS messages source, which is "
                         f"pinned by copy over --date-range. "
-                        f"Default: {DEFAULT_SRC_NORMALIZED_TABLE} (staging cohort, "
+                        f"Default: the cohort's ({dit_cohorts.STAGING_2020.name}: "
+                        f"{DEFAULT_SRC_NORMALIZED_TABLE}, "
                         f"single date-partitioned table). Must be one table (not a view, not "
                         f"date-sharded tables) partitioned on `timestamp`, e.g. the prod cohort "
                         f"or a custom-filtered subset.")
@@ -751,6 +754,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                     "SQL steps have no workers.",
     )
     args = p.parse_args(argv)
+    # --cohort fills the source only: --date-range has no default here.
+    dit_cohorts.fill_sources(
+        args, dit_cohorts.get(args.cohort),
+        {"source_normalized_table": dit_cohorts.ROLE_NORMALIZED_MESSAGES},
+    )
 
     if getattr(args, _SATELLITE_OFFSETS_DEST) is not None:
         raise SystemExit(SATELLITE_OFFSETS_REMOVED)

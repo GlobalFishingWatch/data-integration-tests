@@ -52,6 +52,26 @@ Notes on the columns:
 - **Cancelling.** `make dit-cancel RUN_ID=<id>` finds Dataflow jobs by their `dit_run_id` label. The pipe-gaps, port-visits and encounters workflows and `pipe_segment/ais.py` stamp it; `pipe_segment/identity_match_key.py` does not; the pipe-events workflows run no Dataflow jobs.
 - **Runtime.** pipe-gaps submits Beam in-process (`dit.runners.dataflow`). Port visits, encounters and pipe-segment run Beam inside the pipeline's container (`dit.runners.docker`). pipe-events runs BigQuery SQL inside its container; pipe-segment's last four steps do too.
 
+## Source cohorts (`--cohort`)
+
+Two AIS staging cohorts are named source sets in `dit.cohorts` (README § "Source data targets"): `staging-2020` (142 vessels, 2020, not rewritten by a running pipeline) and `staging-datalake` (500 vessels, 2012 to 2026-11-19, production's pipe5 structure, rebuilt by its DAG). `--cohort` gives every source flag left unset the cohort's table and, on the datalake, the dates its window (June 2026). Explicit flags win.
+
+**New workflows default to `staging-datalake`. Existing ones keep `staging-2020`** and take the datalake as an opt-in, until a run on it passes; the runs that would decide each switch are listed in the per-pipeline pages. Status on 2026-12-09, from reading each pipeline's queries at DIT's version and BigQuery dry runs against the datalake (no run):
+
+| Workflow | Datalake inputs | Schema fit at DIT's version | Live reads | Decision |
+|---|---|---|---|---|
+| `pipe_gaps/mode_equivalence.py` | `research_messages` (what its DAG and production's give pipe-gaps), `segs_activity` | fits v0.17.1: every column read, dry runs pass | source versions in the cache key, warning on change | opt-in |
+| `pipe_gaps/outage_recovery.py` | the same | fits | pinned by copy; `--no-pin` refused | opt-in; stage dates follow the window |
+| `port_visits/ais.py` | `messages_positions`, `segment_info`, `segs_activity` | fits v5.0.1, the version its DAG runs | source versions in the cache key, warning on change | opt-in; `--source-dataset-stem` refused with it |
+| `port_visits/cross_version_ais.py` | the same | fits | pinned by copy | opt-in; refused with `--baseline-production` |
+| `encounters/ais.py` | the same | fits v4.4.0: every column read, dry runs pass | warning on change (no run cache) | opt-in; spatial measures stay a flag |
+| `encounters/vms.py` | | VMS is its own target | | no `--cohort` |
+| `pipe_events/fishing.py`, `cross_version_fishing.py` | `research_messages`, `segs_activity`, `segment_vessel` fit v4.2.17 | `product_vessel_info_summary` is missing; the 2020 cohort's covers 132 of 500 vessels; no identity tables | | **not possible yet**: port to v9.0.0 first |
+| `pipe_segment/ais.py` | `vessel_transmissions_normalized_v1.messages` | fits v5.1.0: it keeps 20 named fields, all present | pinned by copy | opt-in |
+| `pipe_segment/identity_match_key.py` | the same | fits | pinned by copy | opt-in (source only; `--date-range` stays required) |
+
+A run on the datalake is not comparable with a 2020 result: other vessels, years and lineage. Switching a default later changes that workflow's cache keys and the meaning of its past results; say so in the CHANGELOG and the pipeline's page when it happens.
+
 ## Orchestration declarations (`orchestration.py`)
 
 Each package has an `orchestration.py` declaring, per pipeline step, whether slices of a window may load in parallel, whether a run depends on the previous one, and on what evidence (`verified` with a Cloud Build id, `claimed` with its source, `untested`). The type and the judgement of a test outcome live in `dit.orchestration`; how the declarations map to Airflow (`depends_on_past`, `max_active_runs`) is in [`docs/plan.md`](../docs/plan.md) § "Orchestration capabilities". Seeded 2026-11-24 from the owner's statements; no declaration is `verified` yet. A run's result is recorded by editing the file, never automatically.

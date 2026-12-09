@@ -362,6 +362,25 @@ instead of computing one. Not planned work.
 view and not date-sharded tables. The incremental segmenter fails on a day
 without messages, so every day of the window must have some.
 
+**The staging datalake (`--cohort staging-datalake`, opt-in since 2026-12-09).**
+Both workflows take it (`dit.cohorts`); an unset `--source-normalized-table`
+then reads `gfw-int-ais-staging-datalake.vessel_transmissions_normalized_v1.messages`,
+the table the staging DAG gives pipe-segment v6.1.1. `ais.py`'s window defaults
+to June 2026; `identity_match_key.py` keeps `--date-range` required.
+- Schema fit at v5.1.0: `segment` reads `SELECT * EXCEPT (timestamp)` and keeps
+  20 named fields (code reading), all present; the datalake has `class_b_cs_flag`
+  where the 2020 cohort has `shard_date`, and v5.1.0 reads neither. The read and
+  the days-count query dry-run (2026-12-09).
+- Every day from 2012-01-01 to 2026-12-07 has messages; June 2026 has 573,712 to
+  about 700,000 a day, all from kpler (no receiver). Do not let a window reach the
+  current day: the table gets a new day daily.
+- Cost: the copy of June 2026 is 2.59 GB (dry run), about seven times the 2020
+  cohort's January. Both workflows pin by copy, so the table's changes do not
+  reach a run.
+- Why opt-in: no run on it yet. The run that would decide the switch:
+  `ais.py --cohort staging-datalake` with the default modes in Cloud Build
+  (10 Dataflow jobs on the pinned copy).
+
 Output tables go to `world-fishing-827.tech_great_expectations` by default
 (`--dest-dataset`). They expire after 30 days (7 when a table of the record is
 above 1 TiB; `--output-expiration-days` overrides); the pinned copy expires after 7

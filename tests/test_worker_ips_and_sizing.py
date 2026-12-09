@@ -234,6 +234,8 @@ def test_every_parser_validates_the_sizing_flags(name):
 @pytest.mark.parametrize("table, staging", [
     (STAGING_TABLE, True),
     ("world-fishing-827.pipe_ais_test_202408290000_published.segment_info", True),
+    ("gfw-int-ais-staging-datalake.measures_v1.messages_positions", True),
+    ("gfw-int-ais-datalake.measures_v1.messages_positions", False),
     (PROD_TABLE, False),
     ("world-fishing-827.tech_great_expectations.dit_exp_x_cross_version_messages_positions", False),
     ("pipe_ais_test_x.table", False),  # not project.dataset.table

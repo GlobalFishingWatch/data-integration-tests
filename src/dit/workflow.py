@@ -476,12 +476,17 @@ def log_worker_sizings(sizings: Mapping[str, WorkerSizing]) -> None:
 #: README § Source data targets): the non-production source the cost hint
 #: looks for.
 STAGING_DATASET_PREFIX = "pipe_ais_test_"
+#: Projects that hold staging data only (``dit.cohorts.STAGING_DATALAKE``).
+STAGING_PROJECTS = ("gfw-int-ais-staging-datalake",)
 
 
 def is_staging_source(table: str) -> bool:
-    """Whether ``table`` (``project.dataset.table``) is in the AIS staging cohort."""
+    """Whether ``table`` (``project.dataset.table``) is staging data: the 2020
+    AIS staging cohort, or the staging datalake (since 2026-12-09)."""
     parts = table.split(".")
-    return len(parts) == 3 and parts[1].startswith(STAGING_DATASET_PREFIX)
+    return len(parts) == 3 and (
+        parts[1].startswith(STAGING_DATASET_PREFIX) or parts[0] in STAGING_PROJECTS
+    )
 
 
 def production_sizing_hint(
