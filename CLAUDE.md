@@ -103,7 +103,9 @@ Most-recent-first: prepend new entries above the existing ones. Each entry is on
 
 **Not verified at commit time.** The variant image's build, and a run in it. The first use is the PR #184 April production test.
 
-**Sections moved.** `docker/ditbox/Dockerfile` (header, `ARG PYTHON_VERSION`); `docker/ditbox/cloudbuild.yaml` (`_PYTHON_VERSION`, `_TAG`, `_SHA_TAG_PREFIX`, the build arg); `cloudbuild-dit.yaml` (`_DITBOX_IMAGE`, step `name`); `Makefile` (`publish-ditbox` with `DITBOX_PYTHON`, `dit-cloud` with `DITBOX`); `docs/framework.md` § 8 (the variable table, ditbox); CHANGELOG § 2026-12-04.
+**Verified before merge (2026-12-04, recorded 2026-12-09).** `ditbox:py313` built from this branch (Cloud Build `118b4e01`, `sha256:11b24c28510b…`). The PR #184 April production test ran in it (Cloud Build `d76e37e4`, `DITBOX=py313 BEAM_VERSION=2.78.0`): Python 3.13.18, apache-beam 2.78.0, pipe-anchorages 5.1.1 from `cd3f9b0`; 31 Dataflow jobs from nested docker under `--network=cloudbuild`; comparison and output expiry ran. The build ended FAILURE only because the comparison found differences (DIT exits 1); the run itself is recorded with PR #107. `:latest` is still 3.12.
+
+**Sections moved.** `docker/ditbox/Dockerfile` (header, `ARG PYTHON_VERSION`); `docker/ditbox/cloudbuild.yaml` (`_PYTHON_VERSION`, `_TAG`, `_SHA_TAG`, the guard step, the build arg); `cloudbuild-dit.yaml` (`_DITBOX_IMAGE`, step `name`); `Makefile` (`publish-ditbox` with `DITBOX_PYTHON`, `dit-cloud` with `DITBOX`); `docs/framework.md` § 8 (the variable table, ditbox); CHANGELOG § 2026-12-04.
 
 ### 2026-12-03 — Review fixes on PR #109 (output expiry): only the DIT dataset; one table at a time
 
