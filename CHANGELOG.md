@@ -19,9 +19,10 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ### 2026-12-03: incremental port visits (pipe-anchorages PR #184); port visits compares with the reference by default
 
-Built against the PR head 2bc6bde on 2026-12-02 and retargeted to its head cd3f9b0 on 2026-12-03, with its base main a9a9d4c (v5.1.1). Between the two heads only the state table's schema changed for DIT (REQUIRED fields; the active port a RECORD). The test's two overlay images are built and pushed (2026-12-03); nothing else has run: no Dataflow job submitted, no table written. A `--dry-run` of the planned test lists its 16 jobs.
+Built against the PR head 2bc6bde on 2026-12-02 and retargeted to its head cd3f9b0 on 2026-12-03, with its base main a9a9d4c (v5.1.1). Between the two heads only the state table's schema changed for DIT (REQUIRED fields; the active port a RECORD). The test's two overlay images are built and pushed (2026-12-03). The runs are under Verified.
 
 #### Verified
+- **The April 2026 production test ran in Cloud Build on 2026-12-04** (build `d76e37e4`, `ditbox:py313`, `BEAM_VERSION=2.78.0`; head cd3f9b0, `1_bf` against `2_bfd:incremental --tail-days 29` from pinned production `raw_port_events`; 31 Dataflow jobs). NOT IDENTICAL: 3,539,636 visits identical, 106 differ (0.003 %) on 87 vessels, all at same-instant records of several segments, the exception the PR documents. Inputs did not change during the run. Details and the state-size observation: [`workflows/port_visits/README.md`](workflows/port_visits/README.md) § "The April 2026 production test". The README now gives the Cloud Build command (`DITBOX=py313 BEAM_VERSION=2.78.0`) instead of a laptop run.
 - **The PR #184 test ran on 2026-12-03** (run `a4e457827b92`; staging 2020, laptop run, DIT at da28ec6, images `v5.1.1-a9a9d4c-temp-dataset-905dc761` and `pr184-cd3f9b0-temp-dataset-0ba56e19`): 16 Dataflow jobs, all 5 visits comparisons IDENTICAL (10,596 visits each) and all 3 state comparisons IDENTICAL (309 vessels). The open visits, which table-check leaves out, were compared by hand: identical (174). The output expiry of #109 applied to every output, views included (30 days).
 
 #### Added

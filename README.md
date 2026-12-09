@@ -164,7 +164,7 @@ Ten workflows across five pipelines. What each one does, how to run it and what 
 |---|---|---|---|
 | pipe-gaps | `pipe_gaps/mode_equivalence.py` | Mode equivalence | Yes, at v0.17.1 (ported 2026-11-27; not yet run live) |
 | pipe-gaps | `pipe_gaps/outage_recovery.py` | A staged outage and recovery against one full run | Runs the same job as `mode_equivalence.py`; no spec of its own |
-| Port visits | `port_visits/ais.py` | Mode equivalence; parallel slices for step 1; since 2026-12-02 variants for pipe-anchorages PR #184's incremental mode (full, full with state, incremental; a base version with `@base`), not yet run | Yes |
+| Port visits | `port_visits/ais.py` | Mode equivalence; parallel slices for step 1; since 2026-12-02 variants for pipe-anchorages PR #184's incremental mode (full, full with state, incremental; a base version with `@base`), run on staging 2026-12-03 (identical) and on April 2026 production data 2026-12-04 (106 of 3.54 million visits differ, the exception the PR documents) | Yes |
 | Port visits | `port_visits/cross_version_ais.py` | Cross-version; production baseline | Runs `ais.py` |
 | Fishing events | `pipe_events/fishing.py` | Mode equivalence | No: older version and command line |
 | Fishing events | `pipe_events/cross_version_fishing.py` | Cross-version | Runs `fishing.py` |

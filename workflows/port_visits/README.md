@@ -201,7 +201,7 @@ The test runs step 2 alone (`--steps port_visits`), so the inputs are the same f
 
 ### Running the PR #184 test
 
-The two overlay images are built and pushed (2026-12-03; digests and build commands: [`docker/overlays/pipe-anchorages-temp-dataset/README.md`](../../docker/overlays/pipe-anchorages-temp-dataset/README.md) § "The images of the pipe-anchorages PR #184 test"). The run itself needs the owner's go-ahead.
+The two overlay images are built and pushed (2026-12-03; digests and build commands: [`docker/overlays/pipe-anchorages-temp-dataset/README.md`](../../docker/overlays/pipe-anchorages-temp-dataset/README.md) § "The images of the pipe-anchorages PR #184 test"). Both runs below are recorded in the run history; each new run needs the owner's go-ahead.
 
 ```bash
 DIT=<path to this repository>
@@ -240,7 +240,29 @@ The run starts with the `--thin-once` job, then the six variants (`--parallel` r
 
 **Cost** (estimate, not measured): 16 Dataflow jobs on the staging cohort, each a few minutes on one to a few workers, plus about 4.4 GB of BigQuery reads for the input; roughly USD 1 to 3 at list prices with e2-standard-2, more with the production-mirrored defaults (e2-custom-4-10496 for step 1, which the `--thin-once` job runs on, and e2-custom-4-10752 for step 2). Basis: Dataflow list prices and the staging job durations measured for the segmenter (build `4bb84ec0`: about five minutes per one-day job, most of it worker start and stop); no port-visits staging run has a measured cost.
 
-**Run it from a laptop.** `make dit-cloud` installs the pipeline checkout into ditbox, whose Python is 3.12, while pipe-anchorages requires Python 3.13 since v5.1.0 (`requires-python` in `pyproject.toml` at a9a9d4c, 2bc6bde and cd3f9b0). The install would fail before the workflow starts. Inferred from the files, not run; fixing ditbox is an open item.
+**Run it in Cloud Build, on the Python 3.13 ditbox.** pipe-anchorages requires Python 3.13 since v5.1.0 (`requires-python` at a9a9d4c, 2bc6bde and cd3f9b0), and the default ditbox is 3.12, so pass `DITBOX=py313` and the ref's Beam pin, `BEAM_VERSION=2.78.0` (`make dit-cloud` stops without an explicit pin on a variant; [`docs/framework.md`](../../docs/framework.md) § 8). `PROJECTS` must hold a clean clone of `anchorages_pipeline` with the PR fetched. A laptop run also works but blocks the laptop for hours and stalls the job chain when it sleeps. The April 2026 production test below, as it ran (build `d76e37e4`):
+
+```bash
+CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT= make dit-cloud \
+    PROJECTS=<dir with a clean anchorages_pipeline clone> PIPELINE=anchorages_pipeline REF=cd3f9b0 \
+    DITBOX=py313 BEAM_VERSION=2.78.0 WORKFLOW=workflows/port_visits/ais.py \
+    ARGS="--experiment-id pr184-apr26b --steps port_visits --start 2026-04-01 --end 2026-04-30 \
+      --thinned-message-table gfw-int-ais-datalake.port_visits_v1.raw_port_events \
+      --source-segment-info-fqn gfw-int-ais-datalake.segments_v1.segment_info \
+      --source-segs-activity-fqn gfw-int-ais-datalake.summarized_positions_v1.segs_activity \
+      --modes 1_bf,2_bfd:incremental --tail-days 29 \
+      --image-tag $HEAD_IMAGE --worker-image $HEAD_IMAGE --parallel"
+```
+
+### The April 2026 production test
+
+Backfill against day-by-day incremental on a month of production data, the hand-over the staging cohort is too small to stress. Build `d76e37e4`, 2026-12-04, 10:02 to 17:40 UTC: the `1_bf` job and 30 daily jobs, all done. `raw_port_events` was pinned as a copy; `segment_info` and `segs_activity` were read live, and the job history shows neither written while the run read them (writes at 02:13 and 03:20 UTC that day, next at 02:03 the following day).
+
+- **Result.** 3,539,636 of 3,539,648 / 3,539,654 visits identical; 106 differ (0.003 %) on 87 vessels: 12 only in the backfill, 18 only in the incremental, 76 with other values (mostly events; a few end times, by up to 15 days). The build ends FAILURE because DIT exits 1 on a difference.
+- **Every difference sits at a vessel's records of several segments at the same instant**, the one exception PR #184 documents (`CreateInOutEvents._one_record_per_instant`: the record kept is that of the segment with the most records in what the run walks, so a day and a month can keep different ones). About 700 of 1.7 million vessels have such instants in April; all 87 differing vessels are among them, and for 105 of the 106 visits the instant falls inside the visit or within 10 minutes of it (the last at 61 minutes). Such instants jump from 1 to 27 a day to 66 to 107 a day from 2026-04-22, when the AIS provider changed; a coincidence in time, not shown as the cause. A rule that does not depend on the range walked (the segment's id, or its first timestamp) would make the two agree; the PR states the exception as known.
+- **The state carries every vessel ever seen, and each run writes a full snapshot.** The state table was 34.5 GiB after 30 daily runs, against 4.7 GiB for the month's visits. A vessel with no records keeps its state, and each run writes one partition holding all of them, with no partition expiration (`PortVisitsStateTableConfig`). Built from the full history, the state would hold about 45.7 million vessels (estimated from `segment_info`; the same count for 1 to 7 April gives 782,058 against the run's 781,972). Compute stays far below production's daily full recompute, but storage grows by a full copy per run. For the PR's author to judge; the design is theirs.
+- **Each daily job is CPU-bound on one worker.** About 4.5 of 11 to 17 minutes is worker start and stop; in the jobs examined the autoscaler stayed at one worker (two on day 12) although four were allowed. A 16-vCPU worker (`--worker-machine-type e2-standard-16`) is estimated to cut a day to about 7 minutes; not tried.
+- Cost: about 0.06 USD of Dataflow per daily job and 0.40 USD for the backfill at list prices, with Dataflow's shuffle discount; about 5 USD for the run.
 
 ### Not covered yet
 
@@ -364,6 +386,7 @@ Evidence recorded in this repository. Builds are Cloud Build ids; "run" is DIT's
 | 2026-11-19 | staging smoke on today's default image (`v5.0.1-767770f-temp-dataset-905dc761`), three modes, both steps, experiment `pv-v501-smoke`, e2-standard-2 / 25 GB passed explicitly (`--worker-machine-type`, `--disk-size-gb`) for this staging run, smaller than the production-mirrored default of e2-highmem-4 / 50 GB | build `5f87695c` | 18 Dataflow jobs done; 10,596 visits per mode; all three pairs IDENTICAL. Also showed private worker IPs and `automated-testing@` reading the v20260302 named-anchorages table |
 
 | 2026-12-03 | PR #184 test (incremental port visits): base main a9a9d4c full rebuild against the PR head cd3f9b0 as `1_bf`, `1_bf:full-state`, `1_bf:incremental`, `2_bfd:incremental` and `7_bfdrerun:incremental`; staging 2020, `--steps port_visits --thin-once`, e2-standard-2 / 25 GB passed explicitly; laptop run from a clean clone at cd3f9b0, DIT at da28ec6 | run `a4e457827b92`, experiment `pr184` | 16 Dataflow jobs done in about 60 minutes. All 5 visits comparisons IDENTICAL (10,596 visits matched each). All 3 state comparisons of 2020-12-31 IDENTICAL (309 vessels each; `open_visits` excluded by table-check). The open visits compared by hand (a query over the four state views, `TO_JSON_STRING` of each vessel's `open_visits` ordered by `visit_id`, events included): 174 open visits, identical for all 309 vessels in every variant. Output expiry (#109) applied live: every output, views included, expires 2027-01-02 (30 days) |
+| 2026-12-04 | PR #184 April 2026 production test: head cd3f9b0 `1_bf` against `2_bfd:incremental --tail-days 29`, `--steps port_visits` from pinned production `raw_port_events`, live datalake `segment_info` / `segs_activity`, production-mirrored sizing, cap 4; Cloud Build on `ditbox:py313` (#110), `BEAM_VERSION=2.78.0`, DIT at 93544fb | build `d76e37e4`, run `5d290ce2750a`, experiment `pr184-apr26b` | 31 Dataflow jobs done, 10:02 to 17:40 UTC. NOT IDENTICAL: 3,539,636 visits identical, 106 differ (0.003 %) on 87 vessels, every one at same-instant records of several segments, the exception the PR documents (§ "The April 2026 production test"). Inputs unchanged during the run (job history). State table 34.5 GiB after 30 runs vs 4.7 GiB of visits. Outputs expire 2027-01-03, the pin 2026-12-11 |
 
 The October runs predate v5.0.1 and used the October overlay images; the 2026-11-19 smoke is the one run on today's default image.
 

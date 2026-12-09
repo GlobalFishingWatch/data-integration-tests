@@ -23,7 +23,7 @@ This table is the source of truth for DIT's default version against production's
 | Does my change match what production wrote? | `port_visits/cross_version_ais.py --baseline-production` (port visits only) |
 | Does a recovery backfill after an outage end in the clean state? | `pipe_gaps/outage_recovery.py --synthetic-outage` |
 | Can a step load slices of a window in parallel? | `port_visits/ais.py --modes 1_bf,6_parallel --steps thin_port_messages` (the only test of an orchestration declaration so far) |
-| Does an incremental mode give what a full rebuild gives, against the base version? | variants in the mode-equivalence workflow: `pipe_segment/ais.py` (`--incremental`, PR #227; run), `port_visits/ais.py` (`--incremental`, pipe-anchorages PR #184; not run yet) |
+| Does an incremental mode give what a full rebuild gives, against the base version? | variants in the mode-equivalence workflow: `pipe_segment/ais.py` (`--incremental`, PR #227; run), `port_visits/ais.py` (`--incremental`, pipe-anchorages PR #184; run on staging and on April 2026 production data) |
 | Does DIT still run what production runs? | `workflows/composer_drift.py` (reads composer, runs nothing) |
 
 For encounters and pipe-events, a mode-equivalence run tests the old version DIT drives, not production's. Read the entry page first.

@@ -84,6 +84,19 @@ Notes:
 
 Most-recent-first: prepend new entries above the existing ones. Each entry is one commit's worth of plan-doc changes; cite which sections moved.
 
+### 2026-12-09 — PR #107: main merged in (#110); the April 2026 production test of pipe-anchorages PR #184 recorded
+
+**Run.** Build `d76e37e4` (2026-12-04, 10:02 to 17:40 UTC), run `5d290ce2750a`, experiment `pr184-apr26b`, on `ditbox:py313` (#110) with `BEAM_VERSION=2.78.0`, DIT at 93544fb. Head cd3f9b0 only: `1_bf` against `2_bfd:incremental --tail-days 29` over 2026-04-01 to 04-30, `--steps port_visits`, step 2 from production's `raw_port_events` pinned as a copy, datalake `segment_info` and `segs_activity` read live, production-mirrored sizing, cap 4. The owner chose no `full-state` variant and no base side for this run. An earlier laptop attempt (run 4934410f0118) was stopped on 2026-12-03 because a laptop run blocks suspend; this is why #110 exists.
+
+**Result.** NOT IDENTICAL: 3,539,636 visits identical, 106 differ (0.003 %) on 87 vessels.
+- **Inputs:** `raw_port_events` pinned; for the live two, the job history (`tech_dq_monitoring.v_all_gcp_projects_queries`) shows writes at 02:13 and 03:20 UTC on 2026-12-04, next at 02:03 on 12-05, so neither changed while the run read them.
+- **Cause, from data:** every differing vessel has records of several segments at the same instant (about 700 of 1.7 million vessels in April). For 105 of the 106 visits such an instant falls inside the visit or within 10 minutes of it, the last at 61 minutes. That is the exception the PR documents in `CreateInOutEvents._one_record_per_instant`: the kept record is the segment's with the most records in what the run walks, which a day and a month count differently. Such instants rise from 2026-04-22, when the AIS provider changed; not shown as the cause.
+- **Observed on the side, for the PR's author:** the state carries every vessel ever seen and each run writes a full snapshot partition, with no partition expiration. 34.5 GiB after 30 runs vs 4.7 GiB of visits; a full-history state about 45.7 million vessels (estimated from `segment_info`, calibrated on 1 to 7 April: 782,058 against the run's 781,972). Daily jobs are CPU-bound on one worker; a 16-vCPU worker is estimated at about 7 minutes a day, not tried.
+
+**Decisions.** None new for DIT. Main merged into the branch (not rebased): each of the 12 commits would conflict in CHANGELOG and this file, and the PR is squash-merged. Both conflicts resolved by keeping both sides, newest first.
+
+**Sections moved.** `workflows/port_visits/README.md` (§ "Running the PR #184 test": Cloud Build command replaces "Run it from a laptop"; new § "The April 2026 production test"; run history row); CHANGELOG § 2026-12-03 Verified.
+
 ### 2026-12-04 — A Python 3.13 ditbox variant, opt-in per run
 
 **Trigger.** pipe-anchorages requires Python >= 3.13 since v5.1.0, and pipe-gaps since v0.18.0, which the AIS v5 DAG has been configured for since 2026-12-02. ditbox is built on `python:3.12-slim`, so `make dit-cloud` could not install those refs. The PR #184 tests of 2026-12-03 therefore ran from a laptop. The owner stopped the April production run because a laptop run blocks suspend and stalls the job chain when the laptop sleeps, and asked for Cloud Build instead.
