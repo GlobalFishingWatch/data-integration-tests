@@ -300,6 +300,28 @@ def frozen_cohort_of(fqn: str) -> Optional[Cohort]:
     return None
 
 
+#: DIT's own pinned inputs: copies and views in its canonical dataset, all
+#: named ``dit_exp_...`` (``dit.bq._experiment_table_fqn``). A copy does not
+#: change after the run that made it, and a pinned view's name fixes its
+#: definition. A cross-version binding reads only these.
+PINNED_DATASET = "tech_great_expectations"
+PINNED_TABLE_PREFIX = "dit_exp_"
+
+
+def is_pinned_input(fqn: str) -> bool:
+    """Whether ``fqn`` is one of DIT's pinned copies or views."""
+    parts = fqn.split(".")
+    return len(parts) == 3 and parts[1] == PINNED_DATASET and parts[2].startswith(
+        PINNED_TABLE_PREFIX
+    )
+
+
+def is_frozen_source(fqn: str) -> bool:
+    """Whether a run may read ``fqn`` live without recording its version: a
+    table of a frozen cohort, or one of DIT's pinned inputs."""
+    return is_pinned_input(fqn) or frozen_cohort_of(fqn) is not None
+
+
 def _table_modified(fqn: str) -> str:
     """``lastModifiedTime`` of ``fqn`` as an ISO string. Replaced in the tests."""
     from dit import bq as dit_bq
@@ -308,16 +330,17 @@ def _table_modified(fqn: str) -> str:
 
 
 def source_versions(fqns: Sequence[str]) -> Optional[dict[str, str]]:
-    """Last-modified time per source, or ``None`` when every source is in a
-    frozen cohort.
+    """Last-modified time per source, or ``None`` when every source is frozen
+    (:func:`is_frozen_source`: a frozen cohort's table, or a DIT pin).
 
     A run that reads a source live (without a pinned copy) puts these into its
     run-cache key, so an earlier row computed on other data is never a hit,
     and checks them again before comparing (:func:`warn_if_sources_changed`).
-    Runs on frozen cohorts read no metadata and keep their keys unchanged.
+    Runs on frozen cohorts, and cross-version bindings on pinned copies, read
+    no metadata and keep their keys unchanged.
     """
     unique = list(dict.fromkeys(f for f in fqns if f))
-    if all(frozen_cohort_of(f) is not None for f in unique):
+    if all(is_frozen_source(f) for f in unique):
         return None
     return {f: _table_modified(f) for f in unique}
 

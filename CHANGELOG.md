@@ -16,7 +16,8 @@ The staging datalake (`gfw-int-ais-staging-datalake`) is the staging copy of pro
 - **Workflows that read their sources live** (pipe-gaps mode equivalence, port visits, encounters) record the sources' last-modified times when a source is outside a frozen cohort, and warn before comparing when one changed during the run.
 
 #### Changed
-- **Run-cache keys of `pipe_gaps/mode_equivalence.py` and `port_visits/ais.py` gain `source_versions`** when a source is outside a frozen cohort: the staging datalake, and any production table passed by flag. A row computed on other data is no longer a hit. Such runs miss once after this change, and again whenever their sources change. Runs on the 2020 cohort keep their keys.
+- **Run-cache keys of `pipe_gaps/mode_equivalence.py` and `port_visits/ais.py` gain `source_versions`** when a source is neither a frozen cohort's table nor one of DIT's pinned copies (`dit_exp_*` in `tech_great_expectations`): the staging datalake, and any production table passed by flag. A row computed on other data is no longer a hit. Such runs miss once after this change, and again whenever their sources change. Runs on the 2020 cohort, and cross-version bindings (which read pinned copies), keep their keys and read no metadata.
+- **`encounters/vms.py`** (which runs `encounters/ais.py`'s code) reads its VMS sources' last-modified times at run start and end, and warns when one changed during the run. It has no run cache, so nothing else changes.
 - **Results on the two cohorts are not comparable.** Other vessels, other years, another pipeline lineage (pipe5: pipe-segment v6.1.1, pipe-measures 6.0.3, pipe-research 6.1.0). A run on the datalake is not a rerun of an earlier 2020 result.
 - **`--no-pin` on `outage_recovery.py` is refused with `--cohort staging-datalake`**: its tables are rebuilt.
 - **The staging cost hint** (`dit.workflow.is_staging_source`) treats the staging datalake as staging data.

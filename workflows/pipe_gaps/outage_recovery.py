@@ -1026,10 +1026,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     for dest, value in zip(_STAGE_DATE_DESTS, stage_defaults):
         if getattr(args, dest) is None:
             setattr(args, dest, value)
-    if args.no_pin and not cohort.frozen:
+    from_cohort = [
+        s for s in (args.source_messages, args.source_segments)
+        if s.rsplit(".", 1)[0] in cohort.datasets
+    ]
+    if args.no_pin and not cohort.frozen and from_cohort:
         p.error(
             f"--no-pin reads the sources live, and cohort {cohort.name} is not frozen "
-            f"(its tables are rebuilt). Pin them (the default)."
+            f"(its tables are rebuilt): {', '.join(from_cohort)}. Pin them (the default)."
         )
 
     # Cross-validate stage boundaries:

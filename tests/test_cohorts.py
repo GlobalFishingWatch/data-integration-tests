@@ -153,6 +153,25 @@ def test_fill_dates_other_cohort_takes_its_window_and_explicit_wins():
 # Source versions
 # --------------------------------------------------------------------------
 
+def test_dit_pins_count_as_frozen(source_modified):
+    """Cross-version bindings read DIT's own pinned copies: they do not change,
+    so their keys stay unchanged and no metadata is read."""
+    from dit import bq as dit_bq
+
+    pin = dit_bq.pinned_source_fqn(
+        c.STAGING_DATALAKE.table(c.ROLE_MESSAGES_POSITIONS),
+        experiment_id="e-1", role="cross_version",
+        window=dit_bq.SourceWindow("timestamp", date(2026, 6, 1), date(2026, 7, 1)),
+        pinned_at=dit_bq.parse_pin_stamp("20261209t120000z"),
+    )
+    assert pin.split(".")[1] == dit_bq.CANONICAL_DATASET == c.PINNED_DATASET
+    assert c.is_pinned_input(pin) and c.is_frozen_source(pin)
+    assert c.source_versions([pin]) is None
+    assert source_modified["_calls"] == "0"
+    # Other tables of DIT's dataset (outputs) are not pins.
+    assert not c.is_pinned_input("world-fishing-827.tech_great_expectations.three_way_x_1_bf")
+
+
 def test_frozen_cohort_sources_read_no_metadata(source_modified):
     tables = [c.STAGING_2020.table(c.ROLE_MESSAGES_POSITIONS),
               c.STAGING_2020.table(c.ROLE_SEGS_ACTIVITY)]
@@ -315,6 +334,12 @@ def test_outage_recovery_refuses_no_pin_on_a_cohort_that_changes():
     with pytest.raises(SystemExit):
         gaps_outage.parse_args(["--cohort", "staging-datalake", "--no-pin"])
     assert gaps_outage.parse_args(["--no-pin"]).no_pin
+    # Only the cohort's own tables are refused: explicit other sources may.
+    args = gaps_outage.parse_args([
+        "--cohort", "staging-datalake", "--no-pin",
+        "--source-messages", "mine.ds.messages", "--source-segments", "mine.ds.segs",
+    ])
+    assert args.no_pin
 
 
 def test_identity_match_key_takes_the_cohort_source_only():
