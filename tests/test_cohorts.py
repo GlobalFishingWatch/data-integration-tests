@@ -334,12 +334,109 @@ def test_outage_recovery_refuses_no_pin_on_a_cohort_that_changes():
     with pytest.raises(SystemExit):
         gaps_outage.parse_args(["--cohort", "staging-datalake", "--no-pin"])
     assert gaps_outage.parse_args(["--no-pin"]).no_pin
-    # Only the cohort's own tables are refused: explicit other sources may.
+
+
+def test_outage_recovery_refuses_no_pin_on_datalake_sources_under_the_default_cohort(capsys):
+    """The check is on the sources, not on --cohort: datalake tables passed by
+    flag under staging-2020 must not be read live without a version either."""
+    with pytest.raises(SystemExit):
+        gaps_outage.parse_args([
+            "--no-pin",
+            "--source-messages", c.STAGING_DATALAKE.table(c.ROLE_RESEARCH_MESSAGES),
+            "--source-segments", c.STAGING_DATALAKE.table(c.ROLE_SEGS_ACTIVITY),
+        ])
+    err = capsys.readouterr().err
+    assert "may change during the run" in err
+    assert c.STAGING_DATALAKE.table(c.ROLE_RESEARCH_MESSAGES) in err
+    # One changing source is enough.
+    with pytest.raises(SystemExit):
+        gaps_outage.parse_args(["--no-pin", "--source-messages", "prod.ds.messages"])
+    # A frozen cohort's tables may go unpinned, whatever --cohort says.
     args = gaps_outage.parse_args([
         "--cohort", "staging-datalake", "--no-pin",
-        "--source-messages", "mine.ds.messages", "--source-segments", "mine.ds.segs",
+        "--source-messages", c.STAGING_2020.table(c.ROLE_MESSAGES_POSITIONS),
+        "--source-segments", c.STAGING_2020.table(c.ROLE_SEGS_ACTIVITY),
     ])
     assert args.no_pin
+
+
+def test_source_versions_survive_a_failed_metadata_read(monkeypatch, caplog):
+    """A failed read warns and goes on; the run's key matches no other row, and
+    the run reads no cache row (no constant placeholder, no stale result)."""
+    good = c.STAGING_DATALAKE.table(c.ROLE_SEGMENT_INFO)
+    bad = c.STAGING_DATALAKE.table(c.ROLE_SEGS_ACTIVITY)
+
+    def flaky(fqn):
+        if fqn == bad:
+            raise PermissionError("403 bigquery.tables.get denied")
+        return "2026-12-06T07:00:00+00:00"
+
+    monkeypatch.setattr(c, "_table_modified", flaky)
+    with caplog.at_level(logging.WARNING, logger="dit.cohorts"):
+        first = c.source_versions([good, bad])
+    assert first[good] == "2026-12-06T07:00:00+00:00"
+    assert first[bad].startswith(c.UNREADABLE_VERSION_PREFIX)
+    assert "could not read the last-modified time of " + bad in caplog.text
+    assert "will not reuse the run cache" in caplog.text
+    second = c.source_versions([good, bad])
+    assert second[bad] != first[bad]  # unique per run: never a shared key
+    assert not c.versions_readable(first)
+    assert not c.use_run_cache(False, first)
+    assert c.use_run_cache(False, {good: "x"}) and c.use_run_cache(False, None)
+    assert not c.use_run_cache(True, None)
+    # The source that could not be read is not compared at the end.
+    assert c.changed_sources(first) == []
+
+
+def test_a_failed_metadata_read_turns_the_cache_off_in_mode_equivalence():
+    args = gaps_modes.parse_args(["--cohort", "staging-datalake"])
+    args.source_versions = {args.source_messages: c.UNREADABLE_VERSION_PREFIX + "abc"}
+    assert not c.use_run_cache(args.no_cache, args.source_versions)
+    params = gaps_modes.canonical_params_dict(args, gaps_modes.MODE_BF)
+    assert params["source_versions"] == args.source_versions
+
+
+def test_mode_equivalence_warns_when_a_source_changes_during_the_run(
+    monkeypatch, source_modified, caplog,
+):
+    """main() reads the versions after the run context, the modes run, a source
+    changes in between, and the warning comes before the comparison."""
+    from unittest.mock import patch
+
+    from dit.workflow import RunContext
+
+    ctx = RunContext(
+        pipeline_commit="abc1234", unreviewed=False, pipeline_commit_parent=None,
+        worker_image="img", worker_image_digest="img@sha256:00", run_id="rid01",
+        dit_commit="def5678",
+    )
+    changed = c.STAGING_DATALAKE.table(c.ROLE_RESEARCH_MESSAGES)
+    events: list[str] = []
+
+    def fake_run_with_cache(fn, *, args, mode, output_fqn, execute_kwargs, **_):
+        events.append(f"run {mode}")
+        # The staging DAG rewrites the messages while the modes run.
+        source_modified[changed] = "2026-12-10T05:00:00+00:00"
+        return output_fqn
+
+    def fake_compare(a, b, keys):
+        events.append("compare")
+        return 0
+
+    with (
+        patch.object(gaps_modes, "resolve_run_context", return_value=ctx),
+        patch.object(gaps_modes, "_run_with_cache", side_effect=fake_run_with_cache),
+        patch.object(gaps_modes.dit_compare, "compare_tables", side_effect=fake_compare),
+        caplog.at_level(logging.WARNING, logger="dit.cohorts"),
+    ):
+        rc = gaps_modes.main([
+            "--cohort", "staging-datalake", "--runner", "docker",
+            "--modes", "1_bf,2_bfd", "--experiment-id", "e1",
+        ])
+    assert rc == 0
+    assert events == ["run 1_bf", "run 2_bfd", "compare"]
+    assert "sources changed while this run read them live" in caplog.text
+    assert changed in caplog.text
 
 
 def test_identity_match_key_takes_the_cohort_source_only():

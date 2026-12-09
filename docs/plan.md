@@ -239,7 +239,7 @@ def add_cohort_arg(parser, *, default: str) -> None: ...       # --cohort
 def fill_sources(args, cohort, sources: Mapping[dest, role | {cohort: role}], *, flags=None) -> None: ...
 def fill_dates(args, cohort, *, default_cohort, defaults, start="start", end="end",
                end_exclusive=False) -> None: ...
-def source_versions(fqns) -> dict[str, str] | None: ...       # None when every source is in a frozen cohort
+def source_versions(fqns) -> dict[str, str] | None: ...       # None when every source is frozen (cohort table or DIT pin); best effort
 def warn_if_sources_changed(versions) -> list[str]: ...       # best effort; never fails a run
 ```
 

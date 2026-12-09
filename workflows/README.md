@@ -52,7 +52,7 @@ Notes on the columns:
 
 ## Source cohorts (`--cohort`)
 
-Two AIS staging cohorts are named source sets in `dit.cohorts` (README § "Source data targets"): `staging-2020` (142 vessels, 2020, frozen) and `staging-datalake` (500 vessels, 2012 to 2026-11-19, production's pipe5 structure, rebuilt by its DAG). `--cohort` gives every source flag left unset the cohort's table and, on the datalake, the dates its window (June 2026). Explicit flags win.
+Two AIS staging cohorts are named source sets in `dit.cohorts` (README § "Source data targets"): `staging-2020` (142 vessels, 2020, not rewritten by a running pipeline) and `staging-datalake` (500 vessels, 2012 to 2026-11-19, production's pipe5 structure, rebuilt by its DAG). `--cohort` gives every source flag left unset the cohort's table and, on the datalake, the dates its window (June 2026). Explicit flags win.
 
 **New workflows default to `staging-datalake`. Existing ones keep `staging-2020`** and take the datalake as an opt-in, until a run on it passes; the runs that would decide each switch are listed in the per-pipeline pages. Status on 2026-12-09, from reading each pipeline's queries at DIT's version and BigQuery dry runs against the datalake (no run):
 

@@ -409,7 +409,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
                    help="anchorages_pipeline checkout used for git worktrees.")
     dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
     p.add_argument("--source-dataset-stem", default=None,
-                   help=f"Source dataset stem (in world-fishing-827) to pin from; the --source-*-fqn "
+                   help=f"Source dataset stem (in world-fishing-827) to pin from; the "
+                        f"--source-*-fqn "
                         f"flags override single tables. Default {DEFAULT_SOURCE_DATASET_STEM}, on "
                         f"{DEFAULT_COHORT} only; refused with another --cohort.")
     p.add_argument("--source-messages-fqn", default=None,

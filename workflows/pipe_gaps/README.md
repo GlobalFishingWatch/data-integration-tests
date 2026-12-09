@@ -119,7 +119,7 @@ Both workflows take `--cohort staging-datalake` (`dit.cohorts`). Unset sources t
 
 - **Schema fit:** v0.17.1's messages query reads `ssvid`, `msgid`, `seg_id`, `timestamp`, `lat`, `lon`, `receiver_type`, `distance_from_shore_m`, `distance_from_port_m` and `type`; the segments query `seg_id`, `good_seg2`, `overlapping_and_short`. All are in both datalake tables (dry runs, 2026-12-09).
 - **Cost:** the messages of June 2026 with the one-day lookback are 0.80 GB (dry run); `segs_activity` is 0.02 GB.
-- **It changes.** `outage_recovery.py` pins by copy as always, and refuses `--no-pin` on it. `mode_equivalence.py` reads live: the sources' last-modified times go into its cache key, and a change during the run is logged before the comparison.
+- **It changes.** `outage_recovery.py` pins by copy as always, and refuses `--no-pin` on it (and on any other source that may change, whatever `--cohort` says). `mode_equivalence.py` reads live: the sources' last-modified times go into its cache key, and a change during the run is logged before the comparison.
 - **Not comparable** with 2020 results: `research_messages` has fewer rows than `messages_positions` (about 40 % in January 2020), and the vessels, years and lineage differ.
 - **Why opt-in, not the default:** no run on it yet. The run that would decide the switch: `mode_equivalence.py --cohort staging-datalake` in Cloud Build (11 Dataflow jobs; about 4 GB read; the report of 2026-12-09 has the estimate). Switching changes the cache keys and the meaning of past results.
 

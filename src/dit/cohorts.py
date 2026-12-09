@@ -4,9 +4,12 @@ A cohort is a set of input tables that belong together: one pipeline lineage,
 one set of vessels, one data window. DIT has two AIS staging cohorts:
 
 * ``staging-2020``: ``world-fishing-827.pipe_ais_test_202408290000_{internal,
-  published}``. 142 vessels, 2020 only, v3 lineage. Frozen: its tables were
-  last modified in 2024 (``normalized_messages`` in 2026-06), so a run can read
-  it live. The default of every existing workflow.
+  published}``. 142 vessels, 2020 only, v3 lineage. Treated as frozen: no
+  running pipeline rewrites it. Its tables were last modified on 2024-08-30
+  (table metadata, read 2026-12-09), except ``normalized_messages``, last
+  modified on 2026-06-03 (cause not checked). Only the pipe-segment workflows
+  read that table, and they pin it by copy. So a run may read the cohort's
+  tables live. The default of every existing workflow.
 * ``staging-datalake``: ``gfw-int-ais-staging-datalake``, the staging copy of
   production's pipe5 datalake (``gfw-int-ais-datalake``), one dataset per
   stage. 500 vessels (a superset of the 142), 2012-01-01 to 2026-11-19, about
@@ -56,6 +59,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import logging
+import uuid
 from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
 from types import MappingProxyType
@@ -329,6 +333,11 @@ def _table_modified(fqn: str) -> str:
     return dit_bq.table_last_modified(fqn).isoformat()
 
 
+#: What a source's version is when its metadata could not be read: this prefix
+#: and a value unique to the run, so the run's cache key matches no other row.
+UNREADABLE_VERSION_PREFIX = "unreadable:"
+
+
 def source_versions(fqns: Sequence[str]) -> Optional[dict[str, str]]:
     """Last-modified time per source, or ``None`` when every source is frozen
     (:func:`is_frozen_source`: a frozen cohort's table, or a DIT pin).
@@ -338,18 +347,59 @@ def source_versions(fqns: Sequence[str]) -> Optional[dict[str, str]]:
     and checks them again before comparing (:func:`warn_if_sources_changed`).
     Runs on frozen cohorts, and cross-version bindings on pinned copies, read
     no metadata and keep their keys unchanged.
+
+    Best effort. A source whose metadata cannot be read (no permission, a
+    transient error) is logged and gets ``unreadable:<unique value>``: the run
+    goes on, but its cache key matches no other row, and :func:`use_run_cache`
+    tells the workflow not to read the cache at all. Its row is still written,
+    for cleanup; it is never returned to a later run. Never a constant
+    placeholder: that could match a row computed on older data.
+
+    The time is a table's ``lastModifiedTime``. For a view that is the time
+    its definition last changed, not its data's: a change in a table beneath a
+    view does not show. No workflow passes a view through this path today.
     """
     unique = list(dict.fromkeys(f for f in fqns if f))
     if all(is_frozen_source(f) for f in unique):
         return None
-    return {f: _table_modified(f) for f in unique}
+    versions: dict[str, str] = {}
+    for fqn in unique:
+        try:
+            versions[fqn] = _table_modified(fqn)
+        except Exception as exc:  # noqa: BLE001 - metadata must never stop a run
+            logger.warning(
+                "could not read the last-modified time of %s (%s): this run will not "
+                "reuse the run cache, and a change of this source during the run will "
+                "not be detected.", fqn, exc,
+            )
+            versions[fqn] = f"{UNREADABLE_VERSION_PREFIX}{uuid.uuid4().hex}"
+    return versions
+
+
+def versions_readable(versions: Optional[Mapping[str, str]]) -> bool:
+    """Whether every source's version in ``versions`` was read (``None``, a run
+    on frozen sources only, counts as read)."""
+    return not versions or not any(
+        v.startswith(UNREADABLE_VERSION_PREFIX) for v in versions.values()
+    )
+
+
+def use_run_cache(no_cache: bool, versions: Optional[Mapping[str, str]]) -> bool:
+    """Whether a run may reuse run-cache rows: not with ``--no-cache``, and not
+    when a source's version could not be read (the run then cannot know that a
+    row was computed on the data it reads now)."""
+    return not no_cache and versions_readable(versions)
 
 
 def changed_sources(versions: Optional[Mapping[str, str]]) -> list[str]:
-    """The sources whose last-modified time differs from ``versions`` now."""
+    """The sources whose last-modified time differs from ``versions`` now.
+    Sources whose version could not be read at the start are skipped."""
     if not versions:
         return []
-    return [f for f, then in versions.items() if _table_modified(f) != then]
+    return [
+        f for f, then in versions.items()
+        if not then.startswith(UNREADABLE_VERSION_PREFIX) and _table_modified(f) != then
+    ]
 
 
 def warn_if_sources_changed(versions: Optional[Mapping[str, str]]) -> list[str]:

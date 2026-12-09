@@ -1776,7 +1776,10 @@ def _run_with_cache(
         # never reads the cache; its row is still written, for cleanup, also
         # when a slice failed (status 'failed'), since the table then holds
         # the slices that succeeded.
-        use_cache=not args.no_cache and mode != MODE_PARALLEL and variant.plain,
+        use_cache=(
+            dit_cohorts.use_run_cache(args.no_cache, getattr(args, "source_versions", None))
+            and mode != MODE_PARALLEL and variant.plain
+        ),
         record_failures=(ParallelSlicesFailed,) if mode == MODE_PARALLEL else (),
         output_expiration_days=getattr(args, "output_expiration_days", None),
     )
@@ -2125,7 +2128,9 @@ def _thin_once(args: argparse.Namespace, suffix: str) -> str:
         output_fqn=_thinned_table(args, suffix, INPUT_TAG),
         execute_kwargs={"args": args, "suffix": suffix},
         log_label=f"{STEP_THIN} (--thin-once)",
-        use_cache=not args.no_cache,
+        use_cache=dit_cohorts.use_run_cache(
+            args.no_cache, getattr(args, "source_versions", None),
+        ),
         output_expiration_days=getattr(args, "output_expiration_days", None),
     )
 

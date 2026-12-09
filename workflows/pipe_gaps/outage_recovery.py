@@ -932,7 +932,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
               "during the run. The staging cohort (`pipe_ais_test_*`, 2020 "
               "AIS data) is the canonical case. On prod-VMS or any other "
               "moving source the 3+1 jobs would each read a different state: "
-              "DO NOT USE. The pin flags are then ignored. The run cache "
+              "refused since 2026-12-09 for any source that is not a frozen "
+              "cohort's table or a DIT pin (dit.cohorts.is_frozen_source), "
+              "e.g. the staging datalake. The pin flags are then ignored. The run cache "
               "treats live reads of the same sources as the same inputs; "
               "pass --no-cache if the source may have changed since."),
     )
@@ -1026,14 +1028,17 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     for dest, value in zip(_STAGE_DATE_DESTS, stage_defaults):
         if getattr(args, dest) is None:
             setattr(args, dest, value)
-    from_cohort = [
+    # --no-pin reads the sources live and records no version, so only sources
+    # that do not change may go unpinned: a frozen cohort's tables or DIT's own
+    # pins. Whatever the --cohort, a datalake or production table is refused.
+    changing = [
         s for s in (args.source_messages, args.source_segments)
-        if s.rsplit(".", 1)[0] in cohort.datasets
+        if not dit_cohorts.is_frozen_source(s)
     ]
-    if args.no_pin and not cohort.frozen and from_cohort:
+    if args.no_pin and changing:
         p.error(
-            f"--no-pin reads the sources live, and cohort {cohort.name} is not frozen "
-            f"(its tables are rebuilt): {', '.join(from_cohort)}. Pin them (the default)."
+            f"--no-pin reads the sources live, and these may change during the run: "
+            f"{', '.join(changing)}. Pin them (the default)."
         )
 
     # Cross-validate stage boundaries:

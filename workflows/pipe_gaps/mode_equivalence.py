@@ -402,7 +402,9 @@ def _run_with_cache(
         extra_output_tables=raw_gaps.output_tables(output_fqn)[1:],
         execute_kwargs=execute_kwargs,
         log_label=mode,
-        use_cache=not args.no_cache,
+        use_cache=dit_cohorts.use_run_cache(
+            args.no_cache, getattr(args, "source_versions", None),
+        ),
         # A mode that fails part-way is recorded too, so cleanup finds its tables.
         record_failures=raw_gaps.RECORDED_FAILURES,
         output_expiration_days=getattr(args, "output_expiration_days", None),

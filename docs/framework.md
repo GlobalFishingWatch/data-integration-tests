@@ -69,7 +69,7 @@ A workflow reads one of four source targets. All four are first-class choices.
 
 | Target | Size | Use |
 |---|---|---|
-| AIS staging cohort, 2020 (`--cohort staging-2020`) | about 4 GB, 2020 only, 142 vessels, frozen | The default of every existing workflow. Cheap and safe. Too thin for some behaviour. |
+| AIS staging cohort, 2020 (`--cohort staging-2020`) | about 4 GB, 2020 only, 142 vessels; no running pipeline rewrites it | The default of every existing workflow. Cheap and safe. Too thin for some behaviour. |
 | AIS staging datalake (`--cohort staging-datalake`) | about 260 GB, 2012 to 2026-11, 500 vessels, rebuilt by its DAG | The default for new workflows; an opt-in on seven existing ones. Production's pipe5 structure. One month by default. |
 | VMS | about 500 GB, 2012 onward | Realistic data at a low cost per window. |
 | AIS production | tens of TB | Final integration tests only, on a narrow window. |
