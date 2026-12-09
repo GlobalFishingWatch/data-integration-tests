@@ -262,6 +262,7 @@ from google.cloud import bigquery  # noqa: F401
 
 from dit import adjust
 from dit import bq as dit_bq
+from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit import slices as dit_slices
 from dit import workflow as dit_workflow
@@ -362,6 +363,17 @@ INCREMENTAL_SINCE = adjustments.INCREMENTAL_SINCE
 DEFAULT_START = "2020-01-01"   # inclusive
 DEFAULT_END = "2020-01-31"     # inclusive
 DEFAULT_TAIL_DAYS = 3
+
+#: --cohort (dit.cohorts). The staging datalake's normalized messages are the
+#: table its DAG gives pipe-segment v6.1.1; v5.1.0's read fits them (it keeps
+#: 20 named fields; the datalake has class_b_cs_flag where the 2020 cohort has
+#: shard_date, neither read; dry runs 2026-12-09). Pinned by copy either way.
+#: Its window, June 2026, has 573,712 to about 700,000 messages a day
+#: (partition metadata), so the incremental segmenter finds every day.
+DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
+    "source_normalized_table": dit_cohorts.ROLE_NORMALIZED_MESSAGES,
+}
 
 #: Dataflow autoscaling ceiling per job, sized for the staging cohort (142
 #: vessels, about 75,000 messages a day). The AIS DAG caps its segment task
@@ -1143,16 +1155,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                    help=f"{COMPARE_REFERENCE}: compare each variant with the reference, the "
                         f"first selected (default). {COMPARE_ALL_PAIRS}: compare every pair of "
                         f"variants, to tell which of two non-reference variants moved.")
-    p.add_argument("--start", default=DEFAULT_START,
-                   help=f"First day of the window, inclusive. Default {DEFAULT_START}.")
-    p.add_argument("--end", default=DEFAULT_END,
-                   help=f"Last day of the window, inclusive. Default {DEFAULT_END}.")
+    dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
+    p.add_argument("--start", default=None,
+                   help=f"First day of the window, inclusive. Default {DEFAULT_START} on "
+                        f"{DEFAULT_COHORT}, else the cohort's window.")
+    p.add_argument("--end", default=None,
+                   help=f"Last day of the window, inclusive. Default {DEFAULT_END} on "
+                        f"{DEFAULT_COHORT}, else the cohort's window.")
     p.add_argument("--tail-days", type=int, default=DEFAULT_TAIL_DAYS,
                    help=f"Days at the end of the window that {MODE_BFD} and "
                         f"{MODE_BFTRUNCATE} run one job each. Default {DEFAULT_TAIL_DAYS}.")
-    p.add_argument("--source-normalized-table", default=imk.DEFAULT_SRC_NORMALIZED_TABLE,
+    p.add_argument("--source-normalized-table", default=None,
                    help=f"Normalized AIS messages, pinned by copy over the window. Default: "
-                        f"{imk.DEFAULT_SRC_NORMALIZED_TABLE} (staging cohort). Must be one "
+                        f"the cohort's ({DEFAULT_COHORT}: "
+                        f"{imk.DEFAULT_SRC_NORMALIZED_TABLE}). Must be one "
                         f"table partitioned on `timestamp`: not a view, not date-sharded "
                         f"tables. Every day of the window must have messages.")
     p.add_argument("--reuse-pin", default=None, metavar="STAMP",
@@ -1231,6 +1247,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         "--pin-max-gb), the planned jobs and the comparisons, and stop. "
                         "Creates nothing: no copy, no table, no image, no job.")
     args = p.parse_args(argv)
+    cohort = dit_cohorts.get(args.cohort)
+    dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
+    dit_cohorts.fill_dates(
+        args, cohort, default_cohort=DEFAULT_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
+    )
 
     args.variants = parse_variants(args.modes, args.segmenter)
     check_base_side(args)

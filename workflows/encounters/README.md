@@ -84,6 +84,13 @@ A green merged result means "the recompute is reproducible", not "the modes agre
 
 `--ssvid-filter` (a subquery, a comma-separated list or `@path`) is passed to **both** steps. It is the cheapest way to shrink a run, and the preferred one on VMS.
 
+**The staging datalake (`ais.py --cohort staging-datalake`, opt-in since 2026-12-09).** The three source flags left unset read `gfw-int-ais-staging-datalake.measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity`, the tables the staging DAG gives encounters v5.0.0. The window defaults to June 2026.
+- Schema fit at v4.4.0: the raw step reads `lat`, `lon`, `speed`, `course`, `timestamp`, `seg_id` (and `ssvid` with a filter); the merge reads `seg_id`, `vessel_id` and `overlapping_and_short`. All present; the queries dry-run (2026-12-09). The raw step over June 2026 is 1.24 GB.
+- The spatial measures are not part of the cohort and keep their default. The staging DAG uses `global-fishing-watch.pipe_static.spatial_measures_clustered_v20260403`, which has the three columns v4.4.0 reads and is clustered: a merge dry run with it reads 0.08 GB against 26.6 GB with today's default (an underestimate, from a one-row stand-in). Its gridcode format against v4.4.0's was not checked, so it is not switched.
+- No run cache; the sources' last-modified times are checked before the comparison, with a warning when one changed during the run.
+- A v4.4.0 result on these tables says nothing about v5.0.0, which production runs.
+- Why opt-in: no run on it yet. The run that would decide the switch: `ais.py --cohort staging-datalake` in Cloud Build (18 Dataflow jobs; the nine merge jobs read the spatial measures, about 240 GB in total with today's default table).
+
 Detection parameters default to production's: `--max-encounter-dist-km 0.5`, `--min-encounter-time-minutes 120`, `--min-hours-between-encounters 4`.
 
 Checked before any cloud call: `--start` after `--end`, a negative `--tail-days`, and a tail longer than the window. An unknown mode in `--modes` is refused at parsing.

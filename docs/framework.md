@@ -65,15 +65,16 @@ Diagram: [`architecture.md`](architecture.md) § 1.
 
 ### Source data targets
 
-A workflow reads one of three source families. All three are first-class choices.
+A workflow reads one of four source targets. All four are first-class choices.
 
 | Target | Size | Use |
 |---|---|---|
-| AIS staging cohort | about 4 GB, 2020 only, 142 vessels | The default. Cheap and safe. Too thin for some behaviour. |
+| AIS staging cohort, 2020 (`--cohort staging-2020`) | about 4 GB, 2020 only, 142 vessels; no running pipeline rewrites it | The default of every existing workflow. Cheap and safe. Too thin for some behaviour. |
+| AIS staging datalake (`--cohort staging-datalake`) | about 260 GB, 2012 to 2026-11, 500 vessels, rebuilt by its DAG | The default for new workflows; an opt-in on seven existing ones. Production's pipe5 structure. One month by default. |
 | VMS | about 500 GB, 2012 onward | Realistic data at a low cost per window. |
 | AIS production | tens of TB | Final integration tests only, on a narrow window. |
 
-The rule is that **a run without flags stays cheap**: a small cohort for the first target, a narrow date window for the other two. The full inventory, with tables and traps, is in [`README.md`](../README.md) § Source data targets.
+The rule is that **a run without flags stays cheap**: a small cohort for the first target, a narrow date window for the others. The two staging cohorts are named source sets (`dit.cohorts`): a workflow maps its source flags to cohort roles, and `--cohort` fills the flags left unset. A cohort that is not frozen is pinned by copy, or its sources' last-modified times go into the run-cache key and are checked before comparing. The full inventory, with tables and traps, is in [`README.md`](../README.md) § Source data targets.
 
 ---
 
@@ -658,7 +659,7 @@ The process and the checklist for a pipeline are in [`pipeline-contract.md`](pip
 | 1. Audit | Check the pipeline against the contract. Record gaps in the matrix. A workaround in the workflow for a missing contract item needs an entry in the Plan changelog. |
 | 2. Read production | Find the DAG's tasks with `dit composer-dag <snapshot> --task-prefix <group>`. Mirror their order, commands and flags. |
 | 3. Write the workflow | `workflows/<pkg>/<name>.py` with `main(argv) -> int`. Build each step's command line in a pure function. Use the `dit.workflow` helpers for arguments, the worker cap, sizing and the run context. |
-| 4. Choose defaults | A source in the staging cohort, or a narrow window on a larger target. Dates inside the data that is really there: check partition metadata, not the cohort's name. Document new tables in the README. |
+| 4. Choose defaults | `--cohort` with `staging-datalake` as the default (`dit.cohorts`): its tables, and its one-month window as the default dates; or a narrow window on a larger target. Dates inside the data that is really there: check partition metadata, not the cohort's name. A cohort that is not frozen is pinned or version-checked. Document new tables in the README and add their role to the cohort. |
 | 5. Decide the image policy | A published default with auto-build, or an overlay default with `check_images`. |
 | 6. Choose the compare keys | From the output's schema, not from a flag. Keys are fixed in code: a wrong key on the command line could report IDENTICAL falsely. |
 | 7. Add a drift spec | `workflows/<pkg>/composer_drift.py`, added to `workflows/composer_drift.py` ([`composer-drift.md`](composer-drift.md) § Adding a spec). |
@@ -717,3 +718,4 @@ Per-workflow gaps are in each pipeline's page (§ "Known limits and open items" 
 | `dit.adjust` | Per-side adjustments |
 | `dit.orchestration`, `dit.slices` | Orchestration declarations and date slices |
 | `dit.dates` | A half-open day iterator |
+| `dit.cohorts` | Named source sets (the two AIS staging cohorts): tables by role, data window, default window, frozen or not; `--cohort`; source versions for live reads |

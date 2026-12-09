@@ -225,6 +225,26 @@ Pure; inclusive dates. Weeks are calendar weeks (Monday to Sunday), months calen
 
 Lifted at the same time, for the same reason: `dit.bq.nonempty_tables(fqns)` (free metadata reads) and `dit.bq.require_empty_tables(fqns, *, why, nonempty=None)` (refuses tables that already hold rows), and `dit.workflow.comparison_pairs(variants, compare)` with `COMPARE_REFERENCE` / `COMPARE_ALL_PAIRS`. The variant types and their parsing stay in each workflow (copied, not lifted): the second axis differs (segmenter, visits).
 
+### `dit.cohorts` (2026-12-09)
+
+```python
+@dataclass(frozen=True)
+class Cohort: name, description, tables: Mapping[role, fqn], first_day, last_day,
+              window: tuple[date, date], frozen: bool, vessels: int
+    def table(role) -> str: ...  # KeyError naming the roles it has
+    def has(role) -> bool: ...
+STAGING_2020, STAGING_DATALAKE; COHORTS: Mapping[str, Cohort]
+def get(name) -> Cohort: ...                                   # SystemExit naming the known ones
+def add_cohort_arg(parser, *, default: str) -> None: ...       # --cohort
+def fill_sources(args, cohort, sources: Mapping[dest, role | {cohort: role}], *, flags=None) -> None: ...
+def fill_dates(args, cohort, *, default_cohort, defaults, start="start", end="end",
+               end_exclusive=False) -> None: ...
+def source_versions(fqns) -> dict[str, str] | None: ...       # None when every source is frozen (cohort table or DIT pin); best effort
+def warn_if_sources_changed(versions) -> list[str]: ...       # best effort; never fails a run
+```
+
+The two AIS staging cohorts as named source sets, recommended by `docs/workflow-reconciliation-2026-06.md` § 4 (option 2) and built when the second staging cohort arrived (the staging datalake, one dataset per stage). A workflow's source and date flags default to `None`; after parsing it fills what is unset from the cohort (explicit flags win). On the workflow's default cohort its own date defaults stay, so a run without flags is unchanged; on another cohort the dates are the cohort's `window`. A cohort that is not `frozen` is pinned by copy, or read live with `source_versions` in the run-cache key and `warn_if_sources_changed` before comparing. Roles name tables, not pipeline inputs; a workflow whose input differs per cohort maps it per cohort (pipe-gaps: `messages_positions` on the 2020 cohort, `research_messages` on the datalake). VMS and AIS production are not cohorts (yet): their workflows keep their own flags.
+
 ### `dit.orchestration` (2026-11-24)
 
 ```python

@@ -129,6 +129,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from dit import bq as dit_bq
+from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit import production as dit_production
 from dit.workflow import (
@@ -151,6 +152,7 @@ from dit.workflow import (
 # comparison keys; import them so the two can't drift.
 from workflows.port_visits.ais import (
     COMPARE_KEYS_BY_STEP,
+    DEFAULT_COHORT,
     MODE_BF,
     MODE_BFDRERUN,
     PIPELINE_CLI_REMOVED,
@@ -158,6 +160,7 @@ from workflows.port_visits.ais import (
     STEP_THIN,
     STEP_VISITS,
     VARIANT_FLAGS,
+    resolve_cohort,
     validate_steps,
 )
 from workflows.port_visits.ais import DEFAULT_END as AIS_DEFAULT_END
@@ -404,16 +407,22 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
                         f"--thinned-message-table.")
     p.add_argument("--pipeline-dir", default=DEFAULT_PIPELINE_DIR,
                    help="anchorages_pipeline checkout used for git worktrees.")
-    p.add_argument("--source-dataset-stem", default=DEFAULT_SOURCE_DATASET_STEM,
-                   help="Source dataset stem (in world-fishing-827) to pin from; the --source-*-fqn "
-                        "flags override single tables.")
+    dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
+    p.add_argument("--source-dataset-stem", default=None,
+                   help=f"Source dataset stem (in world-fishing-827) to pin from; the "
+                        f"--source-*-fqn "
+                        f"flags override single tables. Default {DEFAULT_SOURCE_DATASET_STEM}, on "
+                        f"{DEFAULT_COHORT} only; refused with another --cohort.")
     p.add_argument("--source-messages-fqn", default=None,
                    help="Source messages_positions table to pin, e.g. a production table in another "
-                        "organisation. Default: derived from --source-dataset-stem.")
+                        "organisation. Default: derived from --source-dataset-stem, or the "
+                        "cohort's table.")
     p.add_argument("--source-segment-info-fqn", default=None,
-                   help="Source segment_info table to pin. Default: derived from --source-dataset-stem.")
+                   help="Source segment_info table to pin. Default: derived from "
+                        "--source-dataset-stem, or the cohort's table.")
     p.add_argument("--source-segs-activity-fqn", default=None,
-                   help="Source segs_activity table to pin. Default: derived from --source-dataset-stem.")
+                   help="Source segs_activity table to pin. Default: derived from "
+                        "--source-dataset-stem, or the cohort's table.")
     p.add_argument("--dest-dataset", default=DEFAULT_DEST_DATASET,
                    help="BQ dataset holding the output tables produced by each binding's ais.py run.")
     p.add_argument("--reuse-pin", default=None, metavar="STAMP",
@@ -499,6 +508,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
     elif any(v is not None for v in (args.production_date, args.production_inputs_as_of,
                                      args.production_output_as_of)):
         raise SystemExit("--production-* flags need --baseline-production")
+    # The cohort fills the sources and dates left unset (ais.py's rule; the
+    # bindings then get the pinned copies by their per-table flags).
+    resolve_cohort(args)
     for attr, default in _RUN_SHAPE_DEFAULTS.items():
         if getattr(args, attr) is None:
             setattr(args, attr, default)
@@ -588,8 +600,10 @@ def _apply_production_mode(args: argparse.Namespace) -> None:
         )
         if value is not None
     ]
-    if args.source_dataset_stem != DEFAULT_SOURCE_DATASET_STEM:
+    if args.source_dataset_stem is not None:
         conflicts.append("--source-dataset-stem")
+    if args.cohort != DEFAULT_COHORT:
+        conflicts.append("--cohort")
     if conflicts:
         raise SystemExit(
             f"--baseline-production {target.name} defines its own inputs and pins; "
