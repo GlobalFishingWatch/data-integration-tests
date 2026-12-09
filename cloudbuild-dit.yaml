@@ -27,6 +27,10 @@ substitutions:
   _ARGS: ''           # args appended to `dit run <workflow>`
   _REF: ''            # pipeline ref to install; empty -> editable install from the source upload
   _DIT_REF: main      # dit ref to clone
+  # The ditbox image the run executes in. :latest is Python 3.12; :py313 is the
+  # Python 3.13 variant for pipelines that require it (pipe-anchorages >= v5.1.0,
+  # pipe-gaps >= v0.18.0). `make dit-cloud DITBOX=py313` sets it.
+  _DITBOX_IMAGE: gcr.io/world-fishing-827/dit/ditbox:latest
   # The committed ref the workflow records as pipeline_commit. For a dirty
   # checkout, `make dit-cloud` snapshots it on the laptop (where git-push creds
   # live) and passes the resolved snapshot commit here; the workflow reads it
@@ -95,7 +99,7 @@ steps:
   - id: dit-run
     # ditbox lives under gcr.io/world-fishing-827/dit/* per the dit-image
     # convention (see docs/conventions.md and CLAUDE.md § Working agreements).
-    name: gcr.io/world-fishing-827/dit/ditbox:latest
+    name: ${_DITBOX_IMAGE}
     entrypoint: bash
     env:
       # Recorded by the workflow as pipeline_commit (see dit.snapshot). Empty
