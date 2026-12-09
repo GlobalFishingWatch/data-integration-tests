@@ -108,7 +108,11 @@ def test_default_is_the_base_twice_and_the_head_in_every_shape() -> None:
     assert args.variants[0] == BASE
     assert args.compare == mod.COMPARE_REFERENCE
     assert args.source_table == mod.DEFAULT_SOURCE_TABLE
+    # The default comes from dit.cohorts; a change there must be deliberate.
+    assert mod.DEFAULT_SOURCE_TABLE == "gfw-int-ais-staging-datalake.segments_v1.segment_identity_daily"
     assert args.base_image == mod.PRODUCTION_IMAGE == mod.DEFAULT_IMAGE_TAG
+    # A base row records the full commit id, as other run rows do.
+    assert len(mod.PRODUCTION_COMMIT) == 40
 
 
 def test_entries_are_canonical_order_whatever_was_typed_and_collapse() -> None:

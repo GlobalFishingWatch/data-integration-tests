@@ -219,6 +219,7 @@ from datetime import date, datetime, timedelta, timezone
 from google.cloud import bigquery
 
 from dit import bq as dit_bq
+from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit import git_info as dit_git_info
 from dit import slices as dit_slices
@@ -262,9 +263,10 @@ PRODUCTION_VERSION = "v6.1.1"
 PRODUCTION_IMAGE = (
     "us-central1-docker.pkg.dev/gfw-int-infrastructure/core/pipe-segment:" + PRODUCTION_VERSION
 )
-#: The commit tagged PRODUCTION_VERSION (81780b9c92c5..., ``git rev-parse
-#: v6.1.1^{commit}``, 2026-12-09): what a base row on PRODUCTION_IMAGE records.
-PRODUCTION_COMMIT = "81780b9"
+#: The commit tagged PRODUCTION_VERSION (``git rev-parse v6.1.1^{commit}``,
+#: 2026-12-09): what a base row on PRODUCTION_IMAGE records. The full id, as
+#: run rows record their commits elsewhere.
+PRODUCTION_COMMIT = "81780b9c92c512a7f9d10d8609179117dac49d46"
 
 #: The head's default image: production's. Reviewed code at v6.1.1 runs it;
 #: unreviewed code gets an image built from its commit instead.
@@ -279,11 +281,11 @@ DEFAULT_BASE_IMAGE = PRODUCTION_IMAGE
 COMPOSE_SERVICE = "dev"
 GCP_VOLUME = "gcp:/root/.config"
 
-#: The default input: the AIS staging datalake, written by pipe-segment
-#: v6.1.1. 2,579,891 rows, 1.64 GB, MONTH partitions on summary_timestamp
-#: (2012-01 to 2026-11), clustered on it; last modified 2026-12-06 (bq show
-#: and INFORMATION_SCHEMA.PARTITIONS, 2026-12-09).
-DEFAULT_SOURCE_TABLE = "gfw-int-ais-staging-datalake.segments_v1.segment_identity_daily"
+#: The default input: the AIS staging datalake's table, as ``dit.cohorts``
+#: names it. Written by pipe-segment v6.1.1. 2,579,891 rows, 1.64 GB, MONTH
+#: partitions on summary_timestamp (2012-01 to 2026-11), clustered on it; last
+#: modified 2026-12-06 (bq show and INFORMATION_SCHEMA.PARTITIONS, 2026-12-09).
+DEFAULT_SOURCE_TABLE = dit_cohorts.STAGING_DATALAKE.table(dit_cohorts.ROLE_SEGMENT_IDENTITY_DAILY)
 
 #: Production's input, what the AIS v5 DAG's task reads: 268.6 GB, 1.31
 #: billion rows, same partitioning (bq show, 2026-12-09). Opt-in only.

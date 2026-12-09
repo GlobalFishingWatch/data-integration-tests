@@ -246,7 +246,7 @@ window, every call's days and the pinned copy's name. So only a rerun with
 `--reuse-pin <stamp>` can hit: after a new PR commit, the base variants are
 reused and the head variants run again. Tables expire after 30 days. A base
 variant's `dit_runs` row records the base image's provenance: for production's
-image, v6.1.1's commit (81780b9), reviewed, with no snapshot parent.
+image, v6.1.1's full commit id (81780b9c92c5...), reviewed, with no snapshot parent.
 
 `--job-costs <run_id>` prints the bytes billed, slot time and elapsed time of
 a run's BigQuery jobs, per side and mode, from
