@@ -202,6 +202,13 @@ def test_tail_days_is_checked_only_when_a_mode_reads_it() -> None:
         _args(window=("2025-01-02", "2025-01-01"))
 
 
+def test_no_tail_makes_the_tail_modes_one_call_over_the_window() -> None:
+    args = _args("--modes", "2_bfd,3_bftruncate", "--tail-days", "0")
+
+    for mode in (mod.MODE_BFD, mod.MODE_BFTRUNCATE):
+        assert _spans(args, mod.Variant(mode)) == [("2024-12-25", "2025-01-14")]
+
+
 # --------------------------------------------------------------------------
 # the pin window
 # --------------------------------------------------------------------------
@@ -471,6 +478,20 @@ def test_the_release_check_does_not_apply(cli_args, kwargs) -> None:
     _release_check(_args(*cli_args), commit="4f00baa", **kwargs)()
 
 
+@pytest.mark.parametrize("commit", ["", "8178"])
+def test_a_commit_shorter_than_a_short_sha_never_matches_the_tag(commit: str) -> None:
+    with pytest.raises(SystemExit, match="would test nothing"):
+        _release_check(_args(), commit=commit)()
+
+
+def test_the_pin_role_names_the_source_by_a_hash() -> None:
+    staging = mod.pin_role(mod.DEFAULT_SOURCE_TABLE)
+
+    assert staging == mod.pin_role(mod.DEFAULT_SOURCE_TABLE)
+    assert staging != mod.pin_role(mod.PRODUCTION_SOURCE_TABLE)
+    assert re.fullmatch(r"segment_vessel_daily_[0-9a-f]{8}", staging)
+
+
 def test_an_unreadable_tag_only_warns(caplog) -> None:
     _release_check(_args(), commit="4f00baa", tag_commit=None)()
 
@@ -702,10 +723,12 @@ def test_main_pins_the_window_with_its_lookback_once() -> None:
     assert rc == 0
     (pin,) = b.pins
     assert pin["source"] == mod.DEFAULT_SOURCE_TABLE
-    assert pin["role"] == mod.PIN_ROLE and pin["experiment_id"] == "exp"
+    assert pin["role"] == mod.pin_role(mod.DEFAULT_SOURCE_TABLE)
+    assert pin["experiment_id"] == "exp"
     assert pin["window"] == dit_bq.SourceWindow(
         column="summary_timestamp", start=D("2024-11-26"), end=D("2025-01-15"))
-    assert pin["dry_run"] is False and pin["max_bytes"] == dit_bq.DEFAULT_PIN_MAX_BYTES
+    # 50 GB by default here, not DIT's 1 TB.
+    assert pin["dry_run"] is False and pin["max_bytes"] == 50 * 10**9
     assert {_flags(argv)["--bq-in-segment-identity-daily"][0] for _, argv, _ in b.docker} == {PIN}
 
 
@@ -785,6 +808,52 @@ def test_main_skip_comparisons_only_runs() -> None:
     rc, b = _main("--modes", "1_bf@base", "--skip-comparisons")
 
     assert rc == 0 and b.calls[-1] == "write_cache"
+
+
+def test_main_skip_pipelines_and_skip_comparisons_does_nothing_after_resolving() -> None:
+    rc, b = _main("--modes", "1_bf@base,1_bf", "--skip-pipelines", "--suffix", "old",
+                  "--skip-comparisons")
+
+    assert rc == 0 and b.calls == ["resolve_run_context"]
+
+
+def test_main_reuses_only_the_copy_of_the_same_source() -> None:
+    """The staging and production inputs share their table name; the copy's
+    name tells them apart by a hash of the full name."""
+    checked: list[str] = []
+
+    def require(fqn, **_):
+        checked.append(fqn)
+        return fqn
+
+    for source in ([], ["--production-input"]):
+        b = _Boundaries()
+        with b.patched(), patch.object(mod.dit_bq, "require_pinned_source", side_effect=require):
+            assert mod.main(["--experiment-id", "exp", "--dest-dataset", "tech_great_expectations",
+                             "--modes", "1_bf@base", "--reuse-pin", "20261209t101500z",
+                             *source]) == 0
+        assert not b.pins
+    staging, production = checked
+    assert staging != production
+    assert mod.pin_role(mod.DEFAULT_SOURCE_TABLE) in staging
+    assert mod.pin_role(mod.PRODUCTION_SOURCE_TABLE) in production
+
+
+def test_main_in_parallel_lets_the_others_finish_and_compares_nothing_on_a_failure() -> None:
+    def failing_head_bf(image, argv, **kwargs):
+        b.calls.append("docker")
+        b.docker.append((image, argv, kwargs))
+        return 1 if argv[-1].endswith("_1_bf") else 0
+
+    b = _Boundaries()
+    with b.patched(), patch.object(mod.dit_docker, "run", side_effect=failing_head_bf):
+        with pytest.raises(mod.JobFailed, match="1_bf call 1/1"):
+            mod.main(["--experiment-id", "exp", "--dest-dataset", "tech_great_expectations",
+                      "--modes", "1_bf@base,1_bf,4_daily", "--parallel"])
+
+    # The base's one call and the head's 21 daily calls still ran.
+    assert len(b.docker) == 1 + 1 + 21
+    assert "compare" not in b.calls and "keys" not in b.calls
 
 
 def test_dry_run_reports_the_plan_and_creates_nothing(caplog) -> None:

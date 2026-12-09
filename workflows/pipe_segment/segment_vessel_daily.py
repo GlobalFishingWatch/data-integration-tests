@@ -106,7 +106,11 @@ The input is pinned by copy before any call runs
 (``dit.bq.pin_source_into_experiment``), over ``[start - (window_days - 1),
 end]`` on ``summary_timestamp``. The lookback must be in the copy: without it
 both sides would compute on truncated windows and could still agree. Every
-call of every variant reads the copy.
+call of every variant reads the copy. Its name holds a hash of the source's
+full name (``pin_role``), since the staging and production inputs share their
+table name; so ``--reuse-pin`` cannot pick up another source's copy. The copy
+is capped at 50 GB by default (``--pin-max-gb``), well above the default
+window's 4.9 GB on production's input.
 
 Default window: 2024-12-25 to 2025-01-14, both included (21 days). It crosses
 a month and a year boundary, so ``month`` chunks cut it in two, and its two
@@ -194,6 +198,7 @@ import argparse
 import concurrent.futures
 import dataclasses
 import functools
+import hashlib
 import logging
 import os
 import re
@@ -275,10 +280,14 @@ PRODUCTION_SOURCE_TABLE = "gfw-int-ais-datalake.segments_v1.segment_identity_dai
 #: The column the step filters its input on, and the pin's window column.
 SOURCE_WINDOW_COLUMN = "summary_timestamp"
 
-#: The role in the pinned copy's name.
+#: The role in the pinned copy's name, before the source's hash (``pin_role``).
 PIN_ROLE = "segment_vessel_daily"
 DEFAULT_PIN_EXPIRATION_DAYS = 7
-DEFAULT_PIN_MAX_GB = dit_bq.DEFAULT_PIN_MAX_BYTES / 1e9
+#: Cap of the copy, lower than DIT's 1 TB default: the default window's copy
+#: is 0.074 GB on the staging datalake and 4.9 GB on production's input (dry
+#: runs, 2026-12-09), so a mistyped wide window with --production-input is
+#: refused instead of copied. --pin-max-gb raises it.
+DEFAULT_PIN_MAX_GB = 50.0
 
 #: pipe-segment's default ``--window-days`` (v6.1.1 and the PR head,
 #: ``cli/commands/segment_vessel_daily.py``). The pin's lookback uses it
@@ -423,14 +432,18 @@ Slice = dit_slices.Slice  # first and last day of one call, both included
 def plan_slices(
     mode: str, start: date, end: date, *, tail_days: int, chunks: dit_slices.SliceSpec,
 ) -> tuple[Slice, ...]:
-    """The days of each call of ``mode`` over ``[start, end]``, in run order. Pure."""
-    tail = dit_slices.by_day(end - timedelta(days=tail_days - 1), end)
+    """The days of each call of ``mode`` over ``[start, end]``, in run order. Pure.
+    ``--tail-days 0`` gives no tail: ``2_bfd`` and ``3_bftruncate`` are then
+    one call over the window, as ``1_bf``."""
+    def tail() -> tuple[Slice, ...]:
+        return dit_slices.by_day(end - timedelta(days=tail_days - 1), end)
+
     if mode == MODE_BF:
         return ((start, end),)
     if mode == MODE_BFD:
-        return ((start, end - timedelta(days=tail_days)), *tail)
+        return ((start, end - timedelta(days=tail_days)), *tail())
     if mode == MODE_BFTRUNCATE:
-        return ((start, end), *tail)
+        return ((start, end), *tail())
     if mode == MODE_DAILY:
         return dit_slices.by_day(start, end)
     if mode == MODE_CHUNKS:
@@ -885,7 +898,8 @@ def check_reviewed_head(
             DEFAULT_IMAGE_TAG,
         )
         return
-    if tag_commit.startswith(commit):
+    # A commit is matched by prefix (a short sha), never by fewer than 7 characters.
+    if len(commit) >= 7 and tag_commit.startswith(commit):
         return
     raise SystemExit(
         f"error: the pipe-segment checkout is reviewed code at {commit}, not "
@@ -920,12 +934,26 @@ def _no_images(pipeline_commit: str, unreviewed: bool) -> None:
 # Pin
 # --------------------------------------------------------------------------
 
+def pin_role(source_table: str) -> str:
+    """The role in the copy's name: ``PIN_ROLE`` and 8 hex characters of the
+    sha1 of the source's full name. Pure.
+
+    A copy's name holds only the source's table name, and the staging and
+    production inputs are both ``segment_identity_daily``. Without the hash,
+    ``--reuse-pin`` with another source would find the first run's copy and
+    read it silently, and the run cache, keyed by the copy's name, would mix
+    the two."""
+    digest = hashlib.sha1(source_table.encode("utf-8")).hexdigest()[:8]
+    return f"{PIN_ROLE}_{digest}"
+
+
 def _pin(args: argparse.Namespace) -> str:
     """Copy the input over :func:`pin_window` at run start, or with
     ``--reuse-pin`` check an earlier run's copy. With ``--dry-run`` the copy
     is only dry-run. Returns the copy's name."""
     start, end = args.date_range
     window = pin_window(start, end, window_days(args))
+    role = pin_role(args.source_table)
     reuse = args.reuse_pin is not None
     pinned_at = (
         dit_bq.parse_pin_stamp(args.reuse_pin) if reuse
@@ -936,14 +964,14 @@ def _pin(args: argparse.Namespace) -> str:
                 args.source_table, window.start, window.end, window.column)
     if reuse:
         name = dit_bq.pinned_source_fqn(
-            args.source_table, experiment_id=args.experiment_id, role=PIN_ROLE,
+            args.source_table, experiment_id=args.experiment_id, role=role,
             pinned_at=pinned_at, window=window, project=PROJECT,
         )
         return dit_bq.require_pinned_source(name, project=PROJECT)
     copy = dit_bq.pin_source_into_experiment(
         args.source_table,
         experiment_id=args.experiment_id,
-        role=PIN_ROLE,
+        role=role,
         pinned_at=pinned_at,
         window=window,
         expiration_days=args.pin_expiration_days,

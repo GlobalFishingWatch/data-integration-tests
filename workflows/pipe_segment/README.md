@@ -186,6 +186,12 @@ The input is copied once, before any call, over `[start - 29 days, end]` on
 would compute on truncated windows and could still agree. `--window-days N`
 changes the window for every call and for the copy.
 
+The copy's name holds a hash of the source's full name: the staging and
+production inputs share their table name, and without it `--reuse-pin` with the
+other source would read the first run's copy without a word. The copy is capped
+at 50 GB by default (`--pin-max-gb`), not DIT's 1 TB, so a mistyped wide window
+with `--production-input` is refused instead of copied.
+
 Default window: 2024-12-25 to 2025-01-14, both included (21 days). It crosses a
 month and a year boundary, so both `15d` and `month` chunks cut it in two. Every
 day of it and of its lookback has rows (650 to 1,000 a day; query, 2026-12-09).
@@ -241,7 +247,8 @@ time only; slot time is what its repetition of rows (up to 30 times) costs.
 
 ### Running it for PR #257
 
-Use a fresh clone at the PR head, so the build uploads no local files and no
+Use a fresh clone at the PR head (a directory of its own, here
+`/tmp/dit-projects`), so the build uploads no local files and no
 snapshot is pushed. pipe-segment v6 needs Python 3.13 and Beam 2.78 in the
 build:
 
