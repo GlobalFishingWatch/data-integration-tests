@@ -445,6 +445,27 @@ def test_thin_once_runs_step_1_once_and_shares_the_step_1_runs_cache_key() -> No
     assert _flag(argv, "--job_name") == "dit-anchorages-pipeline-thin-pin01-input-1-1"
 
 
+@pytest.mark.parametrize("version, use_cache", [
+    ("2026-12-06T07:00:00+00:00", True),
+    ("unreadable:3f2a", False),
+])
+def test_thin_once_reads_no_cache_row_when_a_source_version_is_unreadable(
+    version, use_cache,
+) -> None:
+    """The --thin-once job's cache read goes through dit.cohorts.use_run_cache
+    too: a source whose last-modified time could not be read turns it off."""
+    args = _args(*PR184)
+    args.source_versions = {"p.d.messages": version}
+    calls = []
+    with (
+        patch.object(mod.dit_workflow, "run_with_cache",
+                     side_effect=lambda fn, **k: calls.append(k) or k["output_fqn"]),
+    ):
+        mod.resolve_thinned_input(args, "sfx")
+    (key,) = calls
+    assert key["use_cache"] is use_cache
+
+
 def test_a_failed_thin_once_job_stops_the_run() -> None:
     args = _args(*PR184)
     with patch.object(mod.dit_docker, "run", return_value=3), pytest.raises(

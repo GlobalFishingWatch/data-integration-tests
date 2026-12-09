@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from dit import workflow as dit_workflow
 from dit.workflow import RunContext
 from workflows.port_visits import ais as mod
@@ -330,6 +332,34 @@ def test_run_with_cache_no_cache_recomputes_despite_a_hit():
         result = mod._run_with_cache(args, mod.MODE_BF, suffix, execute_fn)
     execute_fn.assert_called_once()
     assert result == mod._visits_table(args, suffix, mod.MODE_BF)
+
+
+@pytest.mark.parametrize("version, hit", [
+    ("2026-12-06T07:00:00+00:00", True),
+    ("unreadable:3f2a", False),
+])
+def test_run_with_cache_reads_no_row_when_a_source_version_is_unreadable(version, hit):
+    """dit.cohorts.use_run_cache reaches the shared wrapper: a source whose
+    last-modified time could not be read turns the cache read off for the run."""
+    args = _args(source_versions={"proj.ds.messages": version})
+    suffix = "exp01_abc1234_aabbcc"
+    execute_fn = MagicMock()
+    with (
+        patch.object(dit_workflow, "read_cache", return_value=_cached_row()) as read,
+        patch.object(dit_workflow, "verify_tables_exist", return_value=[True, True]),
+        patch.object(dit_workflow, "write_cache") as write,
+        patch.object(dit_workflow, "expires_at_for",
+                     return_value=datetime(2026, 11, 1, tzinfo=timezone.utc)),
+    ):
+        result = mod._run_with_cache(args, mod.MODE_BF, suffix, execute_fn)
+    if hit:
+        execute_fn.assert_not_called()
+        assert result == "proj.ds.cached_visits"
+    else:
+        read.assert_not_called()
+        execute_fn.assert_called_once()
+        write.assert_called_once()
+        assert result == mod._visits_table(args, suffix, mod.MODE_BF)
 
 
 def test_run_with_cache_miss_runs_and_writes():
