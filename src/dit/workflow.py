@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import itertools
 import logging
 import os
 import re
@@ -760,6 +761,47 @@ def add_modes_arg(
             + (f" {help_suffix}" if help_suffix else "")
         ),
     )
+
+
+# --------------------------------------------------------------------------
+# (b3) Which variants are compared
+# --------------------------------------------------------------------------
+# Lifted from workflows/pipe_segment/ais.py (2026-12-02) when port visits'
+# variants became the second consumer. A workflow's variants arrive in its
+# canonical order; the first is the reference.
+
+#: ``--compare``: each variant against the reference (the first selected), or
+#: every pair. Owner decision for the segmenter, 2026-11-24: the reference by
+#: default. A difference between two non-reference variants shows as a
+#: difference of at least one of them from the reference, so every pair adds
+#: comparisons to read, not findings; it stays available to tell which of two
+#: variants moved. Either way a run passes only if every variant equals every
+#: other, since table-check's verdict is an equality.
+COMPARE_REFERENCE = "reference"
+COMPARE_ALL_PAIRS = "all-pairs"
+COMPARE_CHOICES = (COMPARE_REFERENCE, COMPARE_ALL_PAIRS)
+
+
+def comparison_pairs(variants: Sequence[Any], compare: str = COMPARE_REFERENCE) -> list[tuple]:
+    """The pairs compared: each variant with the reference (the first), or
+    every pair with the reference's pairs first. Empty for fewer than two.
+    Pure; works on any sequence (variants, labels, table names).
+
+    Two edge cases differ from the copy in ``workflows/pipe_segment/ais.py``
+    this was lifted from, neither reachable through that workflow's argparse
+    (its ``--modes`` refuses an empty selection, ``--compare`` has ``choices``):
+    an empty ``variants`` returns ``[]`` with ``reference`` (the copy raised
+    ``ValueError`` unpacking it), and an unknown ``compare`` raises
+    ``ValueError`` (the copy treated any value but ``all-pairs`` as
+    ``reference``)."""
+    if compare not in COMPARE_CHOICES:
+        raise ValueError(f"compare {compare!r}; valid: {', '.join(COMPARE_CHOICES)}")
+    if compare == COMPARE_ALL_PAIRS:
+        return list(itertools.combinations(variants, 2))
+    if not variants:
+        return []
+    reference, *others = variants
+    return [(reference, other) for other in others]
 
 
 # --------------------------------------------------------------------------

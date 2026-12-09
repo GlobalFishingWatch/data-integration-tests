@@ -118,3 +118,33 @@ def test_every_generated_plan_partitions_the_window(text: str) -> None:
 def test_describe() -> None:
     assert s.describe(((JAN1, JAN1), (date(2020, 1, 2), JAN31))) == (
         "2020-01-01, 2020-01-02..2020-01-31")
+
+
+# --- check_chain (lifted from workflows/pipe_segment/ais.py) ---------------------------
+
+def test_check_chain_accepts_a_backfill_then_days_then_reruns_in_order() -> None:
+    d = lambda day: date(2020, 1, day)  # noqa: E731
+    s.check_chain([(d(1), d(28)), (d(29), d(29)), (d(30), d(30)), (d(31), d(31))],
+                  start=JAN1, end=JAN31)
+    # Reruns that continue to the end chain too: the PR #184 reprocess contract.
+    s.check_chain([(d(1), d(31)), (d(29), d(29)), (d(30), d(30)), (d(31), d(31))],
+                  start=JAN1, end=JAN31)
+
+
+@pytest.mark.parametrize(("slices", "message"), [
+    ([(date(2020, 1, 2), JAN31)], "not on the window's first day"),
+    ([(JAN1, date(2020, 1, 10)), (date(2020, 1, 12), JAN31)], "are a gap"),
+    ([(JAN1, JAN31), (date(2020, 1, 29), date(2020, 1, 29))], "not on the window's last day"),
+    ([(JAN1, date(2020, 2, 1))], "leaves the window"),
+    ([(JAN31, JAN1)], "before it starts"),
+    ([], "not on the window's last day"),
+])
+def test_check_chain_rejects_gaps_and_stale_tails(slices, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        s.check_chain(slices, start=JAN1, end=JAN31)
+
+
+def test_pipe_segment_uses_the_library_check_chain() -> None:
+    from workflows.pipe_segment import ais as segment
+
+    assert segment.check_chain is s.check_chain

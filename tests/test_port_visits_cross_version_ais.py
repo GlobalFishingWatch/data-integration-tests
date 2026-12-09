@@ -116,6 +116,35 @@ def test_pin_source_at_is_rejected_with_a_pointer_to_reuse_pin() -> None:
         ])
 
 
+@pytest.mark.parametrize(("extra", "named"), [
+    (["--visits", "incremental"], "--visits"),
+    (["--visits=incremental"], "--visits"),
+    (["--base-image", "x/pipe-anchorages:v5.1.1"], "--base-image"),
+    (["--thin-once"], "--thin-once"),
+    (["--compare", "reference"], "--compare"),
+    (["--assume-incremental-support"], "--assume-incremental-support"),
+    (["--modes", "1_bf,2_bfd:incremental"], "--modes 2_bfd:incremental"),
+    (["--modes", "1_bf@base"], "--modes 1_bf@base"),
+])
+def test_ais_variants_are_refused_before_anything_is_pinned(extra, named) -> None:
+    """pipe-anchorages PR #184 support lives in ais.py; passed through as extras,
+    these would reach every binding and fail only after the copies."""
+    with (
+        patch.object(dit_bq, "pin_source_into_experiment") as pin,
+        pytest.raises(SystemExit) as exc,
+    ):
+        mod.parse_args(["--experiment-id", "e", "--binding", "before=main", *extra])
+    pin.assert_not_called()
+    assert named in str(exc.value)
+    assert "workflows/port_visits/ais.py" in str(exc.value)
+
+
+def test_7_bfdrerun_is_refused_with_the_reason() -> None:
+    with pytest.raises(SystemExit, match="adds nothing to 3_bftruncate here"):
+        mod.parse_args(["--experiment-id", "e", "--binding", "before=main",
+                        "--modes", "1_bf,7_bfdrerun"])
+
+
 def test_dates_default_to_ais_defaults_and_are_not_forwarded_as_extras() -> None:
     args, extras = mod.parse_args(["--experiment-id", "e", "--binding", "before=main"])
     assert args.start == date.fromisoformat(mod.AIS_DEFAULT_START)

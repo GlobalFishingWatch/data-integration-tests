@@ -152,9 +152,12 @@ from dit.workflow import (
 from workflows.port_visits.ais import (
     COMPARE_KEYS_BY_STEP,
     MODE_BF,
+    MODE_BFDRERUN,
     PIPELINE_CLI_REMOVED,
+    SIDE_SEPARATOR,
     STEP_THIN,
     STEP_VISITS,
+    VARIANT_FLAGS,
     validate_steps,
 )
 from workflows.port_visits.ais import DEFAULT_END as AIS_DEFAULT_END
@@ -326,6 +329,44 @@ def segment_info_cutover_problem(
 # Argparse
 # --------------------------------------------------------------------------
 
+#: Why ``7_bfdrerun`` is refused here. Every binding's step 2 is a full rebuild
+#: from --start in every job, so the mode's last job gives the same visits as
+#: ``3_bftruncate``'s; it adds a rerun test only to ais.py's incremental variants,
+#: which this wrapper does not run.
+BFDRERUN_REFUSED = (
+    f"--modes {MODE_BFDRERUN} is not supported by the cross-version wrapper: its bindings "
+    f"rebuild from --start in every job, so it adds nothing to 3_bftruncate here. It is the "
+    f"rerun test of incremental port visits; run workflows/port_visits/ais.py with "
+    f"{MODE_BFDRERUN}:incremental directly"
+)
+
+
+def refuse_variant_args(modes: Optional[str], extras: Sequence[str]) -> None:
+    """Refuse ais.py's variants (pipe-anchorages PR #184 support), before anything
+    is pinned. Its bindings run ``ais.py`` with plain modes only.
+
+    * ``--modes`` entries with ``:<visits>`` or ``@base``;
+    * ais.py's variant flags (``ais.VARIANT_FLAGS``) among the extras, which this
+      wrapper would otherwise hand to every binding.
+    """
+    entries = [e.strip() for e in (modes or "").split(",") if e.strip()]
+    qualified = [e for e in entries if ":" in e or SIDE_SEPARATOR in e]
+    given = [
+        flag for flag in VARIANT_FLAGS
+        if any(token == flag or token.startswith(f"{flag}=") for token in extras)
+    ]
+    if not (qualified or given):
+        return
+    what = ", ".join([*(f"--modes {e}" for e in qualified), *given])
+    raise SystemExit(
+        f"{what}: ais.py's variants (visits, @base, --thin-once, --compare) are not "
+        f"supported by the cross-version wrapper, which runs plain modes in every binding. "
+        f"Run workflows/port_visits/ais.py directly: it compares a base version with "
+        f"--base-image and '{SIDE_SEPARATOR}base' entries (workflows/port_visits/README.md, "
+        f"'Incremental port visits')."
+    )
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace, list[str]]:
     p = argparse.ArgumentParser(
         description="Cross-version experiment for pipe-anchorages port-visits.",
@@ -462,6 +503,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
         if getattr(args, attr) is None:
             setattr(args, attr, default)
     args.bindings = [_parse_binding(b) for b in args.bindings]
+    # ais.py's variant flags and qualified --modes entries are refused here,
+    # before anything is pinned: passed through, every binding would fail on
+    # them only after the copies.
+    refuse_variant_args(args.modes, ais_extra_args)
     # Validate against ais.py's selectable modes -- previously any string
     # was accepted, so a typo silently produced zero diff pairs (which
     # reads identically to "everything matched").
@@ -474,6 +519,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
             f"--modes {AIS_MODE_PARALLEL} is not supported by the cross-version wrapper; "
             f"run workflows/port_visits/ais.py with it directly"
         )
+    if MODE_BFDRERUN in args.modes:
+        raise SystemExit(BFDRERUN_REFUSED)
     args.steps = parse_choice_list(
         args.steps, choices=AIS_SELECTABLE_STEPS, flag="--steps", noun="step",
     )

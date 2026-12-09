@@ -30,9 +30,10 @@ Two checks:
 * :func:`check_partition`: the slices cover the window exactly once, in any
   order. What slices loaded in parallel must satisfy to be comparable with
   one job over the window.
-* The segmenter's run-order check (``check_chain`` in
-  ``workflows/pipe_segment/ais.py``) is about jobs that run one after the
-  other and stays there.
+* :func:`check_chain`: jobs that run one after the other, each continuing
+  what the jobs before it wrote, leave no gap and end on the window's last
+  day. Lifted from ``workflows/pipe_segment/ais.py`` (2026-12-02) when port
+  visits' incremental mode became its second consumer.
 """
 from __future__ import annotations
 
@@ -212,6 +213,48 @@ def check_partition(slices: Sequence[Slice], *, start: date, end: date) -> None:
             )
     if ordered[-1][1] != end:
         raise ValueError(f"the slices end on {ordered[-1][1]}, not on the window's last day {end}")
+
+
+def check_chain(slices: Sequence[Slice], *, start: date, end: date) -> None:
+    """Raise ``ValueError`` unless the jobs can run in this order on tables
+    that start empty and end up holding ``[start, end]``. Pure.
+
+    A job needs the day before its range to be written already: an
+    incremental job reads that day's state (the segmenter's segments, port
+    visits' state table), a job that rebuilds from history reads what was
+    written up to it. A job rewrites only its own range, so after a rerun the
+    days behind it are stale until they are rerun in order. Hence: the first
+    job starts on ``start``; every later job starts no later than the day
+    after the last day written; the last job ends on ``end``.
+
+    This is the rule both incremental pipelines DIT drives state for their
+    reruns: pipe-segment PR #227 (``--incremental``) and pipe-anchorages PR
+    #184 ("rerunning the past means rerunning up to the present").
+    """
+    written_through: date | None = None
+    for index, (first, last) in enumerate(slices, start=1):
+        if last < first:
+            raise ValueError(f"job {index} ends ({last}) before it starts ({first})")
+        if first < start or last > end:
+            raise ValueError(
+                f"job {index} [{first}, {last}] leaves the window [{start}, {end}]"
+            )
+        if written_through is None:
+            if first != start:
+                raise ValueError(
+                    f"the first job starts on {first}, not on the window's first day {start}"
+                )
+        elif first - timedelta(days=1) > written_through:
+            raise ValueError(
+                f"job {index} starts on {first}, but the last day written is "
+                f"{written_through}: the days between are a gap"
+            )
+        written_through = last
+    if written_through != end:
+        raise ValueError(
+            f"the last job ends on {written_through}, not on the window's last day {end}: "
+            f"later days would be missing or stale"
+        )
 
 
 def describe(slices: Sequence[Slice]) -> str:

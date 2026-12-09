@@ -247,7 +247,6 @@ import argparse
 import concurrent.futures
 import dataclasses
 import functools
-import itertools
 import logging
 import os
 import re
@@ -257,8 +256,9 @@ from collections.abc import Sequence
 from datetime import date, timedelta
 from pathlib import Path
 
-from google.cloud import bigquery
-from google.cloud.exceptions import NotFound
+# Not used here since nonempty_tables moved to dit.bq; kept so that
+# `ais.bigquery` stays the module the tests patch.
+from google.cloud import bigquery  # noqa: F401
 
 from dit import adjust
 from dit import bq as dit_bq
@@ -529,41 +529,12 @@ def plan_slices(mode: str, start: date, end: date, tail_days: int) -> tuple[Slic
     raise ValueError(f"unknown mode {mode!r}")
 
 
-def check_chain(slices: Sequence[Slice], *, start: date, end: date) -> None:
-    """Raise ``ValueError`` unless the jobs can run in this order on tables
-    that start empty and end up holding ``[start, end]``. Pure.
-
-    A job needs the day before its range to be written already: the
-    incremental segmenter reads that day's segments, the full-history one the
-    fragments up to it. A job rewrites only its own range, so after a rerun
-    the days behind it are stale until they are rerun in order. Hence: the
-    first job starts on ``start``; every later job starts no later than the
-    day after the last day written; the last job ends on ``end``.
-    """
-    written_through: date | None = None
-    for index, (first, last) in enumerate(slices, start=1):
-        if last < first:
-            raise ValueError(f"job {index} ends ({last}) before it starts ({first})")
-        if first < start or last > end:
-            raise ValueError(
-                f"job {index} [{first}, {last}] leaves the window [{start}, {end}]"
-            )
-        if written_through is None:
-            if first != start:
-                raise ValueError(
-                    f"the first job starts on {first}, not on the window's first day {start}"
-                )
-        elif first - timedelta(days=1) > written_through:
-            raise ValueError(
-                f"job {index} starts on {first}, but the last day written is "
-                f"{written_through}: the days between are a gap"
-            )
-        written_through = last
-    if written_through != end:
-        raise ValueError(
-            f"the last job ends on {written_through}, not on the window's last day {end}: "
-            f"later days would be missing or stale"
-        )
+#: Raise ``ValueError`` unless the jobs can run in this order on tables that
+#: start empty and end up holding ``[start, end]``: the incremental segmenter
+#: reads the segments of the day before a job's range, the full-history one
+#: the fragments up to it (``dit.slices.check_chain``, lifted from here on
+#: 2026-12-02 when port visits' incremental mode became a second consumer).
+check_chain = dit_slices.check_chain
 
 
 @dataclasses.dataclass(frozen=True)
@@ -829,17 +800,15 @@ def run_variant(
                 )
 
 
-def nonempty_tables(fqns: Sequence[str], *, project: str = PROJECT) -> list[str]:
-    """Those of ``fqns`` that exist and hold rows. Free metadata reads."""
-    client = bigquery.Client(project=project)
+#: Those of ``fqns`` that exist and hold rows; free metadata reads
+#: (``dit.bq.nonempty_tables``, lifted from here on 2026-12-02).
+nonempty_tables = dit_bq.nonempty_tables
 
-    def rows(fqn: str) -> int:
-        try:
-            return client.get_table(fqn).num_rows or 0
-        except NotFound:
-            return 0
-
-    return [fqn for fqn in fqns if rows(fqn) > 0]
+_EMPTY_OUTPUTS_WHY = (
+    "Every variant must start from empty tables: a job reads its own "
+    "fragments and segments tables as its history. Use another --suffix (or "
+    "none), drop the tables, or pass --skip-pipelines to compare them as they are."
+)
 
 
 def require_empty_outputs(args: argparse.Namespace, suffix: str) -> None:
@@ -849,19 +818,14 @@ def require_empty_outputs(args: argparse.Namespace, suffix: str) -> None:
     fragment in its fragments table, and an incremental job starts from the
     stored segments, so rows left by another run would be read as this run's
     history. That happens only when ``--suffix`` names an earlier run's
-    tables: a generated suffix is new.
+    tables: a generated suffix is new. The refusal is
+    ``dit.bq.require_empty_tables``; ``nonempty_tables`` is looked up here at
+    call time.
     """
     fqns = [
         fqn for variant in args.variants for fqn in _tables(args, suffix, variant).values()
     ]
-    found = nonempty_tables(fqns)
-    if found:
-        raise SystemExit(
-            "error: these output tables already hold rows:\n  " + "\n  ".join(found)
-            + "\nEvery variant must start from empty tables: a job reads its own "
-            "fragments and segments tables as its history. Use another --suffix (or "
-            "none), drop the tables, or pass --skip-pipelines to compare them as they are."
-        )
+    dit_bq.require_empty_tables(fqns, why=_EMPTY_OUTPUTS_WHY, nonempty=nonempty_tables)
 
 
 # --------------------------------------------------------------------------
@@ -876,22 +840,17 @@ Verdicts = dict[tuple[str, Variant, Variant], int]
 #: every pair. Owner decision, 2026-11-24: the reference by default. A
 #: difference between two non-reference variants shows as a difference of at
 #: least one of them from the reference, so every pair adds jobs to read, not
-#: findings; it stays available to tell which of two variants moved.
-COMPARE_REFERENCE = "reference"
-COMPARE_ALL_PAIRS = "all-pairs"
-COMPARE_CHOICES = (COMPARE_REFERENCE, COMPARE_ALL_PAIRS)
+#: findings; it stays available to tell which of two variants moved. The
+#: choices and ``comparison_pairs`` are ``dit.workflow``'s (lifted from here on
+#: 2026-12-02, with port visits as the second consumer).
+COMPARE_REFERENCE = dit_workflow.COMPARE_REFERENCE
+COMPARE_ALL_PAIRS = dit_workflow.COMPARE_ALL_PAIRS
+COMPARE_CHOICES = dit_workflow.COMPARE_CHOICES
 DEFAULT_COMPARE = COMPARE_REFERENCE
 
-
-def comparison_pairs(
-    variants: Sequence[Variant], compare: str = DEFAULT_COMPARE,
-) -> list[tuple[Variant, Variant]]:
-    """The pairs compared: each variant with the reference, or every pair
-    with the reference's pairs first."""
-    if compare == COMPARE_ALL_PAIRS:
-        return list(itertools.combinations(variants, 2))
-    reference, *others = variants
-    return [(reference, other) for other in others]
+#: The pairs compared: each variant with the reference, or every pair with
+#: the reference's pairs first.
+comparison_pairs = dit_workflow.comparison_pairs
 
 
 def compare_all(args: argparse.Namespace, suffix: str) -> Verdicts:

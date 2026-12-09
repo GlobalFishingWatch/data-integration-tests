@@ -23,6 +23,7 @@ This table is the source of truth for DIT's default version against production's
 | Does my change match what production wrote? | `port_visits/cross_version_ais.py --baseline-production` (port visits only) |
 | Does a recovery backfill after an outage end in the clean state? | `pipe_gaps/outage_recovery.py --synthetic-outage` |
 | Can a step load slices of a window in parallel? | `port_visits/ais.py --modes 1_bf,6_parallel --steps thin_port_messages` (the only test of an orchestration declaration so far) |
+| Does an incremental mode give what a full rebuild gives, against the base version? | variants in the mode-equivalence workflow: `pipe_segment/ais.py` (`--incremental`, PR #227; run), `port_visits/ais.py` (`--incremental`, pipe-anchorages PR #184; run on staging and on April 2026 production data) |
 | Does DIT still run what production runs? | `workflows/composer_drift.py` (reads composer, runs nothing) |
 
 For encounters and pipe-events, a mode-equivalence run tests the old version DIT drives, not production's. Read the entry page first.
@@ -35,7 +36,7 @@ For encounters and pipe-events, a mode-equivalence run tests the old version DIT
 | [`pipe_gaps/outage_recovery.py`](pipe_gaps/outage_recovery.py) | three-stage outage and recovery against a single-shot oracle, same view and keys | one fixed shape (3 stages + oracle) | by copy: messages over the run's window, segments whole | yes | none | same step as above |
 | [`pipe_events/fishing.py`](pipe_events/fishing.py) | modes pairwise, on the `_fishing_events` and `_product_events_fishing` views, key `event_id` | `1_bf`, `2_bfd`, `3_bftruncate` | none | no | `pipe_events/fishing`, not in sync | `incremental_events`: forbidden (claimed); three steps unknown |
 | [`pipe_events/cross_version_fishing.py`](pipe_events/cross_version_fishing.py) | bindings pairwise, same views and key | `--binding name=ref`, repeatable; `--modes` per binding | by copy: seven of its eight inputs (`spatial_measures_20201105` is not pinned) | no | none | as above |
-| [`port_visits/ais.py`](port_visits/ais.py) | modes pairwise, key `visit_id` (or `identifier`, `timestamp` for step 1 alone) | `1_bf`, `2_bfd`, `3_bftruncate`; opt-in `6_parallel` (step 1 only, compared with `1_bf` and judged against the declaration) | none | yes; `6_parallel` never reads it | `port_visits/ais`, in sync | `thin_port_messages`: allowed (claimed); `port_visits`: unknown |
+| [`port_visits/ais.py`](port_visits/ais.py) | (mode, visits, side) variants, each with the reference by default or every pair (`--compare`), key `visit_id` (or `identifier`, `timestamp` for step 1 alone); the state of the last day among the variants that write it, key `ssvid`, `vessel_id`, `as_of_date` | `1_bf`, `2_bfd`, `3_bftruncate`; opt-in `6_parallel` (step 1 only, compared with `1_bf` and judged against the declaration) and `7_bfdrerun`; visits `full`, `full-state`, `incremental` (PR #184); `@base` | none, except a copy of `--thinned-message-table` for a run with variants; or `--thin-once` | plain variants; `6_parallel` never reads it | `port_visits/ais`, in sync at composer a399ec593; drift at `origin/main` 38c57d3cc (production changes of 2026-12-01/02, see the entry page) | `thin_port_messages`: allowed (claimed); `port_visits`: unknown; `port_visits[incremental]`: forbidden (claimed by PR #184) |
 | [`port_visits/cross_version_ais.py`](port_visits/cross_version_ais.py) | bindings pairwise, same keys; with `--baseline-production`, one candidate against production's own output | `--binding name=ref` | by copy; time-travel views with `--baseline-production` | through each binding's `ais.py` | none | as above |
 | [`encounters/ais.py`](encounters/ais.py) | modes pairwise on the raw and the merged table, key `encounter_id` | `1_bf`, `2_bfd`, `3_bftruncate` | none | no | `encounters/ais`, not in sync | `create_raw_encounters`: allowed (claimed); `merge_encounters`: unknown |
 | [`encounters/vms.py`](encounters/vms.py) | as `encounters/ais.py` (same code, VMS defaults) | as above | none | no | `encounters/vms`, not in sync | as above |
@@ -55,7 +56,7 @@ Each package has an `orchestration.py` declaring, per pipeline step, whether sli
 
 | File | Steps declared | Tested by |
 |---|---|---|
-| `port_visits/orchestration.py` | `thin_port_messages` (allowed, claimed), `port_visits` (unknown) | `port_visits/ais.py --modes 1_bf,6_parallel --steps thin_port_messages` |
+| `port_visits/orchestration.py` | `thin_port_messages` (allowed, claimed), `port_visits` (unknown), `port_visits[incremental]` (forbidden, depends on the previous run; claimed by pipe-anchorages PR #184, not by the owner) | `thin_port_messages`: `port_visits/ais.py --modes 1_bf,6_parallel --steps thin_port_messages`; the incremental step is run in date order only, never in parallel |
 | `encounters/orchestration.py` | `create_raw_encounters` (allowed, claimed), `merge_encounters` (unknown) | nothing yet |
 | `pipe_events/orchestration.py` | `incremental_events` (forbidden, claimed), three more (unknown) | nothing yet |
 | `pipe_gaps/orchestration.py` | `detect` (forbidden, claimed with "probably") | nothing yet |
@@ -187,3 +188,21 @@ module now, `pipe_gaps/raw_gaps.py`. It is a sibling of the two workflows, not a
 library module: it is pipe-gaps-specific. Each workflow's run-cache key hashes
 its own file and that module. `mode_equivalence.py`'s job windows are a pure
 planner (`mode_windows`), which its executors and its `--dry-run` share.
+
+### Update (2026-12-02): the chain check, the empty-table refusal and the comparison pairs lifted
+
+Port visits' incremental mode (pipe-anchorages PR #184) is the second consumer of
+the segmenter's variant machinery, so its generic pieces moved into the library:
+`check_chain` to `dit.slices`, `nonempty_tables` and the refusal of tables that
+already hold rows to `dit.bq` (`require_empty_tables`), and `comparison_pairs`
+with the `--compare` choices to `dit.workflow`. `pipe_segment/ais.py` keeps its
+names as aliases, with the same messages; its tests pass unedited.
+
+Copied, not lifted: the variant itself and its parsing (`mode[:axis][@base]`).
+The grammar is the same in both workflows, but the second axis (segmenter or
+visits), its tags, labels and messages are each workflow's own, and a
+parameterised version would be longer than the two copies. So are the base-side
+refusals (`check_base_side`) and the image check for `--incremental`, whose
+rules differ: pipe-segment reads a version from the tag, pipe-anchorages has no
+release with the flag yet and reads the commit. A third consumer would decide the
+shape of a `dit.variants`.
