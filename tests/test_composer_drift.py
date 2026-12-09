@@ -78,12 +78,14 @@ COMMANDS = {
     ("pipe_segment/identity_match_key", "segment_vessel"): ("pipe-segment", "segment_vessel"),
     ("pipe_segment/ais", "segment"): ("pipe-segment", "segment"),
     ("pipe_segment/ais", "segment[full-history]"): ("pipe-segment", "segment"),
+    ("pipe_segment/segment_vessel_daily", "segment_vessel_daily"):
+        ("pipe-segment", "segment-vessel-daily"),
 }
 
 #: The workflows marked in sync with production: drift in one of them exits 1.
 IN_SYNC = [
     "port_visits/ais", "pipe_gaps/mode_equivalence", "pipe_segment/identity_match_key",
-    "pipe_segment/ais",
+    "pipe_segment/ais", "pipe_segment/segment_vessel_daily",
 ]
 
 
@@ -117,10 +119,11 @@ def offline(monkeypatch):
 # the registry
 # --------------------------------------------------------------------------
 
-def test_every_workflow_has_a_spec_and_four_are_marked_in_sync() -> None:
+def test_every_workflow_has_a_spec_and_five_are_marked_in_sync() -> None:
     assert [spec.name for spec in runner.SPECS] == [
         "port_visits/ais", "encounters/ais", "encounters/vms", "pipe_events/fishing",
         "pipe_gaps/mode_equivalence", "pipe_segment/identity_match_key", "pipe_segment/ais",
+        "pipe_segment/segment_vessel_daily",
     ]
     assert [spec.name for spec in runner.SPECS if spec.in_sync] == IN_SYNC
     assert all((Path(__file__).parents[1] / spec.workflow).is_file() for spec in runner.SPECS)
@@ -137,6 +140,7 @@ def test_every_spec_names_its_snapshot_and_explains_what_it_accepts() -> None:
         "pipe_gaps/mode_equivalence": "core_ais_v5",
         "pipe_segment/identity_match_key": "core_ais_v3",
         "pipe_segment/ais": "core_ais_v3",
+        "pipe_segment/segment_vessel_daily": "core_ais_v5",
     }
     assert set(_steps()) == set(COMMANDS)
     for spec in runner.SPECS:

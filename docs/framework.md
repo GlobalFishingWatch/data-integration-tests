@@ -100,6 +100,7 @@ compare_tables(table_a, table_b, keys=[...], view_suffix="", tolerance={...})
 - `keys` is the join key of the comparison. Each workflow fixes it in code.
 - `view_suffix` is appended to both table names. Outputs that keep versions of a row are compared through a view of the latest version: pipe-gaps v0.17.1 names that view itself (`--bq-out-gaps`; the rows are in `<view>_versioned`), so the workflows pass the view and `""` (v0.10.0, until 2026-11-27, had a `_last_versions` suffix). Outputs that are rewritten (port visits, fishing events) are compared directly, with `""`.
 - `tolerance` maps a column to an absolute tolerance.
+- `exact=True` switches off `table-check`'s default float tolerances (1e-15 absolute, 1e-12 relative) with `--tolerance=0 --rel-tolerance=0`, so any float difference counts. Used by `workflows/pipe_segment/segment_vessel_daily.py` (since 2026-12-09).
 - The return value is 0 for identical and 1 for any difference. The number of differing rows is logged. It is clamped to 1 on purpose: workflows pass the value to `sys.exit`, and a raw count that is a multiple of 256 would read as success.
 
 ### Worked example
@@ -273,7 +274,7 @@ Runner-only settings (worker cap, machine type, disk, bucket) are never in the k
 
 The cache assumes the pipeline is deterministic. A pipeline that is not makes the cache unsound.
 
-Not every workflow uses the cache. Three do today: `pipe_gaps/mode_equivalence.py`, `pipe_gaps/outage_recovery.py` and `port_visits/ais.py` (and the port-visits cross-version wrapper through it).
+Not every workflow uses the cache. Four do today: `pipe_gaps/mode_equivalence.py`, `pipe_gaps/outage_recovery.py`, `port_visits/ais.py` (and the port-visits cross-version wrapper through it) and `pipe_segment/segment_vessel_daily.py` (since 2026-12-09; a base variant's key holds the base image's digest instead of the checkout's commit).
 
 ### Cleanup
 
@@ -326,7 +327,7 @@ Every run records a committed git ref of the pipeline (`dit.snapshot.resolve_pip
 
 "Dirty" means changes to tracked files only (`dit.git_info.git_info`).
 
-**A dirty tree with the docker runner.** The uncommitted changes run only with `--build-from-source`, where `docker compose` builds the container from the working tree. Without that flag the container comes from an image, and the image rules below apply: an automatic build exports the recorded commit (`git archive`), which is `HEAD` here, so the uncommitted changes are not in it. Commit first, or pass `--build-from-source`.
+**A dirty tree with the docker runner.** The uncommitted changes run only with `--build-from-source`, where `docker compose` builds the container from the working tree. Without that flag the container comes from an image, and the image rules below apply: an automatic build exports the recorded commit (`git archive`), which is `HEAD` here, so the uncommitted changes are not in it. Commit first, or pass `--build-from-source`. A workflow can say so at run time with `dit.git_info.warn_if_image_misses_dirty_tree` (since 2026-12-09; used by `pipe_segment/segment_vessel_daily.py`), which is silent with `--build-from-source` and in Cloud Build, where `make dit-cloud` has snapshotted the tree.
 
 ### Snapshots of a dirty tree
 
@@ -437,6 +438,7 @@ Not every workflow stamps `dit_run_id`, and only the workflows with a run cache 
 | `encounters/ais.py` (and `encounters/vms.py` through it) | yes | no (no run cache) |
 | `pipe_segment/ais.py` | yes | no (no run cache). A cancel stops its jobs and leaves its tables. |
 | `pipe_segment/identity_match_key.py` | no | no |
+| `pipe_segment/segment_vessel_daily.py` | no Dataflow jobs; its BigQuery jobs carry the label, which cleanup does not search | yes (since 2026-12-09) |
 | `pipe_events/fishing.py`, `cross_version_fishing.py` | no Dataflow jobs | no |
 
 ---

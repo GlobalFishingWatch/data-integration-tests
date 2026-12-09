@@ -6,8 +6,16 @@ Hosts the canonical ``git_info`` helper used by the workflows and by
 
 from __future__ import annotations
 
+import logging
+import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+
+logger = logging.getLogger(__name__)
+
+#: ``dit.snapshot.ENV_PIPELINE_COMMIT``, repeated here because ``dit.snapshot``
+#: imports this module (a test keeps the two equal).
+PIPELINE_COMMIT_ENV = "DIT_PIPELINE_COMMIT"
 
 
 def git_info(repo_dir: str) -> tuple[str, bool]:
@@ -45,6 +53,47 @@ def show_file(repo_dir: str, ref: str, path: str) -> str | None:
         capture_output=True, text=True, check=False,
     )
     return result.stdout if result.returncode == 0 else None
+
+
+def warn_if_image_misses_dirty_tree(
+    repo_dir: str,
+    *,
+    commit: str,
+    build_from_source: bool,
+    environ: Mapping[str, str] = os.environ,
+) -> bool:
+    """For the docker runner: warn loudly when the checkout has uncommitted
+    changes to tracked files that the run's image will not hold. Returns
+    whether it warned.
+
+    With the docker runner a dirty tree is recorded as ``HEAD``, marked
+    unreviewed, and no snapshot is made (``dit.snapshot.resolve_pipeline_commit``).
+    The image is then built from ``commit`` by ``git archive``, or an existing
+    ``dit-<commit>`` tag is reused (``dit.worker_image``), or it is an image
+    given by flag: in each case without the uncommitted changes. Only
+    ``--build-from-source`` runs them.
+
+    No warning with ``build_from_source``, nor when ``DIT_PIPELINE_COMMIT`` is
+    set: then the laptop resolved the commit (``make dit-cloud`` snapshots a
+    dirty tree, so the commit holds the changes). Nor when git cannot tell.
+    """
+    if build_from_source or environ.get(PIPELINE_COMMIT_ENV):
+        return False
+    try:
+        _, dirty = git_info(repo_dir)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return False
+    if not dirty:
+        return False
+    logger.warning(
+        "\n%s\nThe pipeline checkout %s has uncommitted changes to tracked files, and this "
+        "run executes an image of commit %s: the changes are NOT in it (the image is built "
+        "from the commit with git archive, an existing image of that commit is reused, or "
+        "it is an image given by flag). The run is labelled unreviewed all the same. Commit "
+        "the changes, or pass --build-from-source to run the working tree.\n%s",
+        "!" * 78, repo_dir, commit, "!" * 78,
+    )
+    return True
 
 
 def first_file(repo_dir: str, ref: str, paths: Sequence[str]) -> tuple[str, str] | None:

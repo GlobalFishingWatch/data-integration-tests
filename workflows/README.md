@@ -10,7 +10,7 @@ Each pipeline has an entry page with versions, modes, commands and run history:
 | pipe-events (fishing events) | [`pipe_events/README.md`](pipe_events/README.md) | v4.2.17, entrypoint `pipe` | v9.0.0, entrypoint `pipe-events` (AIS v5 DAG). **DIT is behind** |
 | pipe-anchorages (port visits) | [`port_visits/README.md`](port_visits/README.md) | v5.0.1, DIT overlay image | v5.0.1 (AIS v5 DAG) |
 | encounters_pipeline | [`encounters/README.md`](encounters/README.md) | v4.4.0, old CLI | v5.0.0 (AIS and VMS v5 DAGs). **DIT is behind** |
-| pipe-segment | [`pipe_segment/README.md`](pipe_segment/README.md) | v5.1.0, DIT overlay image | v5.1.0 (AIS v3 DAG) |
+| pipe-segment | [`pipe_segment/README.md`](pipe_segment/README.md) | v5.1.0, DIT overlay image (`ais.py`, `identity_match_key.py`); v6.1.1, production's image (`segment_vessel_daily.py`, since 2026-12-09) | v6.1.1 (AIS v3, AIS v5 and VMS v5 DAGs, read 2026-12-09 at 728f967eb). **The two older workflows are behind** |
 
 This table is the source of truth for DIT's default version against production's; other pages (the per-pipeline pages, [`docs/pipeline-contract.md`](../docs/pipeline-contract.md)) defer to it, so update it first when either side moves. Production versions are those of composer-dags-production's rendered DAGs as read by the drift check (2026-11-19 and 2026-11-20; pipe-gaps re-read 2026-11-27 at b5c3496e1). [`docs/composer-snapshots-2026-10.md`](../docs/composer-snapshots-2026-10.md) § 8d has the detail.
 
@@ -23,6 +23,7 @@ This table is the source of truth for DIT's default version against production's
 | Does my change match what production wrote? | `port_visits/cross_version_ais.py --baseline-production` (port visits only) |
 | Does a recovery backfill after an outage end in the clean state? | `pipe_gaps/outage_recovery.py --synthetic-outage` |
 | Can a step load slices of a window in parallel? | `port_visits/ais.py --modes 1_bf,6_parallel --steps thin_port_messages` (the only test of an orchestration declaration so far) |
+| Does a change to pipe-segment's `segment-vessel-daily` write what production's release writes, however the window is cut? | `pipe_segment/segment_vessel_daily.py` (PR #257 against v6.1.1; not run yet) |
 | Does an incremental mode give what a full rebuild gives, against the base version? | variants in the mode-equivalence workflow: `pipe_segment/ais.py` (`--incremental`, PR #227; run), `port_visits/ais.py` (`--incremental`, pipe-anchorages PR #184; run on staging and on April 2026 production data) |
 | Does DIT still run what production runs? | `workflows/composer_drift.py` (reads composer, runs nothing) |
 
@@ -42,6 +43,7 @@ For encounters and pipe-events, a mode-equivalence run tests the old version DIT
 | [`encounters/vms.py`](encounters/vms.py) | as `encounters/ais.py` (same code, VMS defaults) | as above | none | no | `encounters/vms`, not in sync | as above |
 | [`pipe_segment/identity_match_key.py`](pipe_segment/identity_match_key.py) | bindings pairwise over eight output tables of the six-step segment group, per-table keys | `--binding name=ref` | by copy: `normalized_messages` over the run's dates | no | `pipe_segment/identity_match_key`, in sync; plus a frozen spec for v5.0.3 | `segment`: forbidden (claimed); five steps unknown |
 | [`pipe_segment/ais.py`](pipe_segment/ais.py) | (mode, segmenter) variants pairwise on `segments`, `messages_segmented`, `fragments` | `1_bf`, `2_bfd`, `3_bftruncate`, opt-in `4_daily`; segmenter `incremental` or `full-history` | by copy, as above | no | `pipe_segment/ais`, in sync | as above |
+| [`pipe_segment/segment_vessel_daily.py`](pipe_segment/segment_vessel_daily.py) | (mode, side) variants of the v6 `segment-vessel-daily` step, each with the reference `1_bf@base` (or every pair), exactly, key `seg_id`, `ssvid`, `day` | `1_bf`, `2_bfd`, `3_bftruncate`, `4_daily`, `8_chunks` (`--chunks`); `@base` on production's v6.1.1 image | by copy: `segment_identity_daily` over the window plus its 29-day lookback | yes | `pipe_segment/segment_vessel_daily`, in sync | `segment_vessel_daily`: unknown |
 
 Notes on the columns:
 
@@ -99,6 +101,7 @@ The `composer_drift.py` files are not test workflows. They are a read-only check
 | `pipe_segment/identity_match_key` | `pipe_segment/identity_match_key.py` | `core_ais_v3` | yes, all six tasks of the segment group, at v5.1.0 with `--incremental` |
 | `pipe_segment/identity_match_key@v5.0.3` (frozen, `--frozen`) | the same workflow for a binding at v5.0.3 (its declared adjustment removes `--incremental`) | `core_ais_v3` at composer `cb0c9a3b7930`, the last commit at which production ran v5.0.3 | yes; a regression test of DIT, not of production |
 | `pipe_segment/ais` | `pipe_segment/ais.py` | `core_ais_v3` | yes. Two steps mirror the one `segment` task: the default incremental job, and the full-history reference job, which leaves `--incremental` out on purpose |
+| `pipe_segment/segment_vessel_daily` | `pipe_segment/segment_vessel_daily.py` | `core_ais_v5` (task `segment.segment_vessel_daily`) | yes, at v6.1.1, since 2026-12-09. Accepted: the pinned input |
 
 The two cross-version wrappers and `pipe_gaps/outage_recovery.py` have no spec of their own. A workflow that is ported to what production runs gets its spec updated in the same change, and `in_sync=True` once the check passes. A new workflow gets a spec when it lands.
 

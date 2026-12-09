@@ -127,14 +127,14 @@ What exists today. One line each; the linked doc has the detail. This section an
 |---|---|---|---|
 | `dit run <workflow>`; workflows as importable Python | `dit.cli` | 2026-05 | [`framework.md`](docs/framework.md) § 3 |
 | Two runners: a container (published image or built from source), and in-process Dataflow submission | `dit.runners.docker`, `dit.runners.dataflow` | 2026-05 | § 3 |
-| Table comparison through `table-check`, for SCD-2 and rewritten tables | `dit.compare` | 2026-05 | § 3 |
+| Table comparison through `table-check`, for SCD-2 and rewritten tables; an exact mode without float tolerances (`exact=True`) | `dit.compare` | 2026-05; exact 2026-12-09 | § 3 |
 | Mode selection (`--modes`), validated before any cloud call | `dit.workflow.parse_modes` | 2026-06-11 | § 4 |
 | Cross-version runs: bindings, worktrees, pairwise diffs | the `cross_version_*` and `identity_match_key` workflows | 2026-05-15 | § 4 |
 | Production baseline through time-travel views | `dit.production`, `dit.bq.pin_view_into_experiment` | 2026-10-23 | § 4 |
 | Source pinning by copy, including view sources; `--reuse-pin`, a 1 TB cap per copy, dry runs | `dit.bq.pin_source_into_experiment` | 2026-10-22; views 2026-11-19 | § 5 |
 | Whole-table pins of tables that require a partition filter | `dit.bq.all_rows_predicate` | 2026-11-19 | § 5 |
 | Derived source views (synthetic outages) | `dit.bq.derived_source_into_experiment` | 2026-06 | § 5 |
-| Run cache, `--no-cache`; wired into `pipe_gaps/mode_equivalence.py` (2026-05-22), `port_visits/ais.py` (2026-05-29) and `pipe_gaps/outage_recovery.py` (2026-06-03) | `dit.cache`, `dit.workflow.run_with_cache` | 2026-05-22 | § 6 |
+| Run cache, `--no-cache`; wired into `pipe_gaps/mode_equivalence.py` (2026-05-22), `port_visits/ais.py` (2026-05-29), `pipe_gaps/outage_recovery.py` (2026-06-03) and `pipe_segment/segment_vessel_daily.py` (2026-12-09) | `dit.cache`, `dit.workflow.run_with_cache` | 2026-05-22 | § 6 |
 | Run cleanup: `make dit-cancel RUN_ID=...`, and a SIGTERM trap in `dit run` | `dit.cache.cancel_run`, `dit.cli` | 2026-05-29; trap 2026-06-11 | § 6 |
 | Output expiry: every output table of a run expires, 7 days when the largest table of its record is above 1 TiB, else 30 (views with their tables); `--output-expiration-days N` overrides; the run cache's TTL follows | `dit.bq.set_output_expiration`, `dit.workflow.expire_outputs` / `outputs_expire`, `run_with_cache` | 2026-12-03 | § 6 |
 | Every run executes a committed ref; automatic snapshots of dirty trees, with a secret scan | `dit.snapshot`, `scripts/snapshot.sh` | 2026-05 | § 7 |
@@ -159,7 +159,7 @@ What exists today. One line each; the linked doc has the detail. This section an
 
 ### Workflows
 
-Ten workflows across five pipelines. What each one does, how to run it and what its results were: [`workflows/README.md`](workflows/README.md) and the page next to each workflow: [`pipe_gaps`](workflows/pipe_gaps/README.md), [`port_visits`](workflows/port_visits/README.md), [`pipe_events`](workflows/pipe_events/README.md), [`pipe_segment`](workflows/pipe_segment/README.md), [`encounters`](workflows/encounters/README.md).
+Eleven workflows across five pipelines. What each one does, how to run it and what its results were: [`workflows/README.md`](workflows/README.md) and the page next to each workflow: [`pipe_gaps`](workflows/pipe_gaps/README.md), [`port_visits`](workflows/port_visits/README.md), [`pipe_events`](workflows/pipe_events/README.md), [`pipe_segment`](workflows/pipe_segment/README.md), [`encounters`](workflows/encounters/README.md).
 
 | Pipeline | Workflow | Shape | Mirrors production today (drift check, 2026-11-20; pipe-gaps 2026-11-27) |
 |---|---|---|---|
@@ -171,6 +171,7 @@ Ten workflows across five pipelines. What each one does, how to run it and what 
 | Fishing events | `pipe_events/cross_version_fishing.py` | Cross-version | Runs `fishing.py` |
 | pipe-segment | `pipe_segment/ais.py` | Mode equivalence of the `segment` step | Yes |
 | pipe-segment | `pipe_segment/identity_match_key.py` | Cross-version over the six segment steps, with per-side adjustments | Yes |
+| pipe-segment | `pipe_segment/segment_vessel_daily.py` | Mode equivalence, base against head, of the v6 `segment-vessel-daily` step; written for pipe-segment PR #257 against v6.1.1 (2026-12-09); not run yet | Yes, at v6.1.1 (AIS v5 DAG, drift check 2026-12-09) |
 | Encounters | `encounters/ais.py` | Mode equivalence, AIS staging | No: older version and command line |
 | Encounters | `encounters/vms.py` | Mode equivalence, VMS | No: older version and command line |
 
@@ -217,6 +218,8 @@ So such a run is time-boxed: it must finish within about seven days of productio
 Keeping these defaults in sync is manual today; detecting such drift automatically is [PIPELINE-4700](https://globalfishingwatch.atlassian.net/browse/PIPELINE-4700).
 
 **Port visits: v5 code on a v3-lineage cohort.** Since 2026-11-19 the port-visits workflows run pipe-anchorages v5.0.1 by default, but their default sources are still target 1, a 2020 snapshot of tables the v3 pipeline wrote. Production v5 reads v5 datalake tables for messages and bad segments, and since 2026-12-01 for `segment_info` too (composer PR #3175; the v3 table before). DIT's default port-visits run still reads the cohort's own `segment_info`. The owner kept the cohort as the default for now: it serves mode equivalence, and a comparison against production pins production's own inputs (`--baseline-production`). The last run of this cohort on the v5 CLI was the 2026-10-22 smoke, at pipe-anchorages b36aed6; the SQL has not changed since, but v5.0.1 itself has not been run on it yet.
+
+**AIS staging datalake: `segment_identity_daily`.** `gfw-int-ais-staging-datalake.segments_v1.segment_identity_daily` is a staging table written by pipe-segment v6.1.1: 2,579,891 rows, 1.64 GB, MONTH partitions on `summary_timestamp` from 2012-01 to 2026-11, about 340 vessels a day (read 2026-12-09; last modified 2026-12-06, so it may still change). `workflows/pipe_segment/segment_vessel_daily.py` reads it by default and pins it by copy; its default window's copy is 0.074 GB. Production's table of the same name (`gfw-int-ais-datalake.segments_v1`, 268.6 GB) is opt-in there (`--production-input`).
 
 ### Target 1 inventory — the AIS staging cohort
 
@@ -373,6 +376,7 @@ Each phase below is a short summary of what's planned and where we are. This sec
 7e. **Mode equivalence for the segmenter.** `workflows/pipe_segment/ais.py` and the pipe-segment temp-dataset overlay landed 2026-11-20 ([`workflows/pipe_segment/README.md`](workflows/pipe_segment/README.md)). First use: pipe-segment PR #227 (`--incremental`, released as v5.1.0), whose claim is that incremental day-by-day runs equal full history.
    - **The AIS DAG adopted the flag the same day** (composer-dags-production PR #3145). The defaults follow it: the incremental segmenter, on the overlay of v5.1.0, for a run that compares three incremental shapes with full history in one job (ten jobs). `identity_match_key.py` defaults to the same image, hands it the temp dataset, and since 2026-11-24 passes `--incremental` to every binding whose pipe-segment declares it ([`docs/framework.md`](docs/framework.md) § 10).
    - **Run (2026-11-24/25), all measured in Cloud Build:** the default run on January 2020 (10 jobs, 9 comparisons), the PR #227 test with the v5.0.3 base (45 jobs, 15 comparisons), short jobs on DirectRunner, and ten days of production input (v5.0.3 against v5.1.0) are all IDENTICAL. Build ids and the one table-check pairing bug found on the way: [`workflows/pipe_segment/README.md`](workflows/pipe_segment/README.md) § "Run history".
+   - **2026-12-09: the v6 command line, one step.** Production runs pipe-segment v6.1.1 in all three DAGs (composer 728f967eb). `workflows/pipe_segment/segment_vessel_daily.py` tests the `segment-vessel-daily` step on it: pipe-segment PR #257 (one query for the whole range) against production's v6.1.1 image, in five shapes, on the AIS staging datalake. In sync with the AIS v5 DAG; not run yet ([`workflows/pipe_segment/README.md`](workflows/pipe_segment/README.md)). `ais.py` and `identity_match_key.py` still drive v5.1.0; porting them to v6 is open.
    - **Open:** `identity_match_key.py` has not run on the overlay images (it takes one per binding with `--binding-image` since 2026-11-24, and refuses an unreviewed binding on the default image since 2026-11-25); the mode-equivalence workflow has no run cache (its output tables expire since 2026-12-03); a cross-version wrapper for the segmenter (base against head, per mode) does not exist; the VMS segment stage (v5.0.3, full history) has no workflow of its own.
 
 7f. **Which steps may load slices in parallel.** Declarations (`workflows/<pkg>/orchestration.py`), `dit.slices` and port visits' `6_parallel` landed 2026-11-24 ([`docs/framework.md`](docs/framework.md) § 11). What the mode does, what it refuses and how its result is judged: [`workflows/port_visits/README.md`](workflows/port_visits/README.md) § "`6_parallel`". Every declaration is a claim; none is verified.
