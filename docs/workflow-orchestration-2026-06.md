@@ -57,7 +57,7 @@ Four decisions worth recording:
 
 | # | Item | Axis | Effort | Status |
 |---|---|---|---|---|
-| 1 | **`dit.cohorts`** — named (source FQNs, data window, snapshot date) bundles; `--cohort` flag with per-table overrides retained | 1 | Medium | Recommended 2026-06-05, re-affirmed here; not started |
+| 1 | **`dit.cohorts`** — named (source FQNs, data window, snapshot date) bundles; `--cohort` flag with per-table overrides retained | 1 | Medium | **Landed 2026-12-09**, when the second staging cohort (the staging datalake) arrived: `--cohort` on seven workflows; see CLAUDE.md Plan changelog |
 | 2 | **`--modes` on mode_equivalence / ais / fishing** — mirror cross_version_ais's flag; comparisons skip absent pairs | 2 | Small (3 parallel edits) | **Landed 2026-06-11** (+ cross_version now forwards its selection to ais.py, and validates it) |
 | 3 | **Document the equivalence-vs-cross-version exit-code contract** (+ optionally unify skip-flag coverage) | 3 | Small | Not started |
 | — | `workflows/pipe_gaps/_detect.py` dedup (reconciliation § 3-d) | orthogonal | Small-medium | Open; correctness hygiene, not orchestration design |

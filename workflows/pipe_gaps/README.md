@@ -113,6 +113,16 @@ Both default to the AIS staging cohort (2020 data, 142 vessels):
 
 `--source-messages` and `--source-segments` point either workflow elsewhere. For VMS, `outage_recovery.py` documents `gfw-int-vms-v3.pipe_vms_v3_internal.research_messages` and `.segs_activity`. A copy only reads its source, so a source in another organisation needs no extra flag. Targets and their sizes: [`README.md`](../../README.md) § "Source data targets".
 
+### The staging datalake (`--cohort staging-datalake`, opt-in since 2026-12-09)
+
+Both workflows take `--cohort staging-datalake` (`dit.cohorts`). Unset sources then read `gfw-int-ais-staging-datalake.summarized_positions_v1.research_messages` and `.segs_activity`: `research_messages`, not `messages_positions`, because that is what the staging and production AIS v5 DAGs give pipe-gaps (the gaps tables' descriptions). The dates default to June 2026: `mode_equivalence.py` runs `--start 2026-06-01 --end 2026-07-01` (exclusive end); `outage_recovery.py` keeps its stage shape over the month (Stage 1 to 06-27, a one-day outage on 06-28, the end on 06-30).
+
+- **Schema fit:** v0.17.1's messages query reads `ssvid`, `msgid`, `seg_id`, `timestamp`, `lat`, `lon`, `receiver_type`, `distance_from_shore_m`, `distance_from_port_m` and `type`; the segments query `seg_id`, `good_seg2`, `overlapping_and_short`. All are in both datalake tables (dry runs, 2026-12-09).
+- **Cost:** the messages of June 2026 with the one-day lookback are 0.80 GB (dry run); `segs_activity` is 0.02 GB.
+- **It changes.** `outage_recovery.py` pins by copy as always, and refuses `--no-pin` on it. `mode_equivalence.py` reads live: the sources' last-modified times go into its cache key, and a change during the run is logged before the comparison.
+- **Not comparable** with 2020 results: `research_messages` has fewer rows than `messages_positions` (about 40 % in January 2020), and the vessels, years and lineage differ.
+- **Why opt-in, not the default:** no run on it yet. The run that would decide the switch: `mode_equivalence.py --cohort staging-datalake` in Cloud Build (11 Dataflow jobs; about 4 GB read; the report of 2026-12-09 has the estimate). Switching changes the cache keys and the meaning of past results.
+
 ## Running
 
 From a pipe-gaps checkout at **v0.17.x** (see above), with `$DIT` the path of this repository.

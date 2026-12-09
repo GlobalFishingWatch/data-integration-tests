@@ -199,6 +199,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         p, choices=ais.SELECTABLE_MODES, cached=False,
         help_suffix="This workflow has no run-cache integration yet.",
     )
+    # VMS is a source target of its own, not an AIS staging cohort (dit.cohorts):
+    # no --cohort here. The attribute exists because ais.py's parser has it.
+    p.set_defaults(cohort=None)
     args = p.parse_args(argv)
     # Validate before any cloud call, same reasoning as ais.py: a typo'd mode
     # that silently ran nothing is indistinguishable from a passing run.

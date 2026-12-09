@@ -21,6 +21,30 @@ def _no_worker_cap_ceiling(monkeypatch):
     monkeypatch.delenv(MAX_NUM_WORKERS_CEILING_ENV, raising=False)
 
 
+#: The last-modified time every source has in the tests (``dit.cohorts``).
+FAKE_SOURCE_VERSION = "2026-12-06T07:00:00+00:00"
+
+
+@pytest.fixture(autouse=True)
+def source_modified(monkeypatch) -> dict[str, str]:
+    """Every test runs with a fake ``dit.cohorts._table_modified``: a run on a
+    source outside a frozen cohort reads its last-modified time, which would
+    otherwise build a BigQuery client. The fake returns the value in the
+    returned dict for a table, else ``FAKE_SOURCE_VERSION``; a test changes
+    the dict to simulate a source that changed. Calls are counted under the
+    key ``"_calls"``."""
+    from dit import cohorts as dit_cohorts
+
+    versions: dict[str, str] = {"_calls": "0"}
+
+    def fake(fqn: str) -> str:
+        versions["_calls"] = str(int(versions["_calls"]) + 1)
+        return versions.get(fqn, FAKE_SOURCE_VERSION)
+
+    monkeypatch.setattr(dit_cohorts, "_table_modified", fake)
+    return versions
+
+
 @pytest.fixture(autouse=True)
 def output_expiry(monkeypatch) -> list[tuple[tuple[str, ...], int | None]]:
     """Every test runs with a fake ``dit.bq.set_output_expiration``: setting an

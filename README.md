@@ -51,7 +51,7 @@ DIT is a small library (`src/dit/`) plus one or two workflow files per pipeline 
 | Library first | Everything is importable Python. The CLI is one consumer. |
 | The comparison is not ours | `dit.compare` is a thin shim over [`table-check`](https://github.com/GlobalFishingWatch/table_identical_checks). Comparison features go there. |
 | Writes stay in DIT's namespaces | Images under `gcr.io/world-fishing-827/dit/`. Tables, cache rows and pinned sources in `world-fishing-827.tech_great_expectations`. Reads are unrestricted. DIT never writes to production infrastructure. |
-| A default run is cheap | Three source targets (AIS staging, VMS, AIS production). A run without flags uses a small cohort or a narrow window. |
+| A default run is cheap | Four source targets (two AIS staging cohorts, VMS, AIS production). A run without flags uses a small cohort or a narrow window. |
 
 ### The building blocks
 
@@ -155,6 +155,7 @@ What exists today. One line each; the linked doc has the detail. This section an
 | Orchestration declarations per step; date slices; a parallel-slices mode. Not yet run. | `dit.orchestration`, `dit.slices` | 2026-11-24 | § 11 |
 | Variant helpers shared by two workflows: the chain check of a sequence of jobs, the refusal of output tables that already hold rows, the pairs a run compares (`--compare reference\|all-pairs`) | `dit.slices.check_chain`, `dit.bq.require_empty_tables`, `dit.workflow.comparison_pairs` | 2026-12-02 (lifted from `pipe_segment/ais.py`) | [`workflows/README.md`](workflows/README.md) |
 | Pipeline integration contract and adoption matrix | [`docs/pipeline-contract.md`](docs/pipeline-contract.md) | | [`framework.md`](docs/framework.md) § 12 |
+| Named source sets: `--cohort staging-2020\|staging-datalake` on seven workflows (opt-in on the datalake; not yet run there); source versions in the cache key for live reads of a source that changes | `dit.cohorts` | 2026-12-09 | § 2; [Source data targets](#source-data-targets) |
 
 ### Workflows
 
@@ -188,17 +189,18 @@ Two things hold for every workflow and are easy to miss:
 
 *(Formerly "Staging data sources" — renamed once VMS and AIS prod became first-class targets alongside the AIS staging cohort.)*
 
-dit runs against **three** source families. They differ by roughly four orders of magnitude in size, so picking one is mostly a coverage-vs-cost decision — not a "real vs. not-real" one. All figures below are `messages_positions` measured from `INFORMATION_SCHEMA.PARTITIONS`.
+dit runs against **four** source targets: two AIS staging cohorts, VMS and AIS production. They differ by roughly four orders of magnitude in size, so picking one is mostly a coverage-vs-cost decision — not a "real vs. not-real" one. All figures below are `messages_positions` measured from `INFORMATION_SCHEMA.PARTITIONS`. The two staging cohorts are named source sets in `dit.cohorts`; a workflow that takes `--cohort` reads either.
 
 | Target | Where | Data span | Size | Use it for | Sane window |
 |---|---|---|---|---|---|
-| **1. AIS staging** | `world-fishing-827.pipe_ais_test_202408290000_{internal,published}` | **2020 only** | 4.1 GB / 15.7 M rows / **142 distinct ssvid** | The default for most workflows. Fast iteration, safe to hammer. | The whole year is affordable |
+| **1. AIS staging, 2020** (`--cohort staging-2020`) | `world-fishing-827.pipe_ais_test_202408290000_{internal,published}` | **2020 only** | 4.1 GB / 15.7 M rows / **142 distinct ssvid** | The default of every existing workflow. Fast iteration, safe to hammer. | The whole year is affordable |
+| **1b. AIS staging datalake** (`--cohort staging-datalake`) | `gfw-int-ais-staging-datalake`, one dataset per stage, as production's pipe5 datalake | **2012-01-01 to 2026-11-19** | 260.5 GB / 925.5 M rows / **500 distinct ssvid** | The default for new workflows; an opt-in on seven existing ones. Production's structure, more vessels, all years, the provider switch of 2026-04. Not frozen: pin, or read live with the version check. | One month: the default window is June 2026 |
 | **2. VMS** | `gfw-int-vms-v3.pipe_vms_v3_internal` + `global-fishing-watch.pipe_vms_v4_published` | **2012-01 onward** (earliest varies by country) | 502.7 GB / 1.13 B rows | Realistic, multi-year, many-vessel data at manageable cost. Most pipelines can run a **full backfill** here for a reasonable spend. | 7–30 days is almost always extremely cheap |
 | **3. AIS prod** | `gfw-int-pipe-v3.pipe_ais_v3_internal` | **2012-01 onward** | **22.9 TB** (`messages_positions`) / 41.1 TB (`research_messages`) / 80.4 TB (`messages_segmented`) — 90.6 B rows | **Final integration tests on prod data only.** Not for iteration. | 7–30 days for recent years (~2022+); 3–6 months is viable for 2012–2020, which is far sparser |
 
 **Two traps in target 3.** (a) Volume is wildly non-uniform across time — recent years dominate, which is why the sane window shrinks as you move forward. (b) `pipe_ais_v3_internal.messages_positions` retains only **~14 months** (partitions start `202507`); the **full history lives in `research_messages` and `messages_segmented`** (both 176 monthly partitions from `201201`). A workflow pointed at `messages_positions` for a 2015 window will run cleanly against zero rows — the same silent-null failure mode documented under "Cohort name vs. data window" below.
 
-Targets 2 and 3 are **cross-organisation**: `gfw-int-vms-v3` and `gfw-int-pipe-v3` sit in org `115316357079`, while `world-fishing-827` is in org `433637338589`. Plain reads are fine; **`CREATE SNAPSHOT ... CLONE` is refused across orgs**. Pin these sources with copies instead (`dit.bq.pin_source_into_experiment`, used by `cross_version_ais.py`, `cross_version_fishing.py`, `outage_recovery.py` and `identity_match_key.py`), which only read them. The older `--snapshot-dest-project` workaround wrote the snapshot into the source's org, i.e. into production infrastructure; `outage_recovery.py` and `identity_match_key.py` dropped the flag on 2026-11-19. All three targets' datasets are US-located, so Beam EXPORT staging via `--bq-temp-dataset` is co-located by default.
+Targets 1b, 2 and 3 are **cross-organisation**: `gfw-int-ais-staging-datalake`, `gfw-int-vms-v3` and `gfw-int-pipe-v3` sit in org `115316357079`, while `world-fishing-827` is in org `433637338589`. Plain reads are fine; **`CREATE SNAPSHOT ... CLONE` is refused across orgs**. Pin these sources with copies instead (`dit.bq.pin_source_into_experiment`, used by `cross_version_ais.py`, `cross_version_fishing.py`, `outage_recovery.py` and `identity_match_key.py`), which only read them. The older `--snapshot-dest-project` workaround wrote the snapshot into the source's org, i.e. into production infrastructure; `outage_recovery.py` and `identity_match_key.py` dropped the flag on 2026-11-19. All three targets' datasets are US-located, so Beam EXPORT staging via `--bq-temp-dataset` is co-located by default.
 
 **Production outputs as a baseline.** A production-baseline run (`cross_version_ais.py --baseline-production`) reads production's own inputs and output through time-travel views, which are readable only inside each source dataset's time-travel window:
 - 168 h for `gfw-int-ais-datalake.port_visits_v1`, `gfw-int-ais-datalake.summarized_positions_v1` and `gfw-int-ais-datalake.segments_v1` (read 2026-12-03);
@@ -242,6 +244,52 @@ Keeping these defaults in sync is manual today; detecting such drift automatical
 **Cohort name vs. data window.** The cohort's dataset suffix is its **upstream snapshot date**, not the date of the data it contains. `pipe_ais_test_202408290000` was snapshotted on 2024-08-29, but the messages inside are **2020 AIS** (12 monthly partitions, `2020-01` through `2020-12` — confirmed by `SELECT MIN(timestamp), MAX(timestamp) FROM ...` and by the partition listing in `INFORMATION_SCHEMA.PARTITIONS`). New workflows must therefore default `--start` / `--end` to a window covering the cohort's 2020 AIS data — the canonical shape is `workflows/pipe_gaps/mode_equivalence.py`'s `DEFAULT_START = "2020-01-01"` / `DEFAULT_END = "2021-01-01"` (half-open, so 2020-01-01 inclusive through 2020-12-31 inclusive). Don't infer a date range from the cohort name; mirror an existing workflow's defaults, and verify against `INFORMATION_SCHEMA.PARTITIONS` if introducing the first workflow against a new staging dataset. A workflow that defaults to a date range *outside* the cohort's data will run cleanly against zero rows — silent, expensive, hard to spot.
 
 **Adding a new table to the cohort.** If you generate a new staging table for a workflow under development, document it in this section in the same commit that lands the workflow. The README is the discoverability surface for "where do I point my workflow's source flag?" — if it's not here, the next person re-derives it from scratch (or worse, points at prod by default).
+
+### Target 1b — the AIS staging datalake
+
+`gfw-int-ais-staging-datalake` is the staging copy of production's pipe5 datalake (`gfw-int-ais-datalake`): the same datasets and table names, one dataset per stage, written by the staging AIS v5 DAGs. It holds about 0.25 % of production's rows. In `dit.cohorts` it is `STAGING_DATALAKE`, `--cohort staging-datalake`. Read on 2026-12-09 from table metadata, the tables' descriptions and small queries (3.0 GB billed in total).
+
+**What it holds.** The tables DIT's workflows read, or could:
+
+| Table (`gfw-int-ais-staging-datalake.` ...) | Rows | Size | Partitioning | Written by (description) | 2020 cohort counterpart |
+|---|---|---|---|---|---|
+| `vessel_transmissions_normalized_v1.messages` | 1,330 M | 185.5 GB | DAY on `timestamp`, clustered `ssvid` | no description | `_internal.normalized_messages` |
+| `segments_v1.messages_segmented` | 1,133 M | 230.2 GB | MONTH on `timestamp` | pipe-segment v6.1.1 | (DIT writes its own) |
+| `segments_v1.fragments`, `segments`, `segment_identity_daily`, `segment_vessel_daily` | 2.58 M each | 2.2, 5.9, 1.6, 0.7 GB | MONTH | pipe-segment v6.1.1 | (DIT writes its own) |
+| `segments_v1.segment_info` | 506,392 | 0.12 GB | none, clustered `seg_id` | pipe-segment v6.1.1 | `_published.segment_info` |
+| `segments_v1.segment_vessel` | 631,366 | 0.08 GB | none | pipe-segment v6.1.1 | `_internal.segment_vessel` |
+| `segments_v1.satellite_timing_offsets` | 0 | | MONTH on `hour` | pipe-segment v6.1.1 | `_published.satellite_timing_offsets` (DIT reads neither) |
+| `measures_v1.messages_positions` | 925.5 M | 260.5 GB | MONTH on `timestamp` | pipe-measures 6.0.3 | `_internal.messages_positions` |
+| `summarized_positions_v1.research_messages` | 431.9 M | 108.3 GB | MONTH on `timestamp`, no required filter | pipe-research 6.1.0 | `_internal.research_messages` (requires a filter) |
+| `summarized_positions_v1.segs_activity` | 506,022 | 0.16 GB | none, clustered `seg_id` | pipe-research 6.1.0 | `_published.segs_activity` |
+| `port_visits_v1.raw_port_events` | 11.2 M | 1.1 GB | MONTH on `timestamp` | pipe-anchorages v5.0.1 | date-sharded `raw_port_events_YYYYMMDD` (not usable) |
+| `port_visits_v1.port_visits` | 217,986 | 0.22 GB | MONTH on `end_timestamp`, requires a filter | pipe-anchorages v5.0.1 | `_published.port_visits` |
+| `encounters_v1.raw_encounters` / `encounters` | 93,956 / 3,969 | 0.02 GB | MONTH on `start_time` | encounters v5.0.0 | none |
+| `gaps_v1.raw_gaps_versioned` | 782,989 | 0.27 GB | MONTH on `start_timestamp` | pipe-gaps v0.18.0 | `_published.pipe_ais_gaps` |
+
+- **Data window.** Every MONTH table has partitions 2012-01 to 2026-11; the first and last timestamps are 2012-01-01 and 2026-11-19. The normalized messages have every day from 2012-01-01 to 2026-12-07 (5,455 partitions, none empty). Not inferred from names.
+- **Schemas.** Each table DIT reads is a column superset of its 2020 counterpart, by one column at most (`inland`, `longline_setting_score`, `proto_non_overlapping_first_timestamp`). The normalized messages have `class_b_cs_flag` where the cohort has `shard_date`; pipe-segment v5.1.0 reads neither.
+- **Not for DIT:** the `__PR_3148__kpler_eval` and `__PR_3149__lloyds_eval` copies of many tables (composer PR evaluations, last written 2026-11-23); the twelve `*_lloyds` datasets (created 2026-12-04) and `vessel_transmissions_v1` (no twin), which hold no tables; `bq_sink_dataset` (an audit-log sink); `fishing_points_v1.messages_annotated` (329.7 GB) and `regions_v1.messages` (158.8 GB, requires a filter), which no DIT workflow reads.
+
+**Vessels.** 500 distinct ssvid with a fragment, a superset of the 2020 cohort's 142 (all 142 are in it). Per year: 190 in 2012, 303 in 2015, 413 in 2018, 488 in 2020, 467 in 2022, 455 in 2024, 448 in 2026. In 2020, `messages_positions` has 488 ssvid (3.4 times the cohort's 142) and 87.5 M rows (5.6 times the cohort's 15.7 M).
+
+**Providers.** The normalized messages follow production's history: orbcomm until 2019; orbcomm and spire in 2020; spire, exactearth, marinetraffic and ais-listener from 2024 to 2026-03; kpler from about 2026-04-22, with no receiver (sample days, 2026-12-09). So a window after 2026-04 tests the current feed, and the satellite-offsets table is empty.
+
+**It changes.** The staging DAG rebuilt every partition of every table between 2026-12-03 and 12-06, and appends a day of normalized messages daily (last on 2026-12-09). Unlike the 2020 cohort, it must not be read live without care:
+- the cross-version wrappers, `outage_recovery.py` and the pipe-segment workflows pin their sources by copy at run start (`outage_recovery.py` refuses `--no-pin` on it);
+- the workflows that read sources live (pipe-gaps mode equivalence, port visits, encounters) record the sources' last-modified times: in the run-cache key, so an earlier row on other data is never a hit, and again before comparing, with a warning when a source changed during the run.
+
+**Windows and cost.** One month is the default window (June 2026, a closed month of the kpler era). It costs about what the 2020 cohort's whole year does. Dry-run bytes for one month (June 2026; January 2020 in brackets):
+- pipe-gaps messages with its one-day lookback: 0.80 GB on `research_messages` (0.49), 2.44 GB on `messages_positions` (1.07);
+- port visits step 1: 1.13 GB (0.50); step 2's `segment_info` and bad segments: 0.09 GB;
+- encounters raw step: 1.24 GB (0.55);
+- pipe-segment's read of the normalized messages: 2.59 GB (1.29), which is also the copy a run pins.
+
+A whole year of 2020 is about ten times a month; the full history of `research_messages` is 108 GB. Narrow the window, or use `--ssvid-filter` where the workflow has it, before widening.
+
+**Access.** Readable by the operator (`gcp-data-quality-team` is a dataset reader; four engineering groups have project viewer). `automated-testing@`, DIT's Cloud Build and Dataflow identity, has no direct binding there. It has none on `gfw-int-ais-datalake` either, yet DIT's production-baseline run read that project in Cloud Build as `automated-testing@` (builds `947240a8`, `7781dd48`), and both projects grant the same groups. So it is likely readable through the same group, but **not verified**: group membership could not be read. If the first Cloud Build run fails reading the datalake, suspect an IAM grant before the workflow.
+
+**Which workflows take it.** Seven take `--cohort staging-datalake`; pipe-events cannot yet. The table per workflow, with the reasons: [`workflows/README.md`](workflows/README.md) § "Source cohorts".
 
 ### Target 2 — VMS
 
@@ -332,6 +380,10 @@ Each phase below is a short summary of what's planned and where we are. This sec
      1. January 2020 in calendar weeks: `--steps thin_port_messages --modes 1_bf,6_parallel --start 2020-01-01 --end 2020-01-31 --slices week`. 6 Dataflow jobs (1 + 5 concurrent), all five slices in one monthly partition, so concurrent deletes and appends on one partition and the concurrent create-table hook are exercised;
      2. the 12 months of 2020: `--slices month` on the default window. 13 jobs (1 + 12 concurrent).
    - **Then:** record the result in `port_visits/orchestration.py` by hand (status `verified`, the Cloud Build id), and give the next workflow the mode (candidates: encounters' raw step; the forbidden steps as negative tests).
+
+7g. **The AIS staging datalake as the staging target (2026-12-09).** `dit.cohorts` and `--cohort staging-datalake` on seven workflows; the datalake is the default for new workflows ([Source data targets](#source-data-targets), "Target 1b").
+   - **Next, each waiting for the owner's go-ahead:** a Cloud Build `--dry-run` with `--cohort staging-datalake` to check that `automated-testing@` can read the project (free); then one run per workflow on the datalake's June 2026 window, each of which decides whether that workflow's default switches.
+   - **Not possible yet:** pipe-events (no vessel-info table for v4.2.17; port to v9.0.0 first).
 
 8. **Docs reorganisation.** This README has outgrown its shape — it now carries source-target inventories, per-workflow interpretation notes, and operational findings that belong in `docs/` or alongside the workflow they describe (`workflows/<pipeline>/README.md`, as `workflows/encounters/README.md` now does). Near-term: move content out and leave the README as an index. Longer-term this needs a **concept for storing dit outputs and analyses in a structured way** — run results, comparison summaries and their interpretation currently have no home at all, which is why they keep landing in prose. Recorded 2026-07-31.
    - **2026-11-25, first step:** the top of this README now explains the framework in a page. New: [`docs/framework.md`](docs/framework.md), [`docs/composer-drift.md`](docs/composer-drift.md) and [`docs/usage.md`](docs/usage.md) (the install modes and scenarios that were here). The long per-workflow feature notes and the run records of items 7a, 7c and 7e moved to the per-pipeline pages next to the workflows (`workflows/<pkg>/README.md`, indexed by [`workflows/README.md`](workflows/README.md)); facts that belong to no pipeline, such as which workflows `make dit-cancel` covers, went to [`docs/framework.md`](docs/framework.md). This spans PRs #102 to #105.

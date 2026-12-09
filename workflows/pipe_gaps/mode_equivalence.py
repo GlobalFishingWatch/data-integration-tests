@@ -30,6 +30,7 @@ from datetime import date, timedelta
 from typing import Any, Optional
 
 from dit import bq as dit_bq
+from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit import workflow as dit_workflow
 from dit.cache import CacheKey
@@ -107,6 +108,20 @@ DEFAULT_SOURCE_MESSAGES = (
 DEFAULT_SOURCE_SEGMENTS = (
     f"{PROJECT}.pipe_ais_test_202408290000_published.segs_activity"
 )
+
+# --cohort (dit.cohorts): the source set a flag left unset reads. On the
+# staging datalake the messages are research_messages, the table the staging
+# and the production AIS v5 DAGs give pipe-gaps (the gaps tables'
+# descriptions, read 2026-12-09); the 2020 cohort keeps messages_positions.
+# Both fit v0.17.1's messages query (dry runs, 2026-12-09).
+DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
+    "source_messages": {
+        dit_cohorts.STAGING_2020.name: dit_cohorts.ROLE_MESSAGES_POSITIONS,
+        dit_cohorts.STAGING_DATALAKE.name: dit_cohorts.ROLE_RESEARCH_MESSAGES,
+    },
+    "source_segments": dit_cohorts.ROLE_SEGS_ACTIVITY,
+}
 
 # min_gap_length 1, where production passes 4: on the 142 vessels of the
 # staging cohort a lower threshold gives more gaps and more boundary cases to
@@ -325,6 +340,12 @@ def canonical_params_dict(args: argparse.Namespace, mode: str) -> dict[str, Any]
         "source_messages": args.source_messages,
         "source_segments": args.source_segments,
     }
+    # Sources outside a frozen cohort (the staging datalake, production) are
+    # read live: their last-modified times are in the key, so a row computed on
+    # other data is never a hit. None on the 2020 cohort: its keys are unchanged.
+    versions = getattr(args, "source_versions", None)
+    if versions:
+        params["source_versions"] = dict(sorted(versions.items()))
     if mode in _MODES_USING_TAIL:
         params["tail_days"] = args.tail_days
         params["backfill_days"] = args.backfill_days
@@ -391,14 +412,20 @@ def _run_with_cache(
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     p.add_argument("--runner", choices=list(RUNNERS), default="dataflow")
-    p.add_argument("--source-messages", default=DEFAULT_SOURCE_MESSAGES,
-                   help=f"Fully-qualified BQ table of input AIS messages. "
-                        f"Default: {DEFAULT_SOURCE_MESSAGES}")
-    p.add_argument("--source-segments", default=DEFAULT_SOURCE_SEGMENTS,
-                   help=f"Fully-qualified BQ table of segs_activity. "
-                        f"Default: {DEFAULT_SOURCE_SEGMENTS}")
-    p.add_argument("--start", default=DEFAULT_START)
-    p.add_argument("--end", default=DEFAULT_END)
+    dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
+    p.add_argument("--source-messages", default=None,
+                   help=f"Fully-qualified BQ table of input AIS messages. Default: the "
+                        f"cohort's (staging-2020: {DEFAULT_SOURCE_MESSAGES}; "
+                        f"staging-datalake: its research_messages)")
+    p.add_argument("--source-segments", default=None,
+                   help=f"Fully-qualified BQ table of segs_activity. Default: the "
+                        f"cohort's (staging-2020: {DEFAULT_SOURCE_SEGMENTS})")
+    p.add_argument("--start", default=None,
+                   help=f"First day, inclusive. Default: {DEFAULT_START} on staging-2020, "
+                        f"else the cohort's window.")
+    p.add_argument("--end", default=None,
+                   help=f"Day after the last day (exclusive). Default: {DEFAULT_END} on "
+                        f"staging-2020, else the day after the cohort's window.")
     p.add_argument("--tail-days", type=int, default=DEFAULT_TAIL_DAYS)
     p.add_argument("--backfill-days", type=int, default=DEFAULT_BACKFILL_DAYS_W)
     p.add_argument("--ssvids", default="")
@@ -447,6 +474,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         "offline where pipe-gaps v0.17.x is installed, then stop. Reads "
                         "no git state, makes no cloud call, creates nothing.")
     args = p.parse_args(argv)
+    cohort = dit_cohorts.get(args.cohort)
+    dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
+    dit_cohorts.fill_dates(
+        args, cohort, default_cohort=DEFAULT_COHORT,
+        defaults=(DEFAULT_START, DEFAULT_END), end_exclusive=True,
+    )
     # Validate before any cloud call: a typo'd mode that silently ran
     # nothing would look exactly like a passing run.
     args.modes = parse_modes(args.modes, choices=SELECTABLE_MODES)
@@ -576,9 +609,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args.worker_image_digest = ctx.worker_image_digest
     args.run_id = ctx.run_id
     args.dit_commit = ctx.dit_commit
+    # Read live, so record what the sources are now (None on a frozen cohort).
+    args.source_versions = dit_cohorts.source_versions(
+        [args.source_messages, args.source_segments]
+    )
 
     suffix = _resolve_suffix(args)
-    logger.info("experiment_id: %s", args.experiment_id)
+    logger.info("experiment_id: %s, cohort: %s", args.experiment_id, args.cohort)
     logger.info("Run suffix: %s", suffix)
     log_worker_caps({"every job": args.worker_cap})
     log_worker_sizings(raw_gaps.describe_default_sizings(args.cli_worker_sizing))
@@ -760,6 +797,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.skip_comparisons:
         return 0
+
+    # A source read live may have changed while the modes ran; say so before
+    # a difference is read as the pipeline's.
+    dit_cohorts.warn_if_sources_changed(getattr(args, "source_versions", None))
 
     # Pairwise over the SELECTED modes only -- comparing against a mode that
     # never ran would diff an empty/absent table and report a spurious

@@ -136,6 +136,13 @@ Slices that share a month partition run their deletes and inserts on it at the s
 
 The default window is `2020-01-01` to `2020-12-31`. `--start` and `--end` are **inclusive**; the workflow passes pipe-anchorages `end + 1 day`, since its `--end-date` is exclusive. The cohort holds 142 vessels of 2020 data; its name carries the snapshot date, not the data date. Other targets: README § "Source data targets".
 
+**The staging datalake (`--cohort staging-datalake`, opt-in since 2026-12-09).** Both port-visits workflows take it (`dit.cohorts`). The three per-table flags left unset read `gfw-int-ais-staging-datalake.measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity`: the tables the staging DAG gives pipe-anchorages v5.0.1, DIT's version (the port-visits tables' descriptions). The window defaults to June 2026.
+- Schema fit: step 1 reads `seg_id`, `lat`, `lon`, `timestamp`, `speed`; step 2 `segment_info`'s `seg_id`, `ssvid`, `vessel_id` and the bad segments' `overlapping_and_short`. All present; both steps' queries dry-run (2026-12-09). Step 1 over June 2026 is 1.13 GB, step 2's inputs 0.09 GB.
+- `--source-dataset-stem` is refused with it (its datasets follow no stem), and `cross_version_ais.py --baseline-production` refuses it (production defines the inputs).
+- It changes: `ais.py` reads live, so the sources' last-modified times go into its cache key and are checked again before the comparison; `cross_version_ais.py` pins by copy.
+- It has a usable thinned table: `port_visits_v1.raw_port_events` is one partitioned table (11.2 M rows, 1.1 GB), unlike the 2020 cohort's date-sharded one, so `--steps port_visits --thinned-message-table` can read it directly. Not the default of anything; pin it by passing it to a run with variants, which copies it.
+- Why opt-in: no run on it yet. The run that would decide the switch: `ais.py --cohort staging-datalake`, three modes, in Cloud Build (18 Dataflow jobs, about 5 GB read).
+
 ### Workers
 
 - `--max-num-workers` defaults to **4**, sized for the staging cohort. Production runs step 2 with 100 (250 in the v5 backfill). Use e.g. 16 for one month of production data.

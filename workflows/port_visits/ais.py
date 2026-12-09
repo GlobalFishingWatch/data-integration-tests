@@ -220,6 +220,7 @@ from typing import Optional, Sequence
 
 from dit import adjust
 from dit import bq as dit_bq
+from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit import orchestration as dit_orchestration
 from dit import slices as dit_slices
@@ -419,6 +420,48 @@ DEFAULT_SOURCE_SEGMENT_INFO_FQN = (
 DEFAULT_SOURCE_SEGS_ACTIVITY_FQN = (
     f"{PROJECT}.{DEFAULT_SOURCE_DATASET_STEM}_published.segs_activity"
 )
+
+# --cohort (dit.cohorts). The 2020 cohort keeps the stem path above, so a run
+# without flags resolves the same tables as before. Another cohort fills the
+# three per-table flags left unset; its datasets follow no stem, so
+# --source-dataset-stem with it is refused. The staging datalake holds the
+# three tables the staging DAG gives pipe-anchorages v5.0.1 (the port-visits
+# tables' descriptions, read 2026-12-09); both steps' queries dry-run on them.
+DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
+    "source_messages_fqn": dit_cohorts.ROLE_MESSAGES_POSITIONS,
+    "source_segment_info_fqn": dit_cohorts.ROLE_SEGMENT_INFO,
+    "source_segs_activity_fqn": dit_cohorts.ROLE_SEGS_ACTIVITY,
+}
+
+
+def resolve_cohort(args: argparse.Namespace) -> dit_cohorts.Cohort:
+    """Fill the source and date attributes left unset from ``--cohort``.
+
+    Shared with cross_version_ais.py, whose source and date flags mean the
+    same. On the default cohort the stem stays the source (the per-table flags
+    keep ``None`` unless given); on another cohort a typed
+    ``--source-dataset-stem`` is an error.
+    """
+    cohort = dit_cohorts.get(args.cohort)
+    if cohort.name == DEFAULT_COHORT:
+        if args.source_dataset_stem is None:
+            args.source_dataset_stem = DEFAULT_SOURCE_DATASET_STEM
+    else:
+        if args.source_dataset_stem is not None:
+            raise SystemExit(
+                f"--source-dataset-stem names {DEFAULT_COHORT}-shaped datasets; "
+                f"cohort {cohort.name} has none. Use the --source-*-fqn flags."
+            )
+        dit_cohorts.fill_sources(
+            args, cohort, COHORT_SOURCES,
+            flags={dest: "--" + dest.replace("_", "-") for dest in COHORT_SOURCES},
+        )
+    dit_cohorts.fill_dates(
+        args, cohort, default_cohort=DEFAULT_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
+    )
+    return cohort
+
 
 # Global anchorages reference (not staging-specific), read by step 1. The
 # version production v5 reads: composer-dags-production origin/main 9f214877b
@@ -814,6 +857,17 @@ def _segs_activity_table(args: argparse.Namespace) -> str:
     if args.source_segs_activity_fqn:
         return args.source_segs_activity_fqn
     return f"{PROJECT}.{_published_dataset(args.source_dataset_stem)}.segs_activity"
+
+
+def _live_sources(args: argparse.Namespace) -> list[str]:
+    """The cohort-role sources the selected steps read live (not the named
+    anchorages, a versioned reference table, nor a --thinned-message-table)."""
+    sources = []
+    if STEP_THIN in args.steps:
+        sources.append(_messages_table(args))
+    if STEP_VISITS in args.steps:
+        sources += [_segment_info_table(args), _segs_activity_table(args)]
+    return sources
 
 
 def _bad_segs_sql(args: argparse.Namespace) -> str:
@@ -1624,6 +1678,12 @@ def canonical_params_dict(
     # both-steps key stays byte-identical.
     if list(args.steps) != list(SELECTABLE_STEPS):
         params["steps"] = list(args.steps)
+    # Sources outside a frozen cohort are read live: their last-modified times
+    # (of the sources the selected steps read; see _live_sources) are in the
+    # key. None on the 2020 cohort, so its keys are unchanged.
+    versions = getattr(args, "source_versions", None)
+    if versions:
+        params["source_versions"] = dict(sorted(versions.items()))
     if mode in _MODES_USING_TAIL:
         params["tail_days"] = args.tail_days
     if mode == MODE_PARALLEL:
@@ -2137,11 +2197,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     # --pipeline-cli v4, not with argparse's "expected one argument".
     p.add_argument("--pipeline-cli", nargs="?", const="", default=None,
                    help=argparse.SUPPRESS)
-    p.add_argument("--source-dataset-stem", default=DEFAULT_SOURCE_DATASET_STEM,
-                   help=f"Staging dataset stem (default {DEFAULT_SOURCE_DATASET_STEM}); "
+    dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
+    p.add_argument("--source-dataset-stem", default=None,
+                   help=f"Staging dataset stem (default {DEFAULT_SOURCE_DATASET_STEM}, on "
+                        f"{DEFAULT_COHORT} only); "
                         "_internal and _published are appended to derive the three source "
                         "table FQNs. Per-table overrides via --source-{messages,segment-info,"
-                        "segs-activity}-fqn take precedence when set.")
+                        "segs-activity}-fqn take precedence when set. Refused with another "
+                        "--cohort, whose tables follow no stem.")
     # Per-table FQN overrides (M4 of canonical-dataset migration). Default None
     # so absence triggers stem-derivation in the helpers; explicit FQNs win.
     # cross_version_ais.py (M5) uses these to point at snapshots in
@@ -2165,9 +2228,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help=f"Named-anchorages reference table step 1 reads. Default: "
                         f"{DEFAULT_NAMED_ANCHORAGES}, the version production v5 reads. "
                         f"Part of step 1's cache key.")
-    p.add_argument("--start", default=DEFAULT_START,
-                   help="Inclusive start date (also pipeline data_available_from).")
-    p.add_argument("--end", default=DEFAULT_END, help="Inclusive end date.")
+    p.add_argument("--start", default=None,
+                   help=f"Inclusive start date (also pipeline data_available_from). Default: "
+                        f"{DEFAULT_START} on {DEFAULT_COHORT}, else the cohort's window.")
+    p.add_argument("--end", default=None,
+                   help=f"Inclusive end date. Default: {DEFAULT_END} on {DEFAULT_COHORT}, "
+                        f"else the cohort's window.")
     p.add_argument("--tail-days", type=int, default=DEFAULT_TAIL_DAYS,
                    help="Number of tail days for bfd / bftruncate iteration.")
     add_max_num_workers_arg(
@@ -2307,6 +2373,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     if args.pipeline_cli is not None:
         raise SystemExit(PIPELINE_CLI_REMOVED)
     del args.pipeline_cli
+    resolve_cohort(args)
     # Validate before any cloud call: a typo'd mode that silently ran
     # nothing would look exactly like a passing run.
     args.variants = parse_variants(args.modes, args.visits)
@@ -2870,6 +2937,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args.worker_image = ctx.worker_image
     args.worker_image_digest = ctx.worker_image_digest
     args.run_id = ctx.run_id
+    # Read live, so record what the sources are now (None on a frozen cohort).
+    args.source_versions = dit_cohorts.source_versions(_live_sources(args))
 
     # SOUNDNESS (Fix 1): the submitter image (args.image_tag, run by
     # dit_docker.run to build/submit the Beam graph) is a second code source
@@ -3022,6 +3091,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parallel_rc = judgement.exit_code if judgement else 0
     if args.skip_comparisons:
         return parallel_rc
+    dit_cohorts.warn_if_sources_changed(getattr(args, "source_versions", None))
     sequential = [v.tag for v in args.variants if v.mode in SEQUENTIAL_MODES]
     sequential_rc = (
         compare_all(mode_fqns, sequential, keys=COMPARE_KEYS_BY_STEP[_last_step(args)],

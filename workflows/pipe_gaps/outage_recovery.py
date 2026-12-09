@@ -176,6 +176,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from dit import bq as dit_bq
+from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit import workflow as dit_workflow
 from dit.cache import CacheKey
@@ -236,6 +237,19 @@ DEFAULT_SOURCE_SEGMENTS = (
     f"{PROJECT}.pipe_ais_test_202408290000_published.segs_activity"
 )
 
+# --cohort (dit.cohorts): the same source roles as mode_equivalence.py
+# (research_messages on the staging datalake, the table its DAG and
+# production's give pipe-gaps). Both sources are pinned by copy, so a cohort
+# that is not frozen is fine; --no-pin on one is refused.
+DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
+    "source_messages": {
+        dit_cohorts.STAGING_2020.name: dit_cohorts.ROLE_MESSAGES_POSITIONS,
+        dit_cohorts.STAGING_DATALAKE.name: dit_cohorts.ROLE_RESEARCH_MESSAGES,
+    },
+    "source_segments": dit_cohorts.ROLE_SEGS_ACTIVITY,
+}
+
 # Mode labels. Single workflow, two output tables (the staged run and the
 # oracle); modes follow the ``5_*`` namespace so they sort after the
 # mode_equivalence modes 1-4.
@@ -265,6 +279,24 @@ DEFAULT_BACKFILL_END = "2020-12-28"
 DEFAULT_OUTAGE_START = "2020-12-29"  # one-day outage by default; same as outage_end
 DEFAULT_OUTAGE_END = "2020-12-29"
 DEFAULT_END = "2020-12-31"
+
+# The stage dates attribute names, in order.
+_STAGE_DATE_DESTS = ("start", "backfill_end", "outage_start", "outage_end", "end")
+
+
+def cohort_stage_dates(cohort: dit_cohorts.Cohort) -> tuple[str, ...]:
+    """The default stage dates on ``cohort``: the shape of the 2020 defaults
+    over the cohort's window. Stage 1 from the window's first day to three days
+    before its last, a one-day outage two days before the last, the end on the
+    last day. On the 2020 cohort's window (the year 2020) this is exactly the
+    ``DEFAULT_*`` dates above. Pure."""
+    first, last = cohort.window
+    outage = last - timedelta(days=2)
+    return tuple(d.isoformat() for d in (
+        first, last - timedelta(days=3), outage, outage, last,
+    ))
+
+
 # 0 is the DISCRIMINATING setting (verified by the issue #59 2x2 matrix):
 # with the recovery starting exactly at outage_start, the pre-write DELETE
 # removes the wrong CLOSED gaps (end_timestamp >= start_date) but orphans
@@ -824,24 +856,27 @@ def _removed_flag_dest(flag: str) -> str:
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     p.add_argument("--runner", choices=list(RUNNERS), default="dataflow")
+    dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
     p.add_argument(
-        "--source-messages", default=DEFAULT_SOURCE_MESSAGES,
+        "--source-messages", default=None,
         help=f"Messages table to pin (a table, not a view, with a `timestamp` "
              f"column). Copied over [--start minus pipe-gaps' lookback, --end]. "
-             f"Default: {DEFAULT_SOURCE_MESSAGES}",
+             f"Default: the cohort's (staging-2020: {DEFAULT_SOURCE_MESSAGES}; "
+             f"staging-datalake: its research_messages)",
     )
     p.add_argument(
-        "--source-segments", default=DEFAULT_SOURCE_SEGMENTS,
+        "--source-segments", default=None,
         help=f"Segments table to pin (a table, not a view). Copied whole. "
-             f"Default: {DEFAULT_SOURCE_SEGMENTS}",
+             f"Default: the cohort's (staging-2020: {DEFAULT_SOURCE_SEGMENTS})",
     )
     p.add_argument(
-        "--start", default=DEFAULT_START,
+        "--start", default=None,
         help=(f"Inclusive start of the initial backfill (Stage 1). "
-              f"Default: {DEFAULT_START}."),
+              f"Default: {DEFAULT_START}. On another cohort the five stage dates "
+              f"default to the same shape over its window (cohort_stage_dates)."),
     )
     p.add_argument(
-        "--backfill-end", default=DEFAULT_BACKFILL_END,
+        "--backfill-end", default=None,
         help=(f"Inclusive end of the initial backfill (Stage 1). The "
               f"outage period starts at --outage-start (which must be "
               f"strictly greater than this); any days between this and "
@@ -852,19 +887,19 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
               f"Default: {DEFAULT_BACKFILL_END}."),
     )
     p.add_argument(
-        "--outage-start", default=DEFAULT_OUTAGE_START,
+        "--outage-start", default=None,
         help=(f"First day of the simulated outage (no daily run for this "
               f"or any subsequent day until --outage-end). "
               f"Default: {DEFAULT_OUTAGE_START}."),
     )
     p.add_argument(
-        "--outage-end", default=DEFAULT_OUTAGE_END,
+        "--outage-end", default=None,
         help=(f"Last day of the simulated outage (inclusive). Set equal "
               f"to --outage-start for a one-day outage. "
               f"Default: {DEFAULT_OUTAGE_END}."),
     )
     p.add_argument(
-        "--end", default=DEFAULT_END,
+        "--end", default=None,
         help=(f"Inclusive endpoint of the post-outage continuation "
               f"(Stage 2), the recovery backfill (Stage 3), and the "
               f"oracle. Default: {DEFAULT_END}."),
@@ -980,6 +1015,22 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         if getattr(args, _removed_flag_dest(removed)) is not None:
             p.error(f"{removed} was removed with snapshot pinning (PIPELINE-4705): {instead}")
         delattr(args, _removed_flag_dest(removed))
+
+    cohort = dit_cohorts.get(args.cohort)
+    dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
+    stage_defaults = (
+        (DEFAULT_START, DEFAULT_BACKFILL_END, DEFAULT_OUTAGE_START, DEFAULT_OUTAGE_END,
+         DEFAULT_END)
+        if cohort.name == DEFAULT_COHORT else cohort_stage_dates(cohort)
+    )
+    for dest, value in zip(_STAGE_DATE_DESTS, stage_defaults):
+        if getattr(args, dest) is None:
+            setattr(args, dest, value)
+    if args.no_pin and not cohort.frozen:
+        p.error(
+            f"--no-pin reads the sources live, and cohort {cohort.name} is not frozen "
+            f"(its tables are rebuilt). Pin them (the default)."
+        )
 
     # Cross-validate stage boundaries:
     #     start <= backfill_end < outage_start <= outage_end < end
