@@ -52,6 +52,16 @@ ran.
 DIT mirrors the AIS v3 segment group. No DIT workflow mirrors the VMS segment
 stage.
 
+**Update 2026-12-09.** The table above is out of date. At composer
+`origin/main` 728f967eb the AIS v3, AIS v5 and VMS v5 daily DAGs all run
+pipe-segment v6.1.1, with the v6 command line (commands renamed, e.g.
+`segment_vessel_daily` became `segment-vessel-daily`). The AIS v5 DAG has its
+own segment group since composer PR #3175 (2026-12-01), writing to
+`gfw-int-ais-datalake.segments_v1`. `ais.py` and `identity_match_key.py` still
+drive v5.1.0, and both their drift specs drift (known, in
+`tests/test_composer_drift_live.py`); porting them is a separate job.
+`segment_vessel_daily.py` (below) drives v6.1.1, and its spec is in sync.
+
 **The drift check caught the move to v5.1.0.** Composer PR #3145 merged on
 2026-11-20 at 17:26 UTC; hours later the drift runner exited 1, with both
 pipe-segment specs reporting the version on every step and `--incremental` on
@@ -108,6 +118,169 @@ experiment it was written for.
 
 Both read a pinned copy of the source, so a difference comes from the code.
 Neither uses the run cache.
+
+## `segment_vessel_daily.py`: one v6 step, base against head
+
+Written on 2026-12-09 for pipe-segment PR #257 ("compute all days of
+segment_vessel_daily in a single query", branch
+`PIPELINE-4879-single-query-segment-vessel-daily`, head 9a1ca86), against
+production's release v6.1.1 (81780b9, `origin/main` that day). It works for
+any version with the v6 command line. **It has not run yet.**
+
+### What it tests
+
+`pipe-segment segment-vessel-daily` reads `segment_identity_daily` and writes
+`segment_vessel_daily`: for each day of its range, the identities of the
+30-day window that ends on that day, and a vessel_id per segment. It deletes
+the days of its range from its output table, then appends them. It is
+BigQuery SQL run in the pipeline's container: no Beam, no Dataflow, no overlay.
+
+v6.1.1 runs one query per day. The PR runs one query for the whole range,
+repeating each input row for every day whose window contains it. The command
+line is the same on both sides, so both get the same flags.
+
+The unit is a variant: a mode and a side. Each variant writes its own table.
+
+| Mode | Calls over the window |
+|---|---|
+| `1_bf` | one call over the whole window |
+| `2_bfd` | one call up to the tail, then one call per tail day (`--tail-days`, default 3) |
+| `3_bftruncate` | one call over the whole window, then the tail days again |
+| `4_daily` | one call per day: production's daily path |
+| `8_chunks` | consecutive chunks (`--chunks`, default `15d`, the VMS daily DAG's range; `month` cuts calendar months) |
+
+A `--modes` entry ending in `@base` runs on `--base-image`, by default
+production's own image of v6.1.1
+(`us-central1-docker.pkg.dev/gfw-int-infrastructure/core/pipe-segment:v6.1.1`;
+DIT only pulls it). The others run the head.
+
+The default `--modes` is `1_bf@base,4_daily@base,1_bf,2_bfd,3_bftruncate,4_daily,8_chunks`.
+Every variant is compared with the first, `1_bf@base` (`--compare all-pairs`
+compares every pair). Any difference exits 1.
+
+- `1_bf` against the reference is the PR's claim: the single query writes what
+  the loop wrote.
+- `4_daily`: production's daily run is unchanged. On the PR's code it is the
+  new query with a one-day range, which the PR's own tests do not cover.
+- `2_bfd`, `3_bftruncate`, `8_chunks`: the result does not depend on how the
+  window is cut. A chunk edge inside a 30-day window is where a lookback error
+  would show.
+- `4_daily@base` is a determinism probe. In v6.1.1 a call over a range and a
+  call per day run the same one-day query per day. If the two base variants
+  differ, v6.1.1 is not deterministic on this input. One construct can make it
+  so: the `LEAD` over each vessel's rows, ordered by `first_pos_timestamp`, has
+  no tie-break (on both sides). The default window's input has 50 groups of
+  tied rows (101 rows) among the rows that `LEAD` orders (query, 2026-12-09).
+  Whether a tie changes a result is not known.
+
+### Input and pin
+
+| Source | Flag | Size | Notes |
+|---|---|---|---|
+| `gfw-int-ais-staging-datalake.segments_v1.segment_identity_daily` | default | 2,579,891 rows, 1.64 GB | Written by pipe-segment v6.1.1. MONTH partitions on `summary_timestamp`, 2012-01 to 2026-11, clustered on it. About 340 vessels a day. Last modified 2026-12-06, so it may still change: the workflow pins it. |
+| `gfw-int-ais-datalake.segments_v1.segment_identity_daily` | `--production-input` | 268.6 GB, 1.31 billion rows | What the AIS v5 DAG reads. Opt-in. |
+| any other | `--source-table FQN` | | Must be partitioned on `summary_timestamp`. |
+
+The input is copied once, before any call, over `[start - 29 days, end]` on
+`summary_timestamp`. The lookback must be in the copy: without it both sides
+would compute on truncated windows and could still agree. `--window-days N`
+changes the window for every call and for the copy.
+
+Default window: 2024-12-25 to 2025-01-14, both included (21 days). It crosses a
+month and a year boundary, so both `15d` and `month` chunks cut it in two. Every
+day of it and of its lookback has rows (650 to 1,000 a day; query, 2026-12-09).
+The copy is estimated at 0.074 GB (the workflow's `--dry-run`, 2026-12-09);
+with `--production-input`, 4.9 GB.
+
+### Outputs and checks
+
+- Each variant writes
+  `world-fishing-827.tech_great_expectations.segment_vessel_daily_<suffix>_<variant>`.
+  The step deletes its range from whatever table it is given, so any other
+  `--dest-dataset` is refused at argument parsing.
+- The tables must be empty before the run.
+- After the run each table must hold rows, and `seg_id, ssvid, day` must be
+  unique in each (one small query per table). Otherwise nothing is compared and
+  the run exits 1.
+- The comparison is exact: `table-check`'s default float tolerances are
+  switched off (`dit.compare.compare_tables(..., exact=True)`). The eight
+  identity columns are non-repeated RECORDs, which `table-check` v0.3.1
+  flattens and compares field by field.
+
+### Images
+
+The step needs no overlay, so this workflow uses the plain image rule, unlike
+the two workflows above:
+
+- reviewed code runs the default `--image-tag`, production's v6.1.1 image;
+- unreviewed code (the PR) gets `gcr.io/world-fishing-827/dit/pipe-segment:dit-<commit>`,
+  built from the commit by a kaniko Cloud Build (`dit.worker_image`), or reused
+  when it exists;
+- `--image-tag` is always respected; `--build-from-source` runs the working
+  tree (head only; the base still runs its image).
+
+One refusal: reviewed code that is not the commit tagged v6.1.1, on the default
+image. After the PR is merged, a clean `origin/main` is reviewed, and the head
+would run production's v6.1.1: base and head would be the same code. The run
+stops before pinning unless `--image-tag` names an image of that commit.
+
+### Run cache and costs
+
+Each variant goes through the run cache, one table per record. The key holds
+the code (the head's commit and image digest; the base's image digest), the
+window, every call's days and the pinned copy's name. So only a rerun with
+`--reuse-pin <stamp>` can hit: after a new PR commit, the base variants are
+reused and the head variants run again. Tables expire after 30 days.
+
+`--job-costs <run_id>` prints the bytes billed, slot time and elapsed time of
+a run's BigQuery jobs, per side and mode, from
+`world-fishing-827.tech_dq_monitoring.v_all_gcp_projects_queries`. That log is
+about 6 hours behind, so run it later. Each read is capped at 5 GB; a dry run
+over three days of the log estimated 0.48 GB. The PR reports bytes and wall
+time only; slot time is what its repetition of rows (up to 30 times) costs.
+
+### Running it for PR #257
+
+Use a fresh clone at the PR head, so the build uploads no local files and no
+snapshot is pushed. pipe-segment v6 needs Python 3.13 and Beam 2.78 in the
+build:
+
+```bash
+git clone git@github.com:GlobalFishingWatch/pipe-segment.git /tmp/dit-projects/pipe-segment
+git -C /tmp/dit-projects/pipe-segment fetch origin pull/257/head
+git -C /tmp/dit-projects/pipe-segment checkout 9a1ca86
+make dit-cloud PROJECTS=/tmp/dit-projects PIPELINE=pipe-segment REQUIRE_CLEAN=1 \
+    DITBOX=py313 BEAM_VERSION=2.78.0 \
+    WORKFLOW=workflows/pipe_segment/segment_vessel_daily.py \
+    ARGS="--experiment-id pr257 --parallel"
+```
+
+Until this workflow is merged into DIT's `main`, add
+`DIT_REF=feat/pipe-segment-vessel-daily`. Add `--dry-run` to `ARGS` first to
+see the plan; it creates nothing. The build
+first builds the PR's image (a nested kaniko build), then runs 54 calls in 7
+variants and 6 comparisons.
+
+**Cost, estimated, not measured.** Default run on the staging datalake: at most
+about 5 GB billed in BigQuery (74 queries and 54 deletes, each reading at most
+the 0.074 GB copy or the small output table, with BigQuery's 10 MB minimum per
+query, plus the checks and `table-check`), so a few US cents; no Dataflow. With
+`--production-input` and the same modes: at most about 250 GB, about 1.6 USD on
+demand; the copy's clustering should lower it. The build itself takes about
+half an hour with `--parallel` (estimated from about 30 s per call).
+
+### Not verified
+
+- Nothing has run: no call, no pin, no comparison.
+- That `automated-testing@` can read `gfw-int-ais-staging-datalake.segments_v1`
+  (the pin runs as the build's identity), and that it can pull production's
+  image from Cloud Build's nested docker (pipe-gaps' Dataflow workers pulled
+  from that repository in May).
+- That the kaniko build of pipe-segment v6's `prod` stage succeeds.
+- Whether the default window's `LEAD` ties change any result.
+- The handoff's other checks are not built: a range that starts on the table's
+  first day (2012-01-01, empty lookback; possible with `--start`), and the PR's
+  `--dry-run` against an output table that does not exist.
 
 ## No satellite timing offsets in DIT
 
@@ -232,6 +405,7 @@ columns of `segments` and `fragments` are compared as multisets by
 | [`ais.py`](ais.py) | Mode equivalence of `segment` |
 | [`identity_match_key.py`](identity_match_key.py) | Cross-version A/B over the six steps; also holds the shared constants (default image, source, compare keys) |
 | [`adjustments.py`](adjustments.py) | Declared per-side adjustments of pipe-segment's interface, and the version reads |
-| [`composer_drift.py`](composer_drift.py) | Drift specs of both workflows against the AIS v3 DAG, plus the frozen v5.0.3 spec |
+| [`segment_vessel_daily.py`](segment_vessel_daily.py) | Mode equivalence, base against head, of the v6 `segment-vessel-daily` step (pipe-segment PR #257 against v6.1.1) |
+| [`composer_drift.py`](composer_drift.py) | Drift specs of both older workflows against the AIS v3 DAG, plus the frozen v5.0.3 spec, and of `segment_vessel_daily.py` against the AIS v5 DAG |
 | [`orchestration.py`](orchestration.py) | Orchestration declarations of the six steps |
 | [`RUN_INSTRUCTIONS.md`](RUN_INSTRUCTIONS.md) | Setup, commands, how to read results, cleanup, troubleshooting |

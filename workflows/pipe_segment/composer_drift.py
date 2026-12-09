@@ -5,6 +5,8 @@ Read-only: the specs ``workflows/composer_drift.py`` runs for
 segment tasks of the AIS v3 DAG. See :mod:`dit.drift` for the check itself.
 Most of this docstring is about the first; the second, the mode-equivalence
 workflow of the ``segment`` step, has its own section at the end of the file.
+A third spec, for ``pipe_segment/segment_vessel_daily.py``, mirrors the AIS
+v5 DAG instead and has the last section.
 
 **Why the v3 DAG.** Production's AIS v5 DAG has no segmenter: it waits for the
 v3 DAG's segment group and reads that group's tables. So the AIS segmenter
@@ -66,7 +68,7 @@ from collections.abc import Mapping
 from datetime import date
 
 from dit import adjust, drift
-from workflows.pipe_segment import adjustments, ais
+from workflows.pipe_segment import adjustments, ais, segment_vessel_daily
 from workflows.pipe_segment import identity_match_key as imk
 
 #: Binding name used for the offline tokens (it only reaches DIT-owned flags).
@@ -364,5 +366,69 @@ MODE_EQUIVALENCE_SPEC = drift.WorkflowSpec(
     note=_NOTE + "; the default job passes --incremental as the DAG's task does",
 )
 
+# --------------------------------------------------------------------------
+# pipe_segment/segment_vessel_daily.py: the v6 segment-vessel-daily step
+# --------------------------------------------------------------------------
+#
+# Unlike the two specs above, this one mirrors the AIS v5 DAG (snapshot
+# ``core_ais_v5``), which has its own segment group since composer PR #3175
+# (2026-12-01) and runs pipe-segment v6.1.1 with the v6 command line. Its task
+# ``segment.segment_vessel_daily`` is one call per day. The workflow's tokens
+# are one call of its reference mode (``1_bf``) over the snapshot run's dates:
+# for a one-day run that is also one call of ``4_daily``. The default image is
+# production's own, so the version level compares like with like.
+
+#: The composer task the workflow's one step mirrors.
+VESSEL_DAILY_TASK_ID = "segment.segment_vessel_daily"
+
+#: DIT's own values: its output table and its labels.
+VESSEL_DAILY_DIT_OWNED = frozenset({"--labels", "--bq-out-segment-vessel-daily"})
+
+#: Accepted for the step.
+VESSEL_DAILY_ACCEPTED = {
+    "--bq-in-segment-identity-daily": "DIT reads a pinned copy of its input (by default the "
+                                      "AIS staging datalake's segment_identity_daily) by design",
+}
+
+
+def segment_vessel_daily_tokens(placeholders: Mapping[str, date]) -> list[str]:
+    """What ``segment_vessel_daily.py`` runs for one call of ``1_bf`` over the
+    snapshot run's inclusive dates. The pin, the run id and the commit only
+    reach DIT-owned flags; offline, the input is the source table itself."""
+    start, end = placeholders["start_date"], placeholders["end_date"]
+    args = segment_vessel_daily.parse_args([
+        "--experiment-id", "composer-drift",
+        "--dest-dataset", segment_vessel_daily.dit_bq.CANONICAL_DATASET,
+        "--start", start.isoformat(), "--end", end.isoformat(),
+        "--modes", segment_vessel_daily.MODE_BF,
+    ])
+    args.run_id = args.commit_sha = _BINDING
+    (job,) = segment_vessel_daily.plan_jobs(
+        args.variants[0], start, end, tail_days=args.tail_days, chunks=args.chunks,
+    )
+    argv = segment_vessel_daily.job_argv(
+        args, job, suffix=f"{args.experiment_id}_{_BINDING}", source=args.source_table,
+    )
+    return [segment_vessel_daily.CLI_ENTRYPOINT, *argv]
+
+
+VESSEL_DAILY_SPEC = drift.WorkflowSpec(
+    name="pipe_segment/segment_vessel_daily",
+    workflow="workflows/pipe_segment/segment_vessel_daily.py",
+    snapshot="core_ais_v5",
+    steps=(
+        drift.StepSpec(
+            step=segment_vessel_daily.STEP, task_id=VESSEL_DAILY_TASK_ID,
+            image=segment_vessel_daily.DEFAULT_IMAGE_TAG,
+            tokens=segment_vessel_daily_tokens, accepted=VESSEL_DAILY_ACCEPTED,
+        ),
+    ),
+    dit_owned=VESSEL_DAILY_DIT_OWNED,
+    multi_value=drift.LABELS_MULTI_VALUE,
+    in_sync=True,
+    note="the AIS v5 DAG's segment group, pipe-segment v6 command line; DIT reads a pinned "
+         "copy of its input",
+)
+
 #: The specs ``workflows/composer_drift.py`` runs for this package.
-SPECS = (SPEC, MODE_EQUIVALENCE_SPEC)
+SPECS = (SPEC, MODE_EQUIVALENCE_SPEC, VESSEL_DAILY_SPEC)

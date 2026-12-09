@@ -25,6 +25,7 @@ def compare_tables(
     view_suffix: str = "",
     ignore_columns: Sequence[str] = (),
     tolerance: dict[str, float] | None = None,
+    exact: bool = False,
 ) -> int:
     """Run ``table-check summary`` between two tables; return identity verdict.
 
@@ -70,6 +71,13 @@ def compare_tables(
     ``--tolerance=<col>:<value>`` to ``table-check`` (which natively
     supports per-column overrides via that syntax).
 
+    ``exact=True`` switches off table-check's default float tolerances
+    (1e-15 absolute, 1e-12 relative, v0.3.1) by passing ``--tolerance=0
+    --rel-tolerance=0``, table-check's own way to disable them, so any
+    difference in a float counts. For outputs whose floats are computed the
+    same way on both sides (pipe-segment's segment-vessel-daily: one division
+    of two integers per value). It cannot be combined with ``tolerance``.
+
     ``ignore_columns`` is part of the contract but ``table-check summary``
     does not yet support it. Passing a non-empty value raises
     :class:`NotImplementedError`; the feature should be added upstream in
@@ -80,6 +88,8 @@ def compare_tables(
             "ignore_columns is not yet supported by `table-check summary`; "
             "add it upstream in table_identical_checks rather than in dit.compare"
         )
+    if exact and tolerance:
+        raise ValueError("exact=True switches tolerances off; it cannot take a tolerance too")
 
     target_a = f"{table_a}{view_suffix}"
     target_b = f"{table_b}{view_suffix}"
@@ -100,6 +110,8 @@ def compare_tables(
         if tolerance:
             for column, value in tolerance.items():
                 cmd.append(f"--tolerance={column}:{value}")
+        if exact:
+            cmd += ["--tolerance=0", "--rel-tolerance=0"]
 
         logger.info("running: %s", " ".join(cmd))
         result = subprocess.run(cmd, check=False)

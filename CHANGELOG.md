@@ -6,6 +6,25 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-09: pipe-segment's v6 `segment-vessel-daily` step, base against head (PR #257)
+
+#### Added
+- **`workflows/pipe_segment/segment_vessel_daily.py`**: mode equivalence, base against head, of pipe-segment's `segment-vessel-daily` step on the v6 command line. Written for pipe-segment PR #257 (one query for the whole range, head 9a1ca86) against production's release v6.1.1. **Not run yet.**
+  - Variants `mode[@base]`. Modes `1_bf`, `2_bfd`, `3_bftruncate`, `4_daily` and `8_chunks` (`--chunks`, default `15d`; `month` and any `dit.slices` spec). `@base` runs `--base-image`, by default production's own image of v6.1.1, which DIT only pulls.
+  - Default `--modes`: `1_bf@base,4_daily@base,1_bf,2_bfd,3_bftruncate,4_daily,8_chunks`; every variant compared with `1_bf@base` (`--compare all-pairs` for every pair). `4_daily@base` probes v6.1.1's determinism.
+  - Input: the AIS staging datalake's `segment_identity_daily` by default, `--production-input` for production's, `--source-table` for any other. Pinned by copy over the window plus its 29-day lookback (`--window-days` changes both). Default window 2024-12-25 to 2025-01-14.
+  - Outputs only in `world-fishing-827.tech_great_expectations` (any other `--dest-dataset` is refused, since the step deletes its range from whatever table it is given); empty before; rows and unique `seg_id, ssvid, day` after; compared exactly.
+  - Images: the plain rule. Unreviewed code gets an image built from its commit; reviewed code that is not the commit tagged v6.1.1 is refused on the default image, which would make base and head the same code.
+  - Run cache per variant (a base variant is keyed by its image digest), output expiry, labels on every BigQuery job, `--dry-run`, `--parallel`.
+  - `--job-costs RUN_ID`: bytes billed, slot time and elapsed time of a run's BigQuery jobs from the query log, per side and mode. Runs nothing else.
+  - A Cloud Build run needs `DITBOX=py313 BEAM_VERSION=2.78.0`. The PR #257 command: `workflows/pipe_segment/README.md`.
+- **Drift spec `pipe_segment/segment_vessel_daily`** against `core_ais_v5`, task `segment.segment_vessel_daily`: in sync at composer 728f967eb.
+- **`dit.compare.compare_tables(..., exact=True)`** passes `--tolerance=0 --rel-tolerance=0`, switching off `table-check`'s default float tolerances. Cannot be combined with `tolerance`.
+
+#### Verified
+- The workflow's `--dry-run` from a local clone at the PR head (personal account; reads and BigQuery dry runs only): 7 variants, 54 calls, 6 comparisons; the copy is estimated at 0.074 GB (4.9 GB with `--production-input`). Nothing was created.
+- The drift check of the new spec at composer `origin/main` 728f967eb: in sync.
+
 ### 2026-12-04: a Python 3.13 ditbox for Cloud Build runs
 
 #### Added
