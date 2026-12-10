@@ -677,7 +677,7 @@ A forbidden step is still run, as a negative test. A failed job is only weak evi
 
 `check_chain` is the counterpart for jobs that run one after the other, each continuing what the jobs before it wrote: the first starts the window, there is no gap, and the last ends the window, so a rerun continues to the end. The incremental variants of `workflows/pipe_segment/ais.py` and `workflows/port_visits/ais.py` (pipe-anchorages PR #184) check every plan with it before anything runs.
 
-Two consumers today, neither run yet: mode `6_parallel` of `workflows/port_visits/ais.py`, for its first step, compared with `1_bf`; and mode `6_parallel` of `workflows/pipe_segment/segment_vessel_daily.py` (2026-12-10), on both sides, compared with the run's reference (`1_bf@base` by default). The second also bounds the slices at once by BigQuery's DML places per table (2 running, 20 queued: at most 22) and warns when slices share a monthly partition of its output table ([`workflows/pipe_segment/README.md`](../workflows/pipe_segment/README.md) § "`6_parallel`: slices at the same time").
+Two consumers today: mode `6_parallel` of `workflows/port_visits/ais.py`, for its first step, compared with `1_bf` (not run yet); and mode `6_parallel` of `workflows/pipe_segment/segment_vessel_daily.py` (2026-12-10), on both sides, compared with the run's reference (`1_bf@base` by default), run on the staging datalake's 15 months the same day (Cloud Build `4aed1654`: no difference, no BigQuery limit error). The second also bounds the slices at once by BigQuery's DML places per table (2 running, 20 queued: at most 22; default 15, the size measured) and warns when slices share a monthly partition of its output table ([`workflows/pipe_segment/README.md`](../workflows/pipe_segment/README.md) § "`6_parallel`: slices at the same time").
 
 ---
 
@@ -721,7 +721,7 @@ This guide was written from the code. It was not checked by running anything. In
 Things the code itself says are unverified, and that matter when you rely on them:
 
 - Per-side adjustments have not been used in a run. The table edits are tested with synthetic interfaces only.
-- Neither parallel-slices mode has been submitted (port visits', `segment_vessel_daily.py`'s). Every orchestration declaration is a claim or untested.
+- Port visits' parallel-slices mode has not been submitted; `segment_vessel_daily.py`'s ran once (2026-12-10). Every orchestration declaration is a claim or untested: no run is recorded in one yet.
 - `dataflow.jobs.cancel` and table deletion by `cancel_run` under the Cloud Build identity are tested with mocks.
 - The SIGTERM trap looks for jobs in one region only.
 

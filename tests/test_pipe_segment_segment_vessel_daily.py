@@ -1131,9 +1131,10 @@ def test_the_datalake_window_gives_15_month_slices_on_both_sides() -> None:
     jobs = _jobs(args, PAR_BASE)
     assert [(j.iteration, j.total) for j in jobs[:2]] == [(1, 15), (2, 15)]
     assert _spans(args, PAR_BASE) == _spans(args, PAR)
-    # Every slice at once by default (15 <= 20).
+    # Every slice at once by default: 15, the size Cloud Build 4aed1654 measured.
     assert mod.slices_in_flight(15, None) == 15
-    assert (mod.MAX_SLICES_IN_FLIGHT, mod.DEFAULT_MAX_CONCURRENT_SLICES) == (22, 20)
+    assert (mod.MAX_SLICES_IN_FLIGHT, mod.DEFAULT_MAX_CONCURRENT_SLICES) == (22, 15)
+    assert mod.parallel_warnings(args.parallel_slices, None) == []
 
 
 def test_the_owners_15_month_command_plans_71_calls_and_6_comparisons() -> None:
@@ -1171,9 +1172,9 @@ def test_a_selection_that_cannot_test_anything_is_refused(cli_args, match: str) 
 def test_more_slices_at_once_than_a_tables_dml_places_are_refused() -> None:
     by_day = (*WITH_PAR, "--slices", "day")
 
-    # 457 day slices: 20 at once by default, 22 at most.
+    # 457 day slices: 15 at once by default, 22 at most.
     assert mod.slices_in_flight(len(_args(*by_day, window=FIFTEEN_MONTHS).parallel_slices),
-                                None) == 20
+                                None) == 15
     _args(*by_day, "--max-concurrent-slices", "22", window=FIFTEEN_MONTHS)
     with pytest.raises(SystemExit, match="--max-concurrent-slices 22 or less"):
         _args(*by_day, "--max-concurrent-slices", "23", window=FIFTEEN_MONTHS)
@@ -1203,15 +1204,21 @@ def test_a_slice_over_several_months_touches_each() -> None:
     assert mod.shared_months([first, second]) == {"2025-02": (first, second)}
 
 
-def test_more_than_ten_slices_at_once_warn_about_the_append_rate() -> None:
-    args = _args(*WITH_PAR, window=FIFTEEN_MONTHS)
+def test_more_slices_at_once_than_the_measured_15_warn_about_the_append_rate() -> None:
+    args = _args(*WITH_PAR, "--slices", "day", window=FIFTEEN_MONTHS)
 
-    (warning,) = mod.parallel_warnings(args.parallel_slices, None)
-    assert "15 slices at once" in warning
+    def rate_warnings(max_concurrent):
+        return [w for w in mod.parallel_warnings(args.parallel_slices, max_concurrent)
+                if "table updates per 10 seconds" in w]
+
+    # 15 at once (the default, and the size Cloud Build 4aed1654 ran): no warning.
+    assert rate_warnings(None) == [] and rate_warnings(15) == []
+    (warning,) = rate_warnings(16)
+    assert "16 slices at once" in warning
+    assert "more than the 15 a run has shown" in warning and "Cloud Build 4aed1654" in warning
     assert "50 table updates per 10 seconds per partitioned table" in warning
-    assert "--max-concurrent-slices 10" in warning
-    assert mod.APPEND_RATE_SAFE_SLICES == 10
-    assert mod.parallel_warnings(args.parallel_slices, 10) == []
+    assert "--max-concurrent-slices 15" in warning
+    assert (mod.APPEND_RATE_SAFE_SLICES, mod.MEASURED_RUN) == (15, "4aed1654")
 
 
 def test_a_slice_is_named_in_the_plan_and_in_its_output() -> None:

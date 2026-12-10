@@ -185,7 +185,9 @@ compares every pair). Any difference exits 1.
 
 ### `6_parallel`: slices at the same time
 
-Added 2026-12-10 at the owner's request. Not run yet.
+Added 2026-12-10 at the owner's request. Run the same day on the staging
+datalake's 15 months, 15 month slices at once on each side: no difference, no
+BigQuery limit error (Cloud Build `4aed1654`; "The 15-month run" below).
 
 **Why the step may allow it.** At v6.1.1 and at the PR head (9a1ca86), each
 day's output reads only `segment_identity_daily` over `[D - 29, D]`, never
@@ -202,8 +204,9 @@ days are independent at the data level. The step's declaration is `unknown`
   Both sides may run it: `6_parallel` runs the head, `6_parallel@base`
   production's v6.1.1 image.
 - `--max-concurrent-slices N` caps how many run at once. Default: all, at
-  most 20. More than 22 at once is refused (below). A cap makes the other
-  slices wait, which weakens the test.
+  most 15, the size the 15-month run measured (a default the owner can
+  change). More than 15 warns, more than 22 is refused (below). A cap makes
+  the other slices wait, which weakens the test.
 - It is compared with the reference only, `1_bf@base` by default, exactly, on
   `seg_id, ssvid, day`. `--compare all-pairs` applies to the other variants.
   The reference must run its calls in order, so `--modes` with `6_parallel`
@@ -247,18 +250,23 @@ the documentation of [quotas](https://docs.cloud.google.com/bigquery/quotas) and
 | Limit | Value | What the workflow does |
 |---|---|---|
 | Mutating DML (`UPDATE`, `DELETE`, `MERGE`) running at once per table | 2 | |
-| Mutating DML queued per table | 20; more fail: "Too many DML statements outstanding against table ..., limit is 20" | Refuses more than 22 slices at once per variant (`MAX_SLICES_IN_FLIGHT`). Default 20: they fit in the queue even before any runs. Variants side by side (`--parallel`) write different tables, so they do not add up. |
+| Mutating DML queued per table | 20; more fail: "Too many DML statements outstanding against table ..., limit is 20" | Refuses more than 22 slices at once per variant (`MAX_SLICES_IN_FLIGHT`). Default 15, the size measured: they fit in the queue even before any runs. Variants side by side (`--parallel`) write different tables, so they do not add up. |
 | Concurrent mutating DML on the same partition | they conflict; BigQuery reruns a conflicting statement up to three times | Warns in the plan when two slices touch the same calendar month. Month slices touch none. |
 | DML statements per table (quotas page) | 25 per 10 seconds | 22 DELETEs at most at once: under it. |
-| Table updates per partitioned table (query jobs that append, DML, metadata) | 50 per 10 seconds; the error ("too many partitioned table update operations") is transient | Warns when more than 10 slices run at once: v6.1.1 appends one day per query, one query after the other, so 10 slices whose queries take 2 seconds each reach 50 per 10 seconds (an assumption: query times are not measured). The BigQuery client restarts a query job that fails with `rateLimitExceeded` (read in google-cloud-bigquery 3.41.0; pipe-segment pins 3.40.1, not read). |
+| Table updates per partitioned table (query jobs that append, DML, metadata) | 50 per 10 seconds; the error ("too many partitioned table update operations") is transient | Warns when more than 15 slices run at once, the most a run has shown within the rate: `4aed1654` ran 15 month slices of v6.1.1 (which appends one day per query, one query after the other; 457 day queries in all) on one table with no rate-limit error. The BigQuery client restarts a query job that fails with `rateLimitExceeded` (read in google-cloud-bigquery 3.41.0; pipe-segment pins 3.40.1, not read). |
 | Partition modifications per column-partitioned table (quotas page) | 30,000 per day; DML statements do not count toward it | One append per day of the window at most: 457 for the 15 months. |
 
-Not known, and the run will show it: whether a `DELETE` that matches no row
-(the tables start empty) counts as a mutation of its partition, and so can
-conflict; how fast v6.1.1's day queries run when 15 slices run at once;
-whether gfw-common's retry of a metadata update that finds the table changed
-(a 412, retried for about 120 seconds) holds when many slices update the
-table's metadata at once.
+What the 15-month run showed, with 15 month slices on one table (Cloud Build
+`4aed1654`, its log): no DML conflict ("Could not serialize"), no "Too many DML
+statements outstanding", no rate-limit error. gfw-common's metadata update
+found the table changed 20 times ("Table changed while updating its metadata,
+retrying": 18 in `6_parallel`, 2 in `6_parallel@base`) and recovered each
+time, so its 412 retry (about 120 seconds) held with 15 slices.
+
+Still open: whether a `DELETE` that matches no row (the tables start empty)
+counts as a mutation of its partition, and so can conflict. Month slices never
+share a partition, so that run could not show it; slices that share a month
+would (the plan warns about them).
 
 **The 15-month run** (the staging datalake's window, 2025-05-01 to
 2026-07-31; without `4_daily`, which would be 457 calls per daily variant):
@@ -273,9 +281,26 @@ make dit-cloud PROJECTS=/tmp/dit-projects PIPELINE=pipe-segment REQUIRE_CLEAN=1 
 Add `--dry-run` to `ARGS` first. It plans 71 calls in 7 variants (1, 1, 4, 4,
 31 chunks of 15 days, and 15 month slices on each side) and 6 comparisons, all
 with `1_bf@base`. The copy covers 2025-04-02 to 2026-07-31. Month slices share
-no partition; the plan warns about the append rate (15 slices at once on each
-`6_parallel` table, above 10). `1_bf@base` is one call of 457 day queries one
-after the other on v6.1.1, which likely sets the run's length; not measured.
+no partition, and 15 at once is the default, so the plan warns about nothing.
+
+**Run on 2026-12-10** (Cloud Build `4aed1654`, dry run `03b7a6a9` before it,
+run `727a0df3fb4e`, experiment `pr257-dl15`, DIT 763df70; § "Run history"):
+build 19:18 to 19:48 UTC, 30 minutes. All 6 comparisons IDENTICAL against
+`1_bf@base`, 315,115 rows each; both `6_parallel` variants judged against the
+`unknown` declaration: exit 0, no difference. The copy was 0.23 GB (BigQuery
+dry run). Times from the log:
+
+| Variant | Calls | Time |
+|---|---|---|
+| `6_parallel@base` | 15 month slices at once, 457 v6.1.1 day queries in all | 19:19:43 to 19:22:44, about 3 minutes |
+| `1_bf@base` | the same 457 day queries in one call, one after the other | about 19:19:43 to 19:47:00, about 27 minutes: the run's length |
+| `6_parallel` | 15 slices at once on the PR's code, one query each | about 2 minutes |
+| `1_bf` | one query on the PR's code | about 1.5 minutes |
+| `8_chunks` | 31 calls in order | to 19:30:55 |
+
+So 15 slices at once ran v6.1.1's 457 day queries about 9 times faster than
+one call. The declaration is still `unknown`: one passing run is evidence the
+owner may record by hand in `orchestration.py` (with the Cloud Build id).
 
 ### Input and pin
 
@@ -408,9 +433,12 @@ production's input (§ "Run history").
 - Not checked separately: whether the default window's `LEAD` ties change any
   result (the comparisons are exact and IDENTICAL), and a range that starts on
   the table's first day (2012-01-01, empty lookback; possible with `--start`).
-- Not run: `6_parallel` (2026-12-10). Its BigQuery limits are read from the
-  documentation; its handling of slices, failures and the judgement is tested
-  against mocks only.
+- Checked by `4aed1654` (2026-12-10): `6_parallel` on both sides, 15 month
+  slices at once per table, identical to `1_bf@base`, with no BigQuery limit
+  error, and gfw-common's 412 retry of the metadata update held (20 retries,
+  all recovered). Not checked: slices that share a month (whether a `DELETE`
+  matching no row conflicts), more than 15 at once, a failed slice or a cancel
+  on a real build (tested against mocks only).
 
 ## No satellite timing offsets in DIT
 
@@ -629,14 +657,16 @@ service account. Results checked with `table-check`. Then the runs of
 | 2026-12-10 | `e0f88d27` | The same with `--max-num-workers 25` (the derived default of the vCPU budget, passed explicitly before it was merged; side by side by default), run `03a4eba80898`, experiment `dl15-seg25`, DIT 2e08b12; build 13:11 to 14:36 UTC, 1 h 25 min. Outputs expire 2027-01-09 | 9 of 9 IDENTICAL, the same row counts. Backfill jobs 44.9, 50.9, 51.7, 50.4 minutes (2.6 to 2.9 times faster for 4.2 times the vCPUs); one-day jobs 7.7 to 10.5. Memory about 3 to 4 of 16 GiB per worker. The project's us-central1 CPU quota peaked at 1,212 of 1,780 while both runs and production ran (13:40 UTC) |
 
 `segment_vessel_daily.py` (pipe-segment PR #257 head 9a1ca86 against production's
-v6.1.1, 2024-12-25 to 2025-01-14, `ditbox:py313`, `BEAM_VERSION=2.78.0`,
-`--parallel`, DIT 7618c66; outputs expire after 30 days):
+v6.1.1, `ditbox:py313`, `BEAM_VERSION=2.78.0`, `--parallel`; 2024-12-25 to
+2025-01-14 and DIT 7618c66 unless the row says otherwise; outputs expire after
+30 days):
 
 | Date | Build | What ran | Result |
 |---|---|---|---|
 | 2026-12-09 | `b801cf2f` | Staging input (`gfw-int-ais-staging-datalake.segments_v1.segment_identity_daily`, pinned by copy), run `3be16a23757f`; the head's image auto-built in Cloud Build (kaniko build `f031c51d`), production's v6.1.1 image pulled; about 15 minutes | 6 of 6 IDENTICAL against `1_bf@base`, 15,291 rows each, tolerance 0, identity struct fields compared |
 | 2026-12-10 | `0e5b7914` | `--production-input` (`gfw-int-ais-datalake.segments_v1.segment_identity_daily`, pinned by copy), run `52517343fed2`; about 12 minutes | 6 of 6 IDENTICAL, 8,816,151 rows each, tolerance 0 |
 | 2026-12-10 | `35efe14f` | A check outside the workflow: two build steps run `pipe-segment segment-vessel-daily --dry-run` with each image, staging input, an output table that does not exist | v6.1.1 succeeds; the PR head fails at the delete with `NotFound`: its `--dry-run` needs an existing output table (a finding about PR #257) |
+| 2026-12-10 | `4aed1654` (dry run `03b7a6a9` before it) | `6_parallel` on the staging datalake's 15 months, 2025-05-01 to 2026-07-31: run `727a0df3fb4e`, experiment `pr257-dl15`, DIT 763df70 (branch `feat/svd-parallel-slices`), head image `gcr.io/world-fishing-827/dit/pipe-segment:dit-9a1ca86`; staging input pinned by copy over 2025-04-02 to 2026-07-31 (0.23 GB, BigQuery dry run); `--modes 1_bf@base,1_bf,2_bfd,3_bftruncate,8_chunks,6_parallel@base,6_parallel`; build 19:18 to 19:48 UTC, 30 minutes. Outputs expire 2027-01-09 | 6 of 6 IDENTICAL against `1_bf@base`, 315,115 rows each; both `6_parallel` variants judged against the `unknown` declaration: exit 0, no difference. No BigQuery limit error (below) |
 
 `identity_match_key.py`:
 

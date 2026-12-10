@@ -22,7 +22,7 @@ This table is the source of truth for DIT's default version against production's
 | Does a change alter the output? (two refs, same inputs) | a cross-version wrapper: `port_visits/cross_version_ais.py`, `pipe_events/cross_version_fishing.py`, `pipe_segment/identity_match_key.py` |
 | Does my change match what production wrote? | `port_visits/cross_version_ais.py --baseline-production` (port visits only) |
 | Does a recovery backfill after an outage end in the clean state? | `pipe_gaps/outage_recovery.py --synthetic-outage` |
-| Can a step load slices of a window in parallel? | `port_visits/ais.py --modes 1_bf,6_parallel --steps thin_port_messages`; `pipe_segment/segment_vessel_daily.py --modes 1_bf@base,6_parallel@base,6_parallel` (2026-12-10). Neither has run |
+| Can a step load slices of a window in parallel? | `port_visits/ais.py --modes 1_bf,6_parallel --steps thin_port_messages`; `pipe_segment/segment_vessel_daily.py --modes 1_bf@base,6_parallel@base,6_parallel` (2026-12-10; run on the staging datalake's 15 months the same day, Cloud Build `4aed1654`: no difference). Port visits' has not run |
 | Does a change to pipe-segment's `segment-vessel-daily` write what production's release writes, however the window is cut? | `pipe_segment/segment_vessel_daily.py` (PR #257 against v6.1.1; run on staging and on production input, all IDENTICAL) |
 | Does an incremental mode give what a full rebuild gives, against the base version? | variants in the mode-equivalence workflow: `pipe_segment/ais.py` (`--incremental`, PR #227; run), `port_visits/ais.py` (`--incremental`, pipe-anchorages PR #184; run on staging and on April 2026 production data) |
 | Does DIT still run what production runs? | `workflows/composer_drift.py` (reads composer, runs nothing) |
@@ -83,7 +83,7 @@ Each package has an `orchestration.py` declaring, per pipeline step, whether sli
 | `encounters/orchestration.py` | `create_raw_encounters` (allowed, claimed), `merge_encounters` (unknown) | nothing yet |
 | `pipe_events/orchestration.py` | `incremental_events` (forbidden, claimed), three more (unknown) | nothing yet |
 | `pipe_gaps/orchestration.py` | `detect` (forbidden, claimed with "probably") | nothing yet |
-| `pipe_segment/orchestration.py` | `segment` (forbidden, claimed), five more (unknown) | `segment_vessel_daily`: `segment_vessel_daily.py --modes 1_bf@base,6_parallel@base,6_parallel` (not run yet) |
+| `pipe_segment/orchestration.py` | `segment` (forbidden, claimed), five more (unknown) | `segment_vessel_daily`: `segment_vessel_daily.py --modes 1_bf@base,6_parallel@base,6_parallel` (run 2026-12-10, `4aed1654`: no difference; the declaration stays `unknown` until someone records it) |
 
 ## Drift check against production (`composer_drift.py`)
 
