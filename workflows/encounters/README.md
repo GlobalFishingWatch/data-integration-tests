@@ -200,7 +200,7 @@ The same vessel reported by two VMS tenants gets two `vessel_id`s and `ssvid`s, 
 
 ## Run history
 
-Recorded in this repository. All on 2026-07-30 or 31, on v4.4.0; none in Cloud Build.
+Recorded in this repository. All on v4.4.0. The first Cloud Build run is the last row.
 
 | what | where | result |
 |---|---|---|
@@ -209,8 +209,9 @@ Recorded in this repository. All on 2026-07-30 or 31, on v4.4.0; none in Cloud B
 | AIS `1_bf`, overlay image | Dataflow, last job `2026-07-30_08_12_48-14117319945993493700` | done: raw 4 rows, merged 0 (one segment is a bad segment, correctly dropped). One mode, no comparison |
 | VMS A/B of the interpolation-boundary fix, 4 vessel pairs, 2026-06-01..07 | laptop, DirectRunner | DIFFERENT, as the fix intends: raw 60 vs 60 rows, 4 changed; merged 6 vs 6, 1 changed. The same fix on AIS staging was IDENTICAL: the cohort cannot reach that case |
 | VMS, all vessels, 2025, `1_bf`, A/B | Dataflow, about 76 min | source of the self-encounter figures above |
+| 2026-12-10: AIS on the staging datalake, `--cohort staging-datalake --start 2025-05-01 --end 2026-07-31 --max-num-workers 10 --parallel`, three modes, overlay image by digest (`sha256:5edc1f29…`), DIT at 6fe5922 | Cloud Build `145cad83` (`--dry-run`: every check passed; at most 273.9 GB estimated) then `c6deaf47`, run `dc9b83289af2`, 18 Dataflow jobs, about 66 min | IDENTICAL: raw encounters 11,252 rows in all three modes (3 of 3 pairs), merged 576 rows (3 of 3 pairs). The first encounters run in Cloud Build, and the first Dataflow job on a digest-referenced image |
 
-The merged comparison has never been exercised on AIS staging with rows in both tables.
+The merged comparison was never exercised on the 2020 cohort with rows in both tables; the staging-datalake run of 2026-12-10 is the first with rows (576 merged encounters per mode).
 
 ## Behind production
 
