@@ -678,8 +678,9 @@ def _plans(args: argparse.Namespace) -> dict[Variant, tuple[Job, ...]]:
 #:
 #: Fitted (least squares over their 20 Dataflow jobs) to the two runs of
 #: 2026-12-10 on the staging datalake's default window (2025-05-01 to
-#: 2026-07-31, 457 days, about 192.4 million messages: 421,000 a day on
-#: average), default modes, four variants side by side, e2-standard-4:
+#: 2026-07-31, 457 days, 192,421,113 normalized messages: 421,054 a day on
+#: average, by the partition metadata read 2026-12-10), default modes, four
+#: variants side by side, e2-standard-4:
 #: Cloud Build 71f1a1fb with 6 workers per job (24 vCPU) and e0f88d27 with 25
 #: (100 vCPU). Backfill jobs took 129.2 to 134.3 minutes at 24 vCPU and 44.9
 #: to 51.7 at 100; one-day jobs 7.7 to 10.5 at either size. So:
@@ -693,8 +694,10 @@ def _plans(args: argparse.Namespace) -> dict[Variant, tuple[Job, ...]]:
 #:   workers were CPU-bound at 98 to 100 % throughout at 6 workers).
 #:
 #: The per-day cost tracks the number of messages a day: the June 2026 run
-#: (fd41ed7b, cap 4, 16 vCPU), on days of about 570,000 to 700,000 messages,
-#: took about 0.65 minutes per day, against 0.39 here (0.034 + 0.355). So the
+#: (fd41ed7b, cap 4, 16 vCPU), on days of about 570,000 to 730,000 messages
+#: (average about 650,000, 1.55 times this window's average day; partition
+#: metadata of the normalized messages, read 2026-12-10), took about 0.65
+#: minutes per day, against 0.39 here (0.034 + 0.355). So the
 #: estimate is low for denser input (production's normalized messages are
 #: about 14 times denser per day) and high for thinner (the 2020 cohort).
 ESTIMATE_DATAFLOW_JOB_MINUTES = 8.0

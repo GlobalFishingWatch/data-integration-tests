@@ -392,8 +392,10 @@ required.
   where the 2020 cohort has `shard_date`, and v5.1.0 reads neither. The read and
   the days-count query dry-run (2026-12-09).
 - Every day from 2012-01-01 to 2026-12-07 has messages; the default window's 457
-  days have 275,336 to 781,571 each, and June 2026 573,712 to about 700,000, all
-  from kpler (no receiver). Do not let a window reach the current day: the
+  days have 275,336 to 781,571 each (192,421,113 in all, 421,054 a day on
+  average), and June 2026 573,712 to 729,096 (average 652,785; partition
+  metadata, `INFORMATION_SCHEMA.PARTITIONS`, read 2026-12-10), all from kpler
+  (no receiver). Do not let a window reach the current day: the
   table gets a new day daily.
 - Cost (dry runs): the copy of the default window is 26.88 GB, and a default run
   reads it four times in full-window jobs, about 135 GB in all. The run of
@@ -438,8 +440,10 @@ required.
     cohort makes the per-day part high, the per-job part does not depend on it.
   - **Where it holds.** One window and one cohort. The per-day cost tracks the
     messages a day: the June 2026 run (`fd41ed7b`, 16 vCPU), on days of about
-    570,000 to 700,000 messages, took about 0.65 minutes per day, against 0.39
-    at 16 vCPU here (about 421,000 a day on average). So the estimate is low
+    570,000 to 730,000 messages (average about 650,000), took about 0.65
+    minutes per day, against 0.39 at 16 vCPU here (421,054 a day on average);
+    June's average day is 1.55 times the window's (1.36 to 1.73 by its lowest
+    and highest day; partition metadata, read 2026-12-10). So the estimate is low
     for denser input (production's normalized messages are about 14 times
     denser per day; not run) and high for thinner. Linear in days is assumed
     between the one-day and the 457-day jobs.
