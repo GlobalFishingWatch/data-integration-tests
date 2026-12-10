@@ -60,7 +60,10 @@ Steps:
    and submitter ``--image-tag`` (from ``--binding-image-tag NAME=IMAGE``; the
    DIT overlay image must be both, since the staging dataset is set at
    pipeline construction). Each subprocess's stdout/stderr is line-prefixed
-   ``[<binding>] `` so parallel runs interleave readably.
+   ``[<binding>] `` so parallel runs interleave readably. Each binding gets
+   its share of the run's vCPU budget as ``--vcpu-budget`` (the budget
+   divided by the bindings that run at once; ``bindings_vcpu_budget``), which
+   its ``ais.py`` applies as a ceiling on its own jobs (since 2026-12-10).
 4. For each mode in ``--modes`` and each pair of bindings, compare the
    corresponding outputs of the last selected step:
    ``port_visits_<exp>-<binding>_<mode>`` on ``visit_id``, or with ``--steps
@@ -138,15 +141,20 @@ from dit import compare as dit_compare
 from dit import production as dit_production
 from dit.workflow import (
     DISK_SIZE_GB_FLAG,
+    MAX_NUM_WORKERS_FLAG,
     UNSET_WORKER_SIZING,
+    VCPU_BUDGET_FLAG,
     WORKER_MACHINE_TYPE_FLAG,
     WorkerSizing,
+    add_vcpu_budget_arg,
     add_worker_sizing_args,
     log_production_sizing_hint,
     log_worker_sizings,
+    machine_vcpus,
     max_num_workers_ceiling,
     parse_choice_list,
     parse_modes,
+    resolve_vcpu_budget,
     resolve_worker_sizing,
     worker_sizing_argv,
     worker_sizing_from_args,
@@ -506,6 +514,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
                     "production per step; with --baseline-production, the production "
                     "target's.",
     )
+    # The wrapper owns the budget too: its bindings run side by side, so each
+    # gets its share (bindings_vcpu_budget), forwarded as ais.py's flag.
+    add_vcpu_budget_arg(
+        p,
+        help_detail="Shared by the bindings that run at once: each binding's ais.py gets "
+                    "its share as --vcpu-budget (the whole budget with "
+                    "--sequential-bindings or one binding).",
+    )
     args, ais_extra_args = p.parse_known_args(argv)
     if args.pin_source_at is not None:
         raise SystemExit(
@@ -568,6 +584,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
     # Every binding's ais.py inherits DIT_MAX_NUM_WORKERS_CEILING (and gets any
     # --max-num-workers as an extra); check the env var before anything is pinned.
     max_num_workers_ceiling()
+    # The flag, else DIT_VCPU_BUDGET (validated here, before anything is
+    # pinned), else the default; split among the bindings that run at once.
+    args.vcpu_budget, args.vcpu_budget_source = resolve_vcpu_budget(args.vcpu_budget)
+    args.vcpu_budget_share = bindings_vcpu_budget(
+        args.vcpu_budget, bindings=len(args.bindings), sequential=args.sequential_bindings,
+    )
     # Field by field: the flag > the production target's sizing > unset, which
     # leaves each binding's ais.py on its own production-mirrored default.
     args.cli_worker_sizing = worker_sizing_from_args(args)
@@ -590,6 +612,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
                 f"declared bindings: {sorted(_binding_names)}"
             )
     return args, ais_extra_args
+
+
+def bindings_vcpu_budget(budget: int, *, bindings: int, sequential: bool) -> int:
+    """Each binding's share of the run's vCPU budget: the budget divided by the
+    bindings that run at once (all of them, unless ``--sequential-bindings``
+    or there is one), at least 1. Each binding's ais.py applies its share to
+    its own jobs (``dit.workflow.worker_cap_within_budget``). Pure."""
+    at_once = 1 if sequential or bindings <= 1 else bindings
+    return max(1, budget // at_once)
 
 
 def _apply_production_mode(args: argparse.Namespace) -> None:
@@ -986,6 +1017,7 @@ def _ais_args_for_binding(
     worker_image: Optional[str] = None,
     image_tag: Optional[str] = None,
     worker_sizing: WorkerSizing = UNSET_WORKER_SIZING,
+    vcpu_budget: int | None = None,
 ) -> list[str]:
     """Strip user-supplied overrides for fields the wrapper owns, then
     re-inject the wrapper's values.
@@ -993,6 +1025,10 @@ def _ais_args_for_binding(
     ``worker_sizing`` is the wrapper's resolved sizing (its own flags, else
     the production target's), emitted as ais.py's ``--worker-machine-type`` /
     ``--disk-size-gb`` for each field that is set.
+
+    ``vcpu_budget`` is the binding's share of the run's vCPU budget
+    (:func:`bindings_vcpu_budget`), emitted as ais.py's ``--vcpu-budget``
+    when given.
 
     ``steps`` must be the selection ``pinned`` was built for: each source
     flag is emitted only when it was pinned.
@@ -1032,9 +1068,9 @@ def _ais_args_for_binding(
         # AND which to diff); a user extra must not desync the two halves.
         # --steps likewise also decides what is pinned and diffed.
         "--modes", "--steps",
-        # The wrapper's own sizing flags (parse_args consumes them, so they
-        # reach here only from a direct caller).
-        WORKER_MACHINE_TYPE_FLAG, DISK_SIZE_GB_FLAG,
+        # The wrapper's own sizing and budget flags (parse_args consumes them,
+        # so they reach here only from a direct caller).
+        WORKER_MACHINE_TYPE_FLAG, DISK_SIZE_GB_FLAG, VCPU_BUDGET_FLAG,
     }
     if worker_image is not None:
         drop_kvs = drop_kvs | {"--worker-image"}
@@ -1077,6 +1113,8 @@ def _ais_args_for_binding(
     if image_tag is not None:
         out.extend(["--image-tag", image_tag])
     out.extend(worker_sizing_argv(worker_sizing))
+    if vcpu_budget is not None:
+        out.extend([VCPU_BUDGET_FLAG, str(vcpu_budget)])
     pinned_flags = (
         ("--source-messages-fqn", pinned.messages_positions),
         ("--source-segment-info-fqn", pinned.segment_info),
@@ -1098,17 +1136,61 @@ def _binding_sizings(args: argparse.Namespace) -> dict[str, WorkerSizing]:
     }
 
 
-def _extra_runner(extra_args: Sequence[str]) -> str:
-    """The ``--runner`` the bindings' ais.py gets from the extras (last one
-    wins, as in argparse); ais.py's default ``dataflow`` when absent."""
+def _extra_flag_value(extra_args: Sequence[str], flag: str) -> str | None:
+    """The value the bindings' ais.py gets for ``flag`` from the extras (last
+    one wins, as in argparse), as ``--flag V`` or ``--flag=V``; ``None`` when
+    absent."""
     # Each arg with the one after it (None after the last).
     pairs = zip(extra_args, [*extra_args[1:], None], strict=False)
     values = [
-        arg.split("=", 1)[1] if arg.startswith("--runner=") else following
+        arg.split("=", 1)[1] if arg.startswith(f"{flag}=") else following
         for arg, following in pairs
-        if arg.startswith("--runner=") or (arg == "--runner" and following is not None)
+        if arg.startswith(f"{flag}=") or (arg == flag and following is not None)
     ]
-    return values[-1] if values else "dataflow"
+    return values[-1] if values else None
+
+
+def _extra_runner(extra_args: Sequence[str]) -> str:
+    """The ``--runner`` the bindings' ais.py gets from the extras (last one
+    wins, as in argparse); ais.py's default ``dataflow`` when absent."""
+    return _extra_flag_value(extra_args, "--runner") or "dataflow"
+
+
+def bindings_budget_warning(
+    args: argparse.Namespace, extra_args: Sequence[str],
+) -> str | None:
+    """The warning for bindings that together may exceed the whole vCPU budget,
+    or ``None``. Pure.
+
+    Each binding's ais.py checks only its own share. With an explicit
+    ``--max-num-workers`` (passed through to every binding, which wins over
+    its share; e.g. a production baseline's 100), the bindings at once x the
+    jobs each runs at once (its modes with ``--parallel``, else one) x the
+    workers x the largest vCPUs per worker of their machine types can exceed
+    the budget without any binding warning about the total. A warning only,
+    never a refusal. ``None`` on DirectRunner, without an explicit cap, or when
+    a machine type's vCPUs cannot be read."""
+    raw = _extra_flag_value(extra_args, MAX_NUM_WORKERS_FLAG)
+    if raw is None or _extra_runner(extra_args) != "dataflow":
+        return None
+    try:
+        workers = int(raw)
+        vcpus = max(machine_vcpus(s.machine_type) for s in _binding_sizings(args).values())
+    except ValueError:
+        return None
+    bindings = 1 if args.sequential_bindings or len(args.bindings) <= 1 else len(args.bindings)
+    jobs = len(args.modes) if "--parallel" in extra_args else 1
+    total = bindings * jobs * workers * vcpus
+    if total <= args.vcpu_budget:
+        return None
+    return (
+        f"vCPU budget exceeded across bindings: {bindings} binding(s) at once x {jobs} "
+        f"Dataflow job(s) each x {workers} worker(s) ({MAX_NUM_WORKERS_FLAG}, which wins "
+        f"over each binding's share of {args.vcpu_budget_share}) x {vcpus} vCPU = up to "
+        f"{total} vCPU, above the budget of {args.vcpu_budget}. world-fishing-827 shares its "
+        f"regional CPU quota with production. Lower {MAX_NUM_WORKERS_FLAG}, pass "
+        f"--sequential-bindings, or raise {VCPU_BUDGET_FLAG} if you mean it."
+    )
 
 
 def _stream_prefixed(stream, prefix: str, sink) -> None:
@@ -1139,6 +1221,7 @@ def _run_binding(
     worker_image: Optional[str] = None,
     image_tag: Optional[str] = None,
     worker_sizing: WorkerSizing = UNSET_WORKER_SIZING,
+    vcpu_budget: int | None = None,
 ) -> int:
     worktree_dir = tempfile.mkdtemp(prefix=f"dit-xv-{name}-")
     try:
@@ -1157,6 +1240,7 @@ def _run_binding(
             worker_image=worker_image,
             image_tag=image_tag,
             worker_sizing=worker_sizing,
+            vcpu_budget=vcpu_budget,
         )
         cmd = [sys.executable, str(AIS_WORKFLOW), *argv]
         logger.info("binding %s: invoking %s", name, " ".join(shlex.quote(c) for c in cmd))
@@ -1355,6 +1439,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.info("pipeline_dir: %s", args.pipeline_dir)
     binding_sizings = _binding_sizings(args)
     log_worker_sizings({f"every binding's {step}": s for step, s in binding_sizings.items()})
+    logger.info(
+        "vCPU budget: %d (%s); each binding's ais.py gets %d as --vcpu-budget (%s)",
+        args.vcpu_budget, args.vcpu_budget_source, args.vcpu_budget_share,
+        "one binding at a time" if args.sequential_bindings or len(args.bindings) == 1
+        else f"{len(args.bindings)} bindings side by side",
+    )
+    budget_warning = bindings_budget_warning(args, ais_extra_args)
+    if budget_warning is not None:
+        logger.warning("%s", budget_warning)
     if _extra_runner(ais_extra_args) == "dataflow":
         # The bindings read pinned copies, which no longer look like staging
         # tables, so the hint is given here, on the sources pinned from.
@@ -1385,6 +1478,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             worker_image=args.binding_worker_images.get(name),
             image_tag=args.binding_image_tags.get(name),
             worker_sizing=args.worker_sizing,
+            vcpu_budget=args.vcpu_budget_share,
         )
         return name, rc
 

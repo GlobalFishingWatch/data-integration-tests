@@ -180,8 +180,10 @@ from dit.workflow import (
     add_infra_args,
     add_max_num_workers_arg,
     add_modes_arg,
+    add_vcpu_budget_arg,
     add_worker_sizing_args,
     log_production_sizing_hint,
+    log_vcpu_budget,
     log_worker_caps,
     log_worker_sizings,
     max_num_workers_options,
@@ -189,7 +191,7 @@ from dit.workflow import (
     parse_modes,
     resolve_run_context,
     resolve_worker_sizing,
-    worker_cap,
+    worker_cap_within_budget,
     worker_sizing_from_args,
     worker_sizing_options,
 )
@@ -278,6 +280,16 @@ COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
 # runs encounters at 400 instead; PIPELINE-4706 tracks that. dit stays at 50.
 # Without a cap, a wide run (all vessels over a year) scales unbounded.
 DEFAULT_MAX_NUM_WORKERS = 50
+
+# The vCPU budget is a ceiling only here (dit.workflow, section a3b): a job at
+# the default cap on e2-highmem-4 uses up to 200 vCPU, so the default budget of
+# 400 lowers the cap only with --parallel and all three modes (to 33 per job).
+# Shared with vms.py.
+VCPU_BUDGET_HELP_DETAIL = (
+    "Here it only lowers the default cap when the run's jobs at once would exceed it: "
+    "a job at the default cap uses up to 200 vCPU (50 workers of 4 vCPU), so --parallel "
+    "with all three modes gets 33 workers per job."
+)
 
 # Worker sizing per step, mirroring production (owner rule 2026-10-23; the cap
 # above does not follow it); shared with vms.py. composer-dags-production
@@ -1331,6 +1343,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         p, default=DEFAULT_MAX_NUM_WORKERS,
         help_detail="The default mirrors production's cap for both encounters steps.",
     )
+    add_vcpu_budget_arg(p, help_detail=VCPU_BUDGET_HELP_DETAIL)
     add_worker_sizing_args(p, defaults=STEP_WORKER_SIZING)
     p.add_argument("--build-from-source", action="store_true",
                    help="Build the image from the local checkout via docker compose "
@@ -1369,10 +1382,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     # Validate before any cloud call: a typo'd mode that silently ran nothing
     # would look exactly like a passing run.
     args.modes = parse_modes(args.modes, choices=SELECTABLE_MODES)
-    # Flag > ceiling env var > default; see dit.workflow.resolve_max_num_workers.
-    args.worker_cap = worker_cap(args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS)
-    args.max_num_workers = args.worker_cap.workers
     resolve_step_sizings(args)
+    resolve_worker_cap(args)
     return args
 
 
@@ -1384,6 +1395,31 @@ def resolve_step_sizings(args: argparse.Namespace) -> None:
         step: resolve_worker_sizing(args.cli_worker_sizing, default)
         for step, default in STEP_WORKER_SIZING.items()
     }
+
+
+def dataflow_jobs_at_once(args: argparse.Namespace) -> int:
+    """The most Dataflow jobs a run holds at once, for the vCPU budget: one per
+    selected mode with ``--parallel`` (a mode's two steps run in turn), else
+    one; none on the docker runner or with ``--skip-pipelines``. Pure."""
+    if args.runner != "dataflow" or args.skip_pipelines:
+        return 0
+    return len(args.modes) if args.parallel else 1
+
+
+def resolve_worker_cap(args: argparse.Namespace) -> None:
+    """Stamp ``args.vcpu_budget_plan``, ``args.worker_cap`` and
+    ``args.max_num_workers``: flag > min(default, ceiling env var, the vCPU
+    budget's per-job cap) (``dit.workflow.worker_cap_within_budget``; the
+    budget only lowers the cap). Call after :func:`resolve_step_sizings`.
+    Shared with vms.py."""
+    args.vcpu_budget_plan = worker_cap_within_budget(
+        args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS,
+        vcpu_budget=args.vcpu_budget, jobs_at_once=dataflow_jobs_at_once(args),
+        machine_types=[s.machine_type for s in args.worker_sizings.values()],
+    )
+    args.vcpu_budget = args.vcpu_budget_plan.budget
+    args.worker_cap = args.vcpu_budget_plan.cap
+    args.max_num_workers = args.worker_cap.workers
 
 
 def run(
@@ -1476,6 +1512,8 @@ def run(
     if args.ssvid_filter:
         logger.info("ssvid_filter: %s", args.ssvid_filter)
     log_worker_caps({"every job": args.worker_cap})
+    if getattr(args, "vcpu_budget_plan", None) is not None:
+        log_vcpu_budget({"every job": args.vcpu_budget_plan})
     log_worker_sizings(args.worker_sizings)
     if args.runner == "dataflow":
         log_production_sizing_hint(args.cli_worker_sizing, args.worker_sizings, [

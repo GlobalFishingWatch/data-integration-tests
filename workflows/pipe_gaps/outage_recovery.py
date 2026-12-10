@@ -189,12 +189,14 @@ from dit.workflow import (
     add_infra_args,
     add_max_num_workers_arg,
     add_no_cache_arg,
+    add_vcpu_budget_arg,
     add_worker_sizing_args,
     log_production_sizing_hint,
+    log_vcpu_budget,
     log_worker_caps,
     log_worker_sizings,
     resolve_run_context,
-    worker_cap,
+    worker_cap_within_budget,
     worker_sizing_from_args,
 )
 
@@ -208,6 +210,8 @@ from workflows.pipe_gaps.mode_equivalence import (
     DEFAULT_WINDOW_PERIOD_D,
     MAX_NUM_WORKERS_HELP_DETAIL,
     RUNNERS,
+    VCPU_BUDGET_HELP_DETAIL,
+    run_machine_types,
 )
 
 # One raw-gaps job (config, argv, in-process pipeline, runner dispatch),
@@ -1029,6 +1033,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     add_max_num_workers_arg(
         p, default=DEFAULT_MAX_NUM_WORKERS, help_detail=MAX_NUM_WORKERS_HELP_DETAIL,
     )
+    add_vcpu_budget_arg(p, help_detail=VCPU_BUDGET_HELP_DETAIL)
     add_worker_sizing_args(p, defaults=STEP_WORKER_SIZING)
     p.add_argument("--bq-temp-dataset", default=DEFAULT_BQ_TEMP_DATASET)
     p.add_argument("--image-tag", default=DEFAULT_IMAGE_TAG)
@@ -1145,13 +1150,29 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     args.pinned_messages = None
     args.pinned_segments = None
 
-    # Flag > ceiling env var > default; see dit.workflow.resolve_max_num_workers.
-    args.worker_cap = worker_cap(args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS)
-    args.max_num_workers = args.worker_cap.workers
     # The explicit sizing flags only; each job resolves its default by its
     # length (raw_gaps.sizing_for_job), as in mode_equivalence.py.
     args.cli_worker_sizing = worker_sizing_from_args(args)
+    # Flag > min(default, ceiling env var, the vCPU budget's per-job cap); see
+    # dit.workflow.worker_cap_within_budget. The budget only lowers the cap.
+    args.vcpu_budget_plan = worker_cap_within_budget(
+        args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS,
+        vcpu_budget=args.vcpu_budget, jobs_at_once=dataflow_jobs_at_once(args),
+        machine_types=run_machine_types(args.cli_worker_sizing),
+    )
+    args.vcpu_budget = args.vcpu_budget_plan.budget
+    args.worker_cap = args.vcpu_budget_plan.cap
+    args.max_num_workers = args.worker_cap.workers
     return args
+
+
+def dataflow_jobs_at_once(args: argparse.Namespace) -> int:
+    """The most Dataflow jobs a run holds at once, for the vCPU budget: two
+    with ``--parallel`` (the staged chain and the oracle), else one; none on
+    the docker runner or with ``--skip-pipelines``. Pure."""
+    if args.runner != "dataflow" or args.skip_pipelines:
+        return 0
+    return 2 if args.parallel else 1
 
 
 def _base_cfg(
@@ -1273,6 +1294,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.info("experiment_id: %s", args.experiment_id)
     logger.info("Run suffix: %s", suffix)
     log_worker_caps({"every job": args.worker_cap})
+    log_vcpu_budget({"every job": args.vcpu_budget_plan})
     log_worker_sizings(raw_gaps.describe_default_sizings(args.cli_worker_sizing))
     if args.runner == "dataflow":
         log_production_sizing_hint(

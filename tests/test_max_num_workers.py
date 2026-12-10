@@ -9,7 +9,9 @@ so dit must never raise a cap by accident. These tests pin:
 * the shared helpers in ``dit.workflow`` (flag, validation, emission, logging);
 * each workflow's default: port visits 4, encounters 50, pipe-gaps 50,
   pipe-segment 50 for each of its two Beam steps (its four SQL steps are not
-  Dataflow jobs and take no cap), pipe-segment's mode-equivalence workflow 4;
+  Dataflow jobs and take no cap); pipe-segment's mode-equivalence workflow
+  derives its cap from the vCPU budget since 2026-12-10
+  (``tests/test_vcpu_budget.py``);
 * the default emitted options where they did not change: the cap's value
   and position in each option list;
 * that a set cap actually reaches the job, including pipe-gaps' in-process
@@ -75,12 +77,14 @@ SINGLE_CAP = {
     "encounters_vms": (encounters_vms.parse_args, [], 50),
     "pipe_gaps_modes": (gaps_modes.parse_args, [], 50),
     "pipe_gaps_outage": (gaps_outage.parse_args, ["--experiment-id", "exp"], 50),
-    "pipe_segment_modes": (pipe_segment_modes.parse_args, [], 4),
 }
 #: Every parser that takes --max-num-workers: (parse_args, argv).
+#: pipe-segment's mode equivalence has no fixed default since 2026-12-10: its
+#: cap comes from the vCPU budget (tests/test_vcpu_budget.py).
 PARSERS = {
     **{name: (parse, argv) for name, (parse, argv, _) in SINGLE_CAP.items()},
     "pipe_segment": (pipe_segment.parse_args, SEGMENT_ARGV),
+    "pipe_segment_modes": (pipe_segment_modes.parse_args, []),
 }
 SEGMENT_DEFAULTS = {"segment": 50, "segment_identity": 50}
 #: pipe-segment's BigQuery SQL steps, which follow the two Beam steps.

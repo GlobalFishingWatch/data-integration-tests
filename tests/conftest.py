@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from dit import bq as dit_bq
-from dit.workflow import MAX_NUM_WORKERS_CEILING_ENV
+from dit.workflow import MAX_NUM_WORKERS_CEILING_ENV, VCPU_BUDGET_ENV
 
 #: The fixed "now" of the fake output expiry.
 FAKE_EXPIRY_NOW = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
@@ -15,10 +15,11 @@ FAKE_EXPIRY_NOW = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 
 @pytest.fixture(autouse=True)
 def _no_worker_cap_ceiling(monkeypatch):
-    """Workflows read DIT_MAX_NUM_WORKERS_CEILING when they parse their
-    arguments; clear it so a developer's environment cannot change what the
-    tests see. Tests that need it set it themselves."""
+    """Workflows read DIT_MAX_NUM_WORKERS_CEILING and DIT_VCPU_BUDGET when
+    they parse their arguments; clear both so a developer's environment cannot
+    change what the tests see. Tests that need them set them themselves."""
     monkeypatch.delenv(MAX_NUM_WORKERS_CEILING_ENV, raising=False)
+    monkeypatch.delenv(VCPU_BUDGET_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)

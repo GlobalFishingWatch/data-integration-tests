@@ -84,7 +84,7 @@ Most workflows follow the same steps. The pipeline-specific parts are the comman
 
 | Step | What happens | Shared helper |
 |---|---|---|
-| 1. Parse arguments | Validate everything that can be validated without a cloud call: modes, steps, dates, worker cap, experiment id. | `add_dataset_args`, `add_dataflow_args`, `add_experiment_id_arg`, `add_modes_arg`, `add_max_num_workers_arg`, `add_worker_sizing_args` |
+| 1. Parse arguments | Validate everything that can be validated without a cloud call: modes, steps, dates, worker cap, vCPU budget, experiment id. | `add_dataset_args`, `add_dataflow_args`, `add_experiment_id_arg`, `add_modes_arg`, `add_max_num_workers_arg`, `add_vcpu_budget_arg`, `add_worker_sizing_args` |
 | 2. Resolve the run context | Which commit of the pipeline runs, whether it is reviewed, which image runs it, and a run id. | `resolve_run_context` (section 7) |
 | 3. Pin the sources | Copy what the pipeline will read, so every job of the run reads the same data. Cross-version, outage and pipe-segment workflows do this; plain mode-equivalence workflows that read live (pipe-gaps, port visits, encounters) do not, and record the sources' versions instead when the cohort is not frozen. | `dit.bq.pin_source_into_experiment` (section 5) |
 | 4. Run the jobs | One or more pipeline invocations per mode or binding, through a runner. | `dit.runners.docker.run`, `dit.runners.dataflow.run` |
@@ -383,11 +383,30 @@ Encounters (overlay default since 2026-12-10) also refuses reviewed code at anot
 
 Resolution, the more specific setting winning (`resolve_max_num_workers`):
 
-1. the flag, even above the ceiling;
-2. else `min(default, DIT_MAX_NUM_WORKERS_CEILING)` when that environment variable is set;
+1. the flag, even above the ceiling and the vCPU budget;
+2. else the lowest of the default, `DIT_MAX_NUM_WORKERS_CEILING` (when that environment variable is set) and the per-job cap the run's vCPU budget allows (next section);
 3. else the workflow's default.
 
-The ceiling only lowers a default. Each run logs its cap and where it came from.
+The ceiling and the budget only lower a default. Each run logs its cap and where it came from (`default`, `ceiling`, `budget` or `cli`).
+
+### vCPU budget
+
+A cap bounds one job. A run can hold several jobs at once: variants side by side, modes with `--parallel`, slices, bindings. The budget bounds them together: the most vCPUs one DIT run's Dataflow jobs may use at once, worker cap x jobs at once x vCPUs per worker (`dit.workflow`, section a3b; owner decision, 2026-12-10).
+
+- **Setting.** `--vcpu-budget N`, else `DIT_VCPU_BUDGET`, else **400**. Like the ceiling, a local `DIT_VCPU_BUDGET` does not reach a Cloud Build run; pass `--vcpu-budget` in `ARGS`.
+- **Per job.** The budget allows `budget // (jobs at once x vCPUs per worker)` workers per job, at least 1 (`budget_worker_cap`). The vCPUs come from the machine type's name (`machine_vcpus`: `e2-standard-4` 4, `e2-highmem-2` 2, `e2-custom-4-10752` 4, `n2-standard-8` 8). A name that states no count, such as the shared-core `e2-medium`, is not guessed.
+- **pipe-segment's mode equivalence** derives its cap from the budget (`worker_cap_from_budget`): 400 // (4 variants side by side x 4 vCPU) = **25 workers per job** for the default run, 100 with `--no-parallel` (above the 50 the AIS DAG gives its segment task; kept by the owner's decision of 2026-12-10). Measured on the staging datalake's default window on 2026-12-10: the default run's build took 1 h 25 min at 25 workers per job and 2 h 43 min at 6, both IDENTICAL (`workflows/pipe_segment/README.md`, run history). A variant whose jobs all run on DirectRunner does not count. An unreadable machine type without `--max-num-workers` is refused when at least one job runs on Dataflow; with none (`--runner docker`, or every job on DirectRunner) no cap is derived and the plan warns. `--dry-run` follows the same rule.
+- **Every other Dataflow workflow** takes the budget as a ceiling only (`worker_cap_within_budget`): it lowers a default cap that would make the run exceed the budget, and never raises one. Their default runs are under it, so their caps do not change: one job at a time (pipe-gaps 100 vCPU, encounters 200, port visits 16, `identity_match_key.py` 200 per step), or two to four with `--parallel`. What it lowers today: encounters with `--parallel` and all three modes (3 x 50 x 4 = 600 vCPU) gets 33 workers per job; port visits with more than 25 jobs at once, which takes `6_parallel`'s slices: 31 day slices get 3 workers each, 40 get 2, and the plan line says the budget lowered the cap. The budget is port visits' one bound on workers: its refusal above 100 workers in flight is retired (owner decision, 2026-12-10). `--allow-many-workers` lifts the budget for a `6_parallel` run (the `lifted_by` argument of `worker_cap_within_budget`): each slice keeps its cap, and a run that then exceeds the budget logs a warning naming the workers and vCPUs in flight (`vCPU budget lifted by --allow-many-workers: 31 Dataflow job(s) at once x 4 worker(s) = up to 124 workers, x 4 vCPU = up to 496 vCPU at once, above the budget of 400, which would allow 3 worker(s) per job. ...`). An unreadable machine type leaves the cap as it is, with a warning.
+- **`cross_version_ais.py`** shares the budget among the bindings that run at once and passes each binding's `ais.py` its share as `--vcpu-budget` (200 each for two bindings side by side; `bindings_vcpu_budget`). An explicit `--max-num-workers` reaches every binding and wins over its share, so the wrapper also warns, once, when bindings at once x jobs each x workers x vCPU per worker exceeds the whole budget (`bindings_budget_warning`; e.g. two bindings of a production baseline at 100 workers: 800 vCPU).
+- **An explicit `--max-num-workers` wins.** A run that then exceeds the budget logs a warning (`vcpu_budget_warning`) and is never refused.
+- **Runner-only.** Not part of any cache key.
+- **Logged** once per run, next to the cap: `vCPU budget: 400 (default); 4 Dataflow job(s) at once x 4 vCPU per worker allow 25 worker(s) per job; worker cap 25 (budget): up to 400 vCPU at once`.
+
+Why 400. `world-fishing-827` ("gfw-google" in Cloud Monitoring) has a regional CPUs quota of 1,780 in us-central1, shared by every e2 worker. Production's own use peaks near 1,650 vCPU around 03:00 to 05:00 UTC, when the daily DAGs run, and is about 600 to 850 in the day (Cloud Monitoring's quota metrics, read 2026-12-10). 400 leaves daytime room for production and for a second DIT run. **Do not start large DIT runs between about 03:00 and 05:00 UTC**: at that hour even 400 vCPU can push the project past its quota, and Dataflow then waits for workers ("This could be a quota issue."). The budget does not know the time of day.
+
+While those two runs and production ran (13:40 UTC on 2026-12-10), the CPUs quota peaked at 1,212 of 1,780.
+
+The budget counts CPUs only. Disks are not the limit today: us-central1 persistent disk in `world-fishing-827` had 25 TB of a 150 TB limit in use at 13:45 UTC on 2026-12-10, at most 39.7 TB over the 7 days before (Cloud Monitoring's quota metrics), and four 25-worker jobs with 50 GB disks are about 5 TB.
 
 ### Worker sizing and IPs
 
@@ -404,9 +423,9 @@ The ceiling only lowers a default. Each run logs its cap and where it came from.
 | Encounters (AIS, VMS) | 50 (`DEFAULT_MAX_NUM_WORKERS`, `workflows/encounters/ais.py`; `vms.py` reuses it) | e2-highmem-4, 50 GB (`STEP_WORKER_SIZING`, same file) |
 | pipe-gaps | 50 (`DEFAULT_MAX_NUM_WORKERS`, `workflows/pipe_gaps/mode_equivalence.py`; `outage_recovery.py` imports it) | e2-custom-2-3072, 25 GB (`DEFAULT_WORKER_SIZING`, wrapped as `STEP_WORKER_SIZING`, in `workflows/pipe_gaps/raw_gaps.py`) |
 | pipe-segment, cross-version | 50 per Beam step (`STEP_MAX_NUM_WORKERS`, `workflows/pipe_segment/identity_match_key.py`) | e2-standard-4, 50 GB (`STEP_WORKER_SIZING`, same file) |
-| pipe-segment, mode equivalence | 4 (`DEFAULT_MAX_NUM_WORKERS`, `workflows/pipe_segment/ais.py`) | e2-standard-4, 50 GB (`STEP_WORKER_SIZING`, same file, taken from `identity_match_key.py`'s `segment` entry) |
+| pipe-segment, mode equivalence | From the vCPU budget: 25 for the default run, 100 with `--no-parallel` (`worker_cap_from_budget`, called in `workflows/pipe_segment/ais.py`; a fixed 4 until 2026-12-10) | e2-standard-4, 50 GB (`STEP_WORKER_SIZING`, same file, taken from `identity_match_key.py`'s `segment` entry) |
 
-Output must not depend on the cap or the sizing. They are never in a cache key. Rules for a new workflow: [`conventions.md`](conventions.md) § Runner-only Dataflow knobs.
+Output must not depend on the cap, the budget or the sizing. They are never in a cache key. Rules for a new workflow: [`conventions.md`](conventions.md) § Runner-only Dataflow knobs.
 
 ### Short jobs on DirectRunner
 
@@ -421,6 +440,7 @@ A Dataflow job spends about four minutes starting and stopping workers. On a sma
 | `DIT_BQ_TEMP_DATASET` | Where Beam stages BigQuery reads |
 | `DIT_EXPERIMENT_ID` | Default for `--experiment-id` |
 | `DIT_MAX_NUM_WORKERS_CEILING` | The worker-cap ceiling |
+| `DIT_VCPU_BUDGET` | The vCPU budget of a run, when `--vcpu-budget` is not given (default 400) |
 | `DIT_COMPOSER_DAGS_DIR` | The composer checkout the drift check reads |
 
 Most have a matching flag. `.envrc.example` documents the infrastructure ones. Whatever the bucket, temp and staging paths go under `gs://<bucket>/dit/` and are built only by `dit.dataflow_paths`.
@@ -518,6 +538,7 @@ So when `DIT_CLOUD_MODE` is set, the docker runner adds `--network=cloudbuild` a
 | The run id | `run_id=` in the build log | You need it to cancel. |
 | The commit and whether it is unreviewed | Same log line, and the `>>> pipeline_commit=... unreviewed=...` line `make` prints | Confirms what code runs. |
 | The worker cap | `Dataflow worker cap:` in the log | A local `DIT_MAX_NUM_WORKERS_CEILING` does **not** reach the build. Pass `--max-num-workers` in `ARGS`. |
+| The vCPU budget | `vCPU budget:` in the log | A local `DIT_VCPU_BUDGET` does **not** reach the build either; the build uses 400 unless `ARGS` has `--vcpu-budget`. Avoid large runs around 03:00 to 05:00 UTC (§ 8). |
 | The pin stamp | Logged when sources are pinned | You need it for `--reuse-pin`. |
 | Job durations | `gcloud dataflow jobs describe` | The submitter's log timestamps are not compute time. |
 
@@ -709,7 +730,7 @@ Per-workflow gaps are in each pipeline's page (§ "Known limits and open items" 
 | Module | Role |
 |---|---|
 | `dit.cli` | `dit run`, `dit cache-cancel`, `dit composer-dag`; the SIGTERM trap |
-| `dit.workflow` | Shared arguments, worker cap and sizing, experiment id, mode parsing, `resolve_run_context`, `run_with_cache` |
+| `dit.workflow` | Shared arguments, worker cap, vCPU budget and sizing, experiment id, mode parsing, `resolve_run_context`, `run_with_cache` |
 | `dit.runners.docker`, `dit.runners.dataflow` | The two runners |
 | `dit.compare` | The shim over `table-check summary` |
 | `dit.bq` | Pinning (copies, views), dropping tables by prefix, the legacy snapshot helpers |

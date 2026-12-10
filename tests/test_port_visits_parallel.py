@@ -62,7 +62,7 @@ def test_default_slices_are_the_12_months_of_the_2020_window() -> None:
 
 def test_default_slices_are_the_15_months_of_the_default_cohorts_window() -> None:
     """The staging datalake's window, the default since 2026-12-10: 15 slices
-    of 4 workers stay under the bound of 100."""
+    of 4 workers of 4 vCPU (240 vCPU) stay under the vCPU budget of 400."""
     args = mod.parse_args(["--steps", mod.STEP_THIN,
                            "--modes", f"{mod.MODE_BF},{mod.MODE_PARALLEL}"])
     assert args.cohort == "staging-datalake"
@@ -72,33 +72,46 @@ def test_default_slices_are_the_15_months_of_the_default_cohorts_window() -> Non
 
 
 def test_day_slices_over_january() -> None:
-    # 31 slices at once x 4 workers = 124, above the bound: allowed explicitly.
     args = mod.parse_args([*_PARALLEL, "--slices", "day", "--start", "2020-01-01",
-                           "--end", "2020-01-31", "--allow-many-workers"])
+                           "--end", "2020-01-31"])
     assert len(args.parallel_slices) == 31
 
 
-# --- the bound on workers across concurrent slices -------------------------------
+# --- workers across concurrent slices: the vCPU budget is the one bound ----------
+#
+# The refusal above 100 workers in flight (PARALLEL_MAX_TOTAL_WORKERS,
+# check_total_workers) was retired on 2026-12-10 (owner decision) in favour
+# of the vCPU budget; tests/test_vcpu_budget.py covers the budget itself.
 
 _JANUARY_BY_DAY = [*_PARALLEL, "--slices", "day", "--start", "2020-01-01", "--end", "2020-01-31"]
 
 
-def test_more_than_100_workers_across_slices_is_refused_at_parse_time() -> None:
-    with pytest.raises(SystemExit) as exc:
-        mod.parse_args(_JANUARY_BY_DAY)  # 31 x 4 = 124
-    message = str(exc.value)
-    assert "31 slice(s) in flight x --max-num-workers 4 = up to 124" in message
-    assert "shares its regional Dataflow quota with production" in message
-    assert "--allow-many-workers" in message
+def test_the_refusal_above_100_workers_is_retired() -> None:
+    assert not hasattr(mod, "PARALLEL_MAX_TOTAL_WORKERS")
+    assert not hasattr(mod, "check_total_workers")
 
 
-@pytest.mark.parametrize("extra", [
-    ("--max-concurrent-slices", "25"),        # 25 x 4 = 100: at the bound
-    ("--max-num-workers", "3"),               # 31 x 3 = 93
-    ("--allow-many-workers",),                # 124, allowed
+def test_a_run_refused_before_now_runs_with_the_budgets_caps() -> None:
+    """31 day slices at the default cap of 4 asked for 124 workers and were
+    refused without --allow-many-workers. Now the budget lowers each slice:
+    400 // (31 x 4 vCPU) = 3 workers, 93 at once, 372 vCPU."""
+    args = mod.parse_args(_JANUARY_BY_DAY)
+    assert len(args.parallel_slices) == 31
+    assert args.worker_cap == dit_workflow.WorkerCap(3, dit_workflow.CAP_FROM_BUDGET)
+    assert args.max_num_workers == 3
+    assert args.vcpu_budget_plan.peak_vcpus == 372
+    assert dit_workflow.vcpu_budget_warning(args.vcpu_budget_plan) is None
+
+
+@pytest.mark.parametrize("extra, workers, source", [
+    (("--max-concurrent-slices", "25"), 4, dit_workflow.CAP_FROM_DEFAULT),  # 400 vCPU: at it
+    (("--max-num-workers", "3"), 3, dit_workflow.CAP_FROM_CLI),             # 372 vCPU
+    (("--allow-many-workers",), 4, dit_workflow.CAP_FROM_DEFAULT),          # 496, lifted
 ])
-def test_the_worker_bound_allows(extra: tuple[str, ...]) -> None:
-    assert len(mod.parse_args([*_JANUARY_BY_DAY, *extra]).parallel_slices) == 31
+def test_the_budget_allows(extra: tuple[str, ...], workers: int, source: str) -> None:
+    args = mod.parse_args([*_JANUARY_BY_DAY, *extra])
+    assert len(args.parallel_slices) == 31
+    assert args.worker_cap == dit_workflow.WorkerCap(workers, source)
 
 
 def test_allow_many_workers_without_the_mode_is_refused() -> None:
@@ -106,10 +119,9 @@ def test_allow_many_workers_without_the_mode_is_refused() -> None:
         mod.parse_args([*_COHORT_2020, "--allow-many-workers"])
 
 
-def test_the_plan_states_the_worker_bound() -> None:
+def test_the_plan_states_the_workers_at_once() -> None:
     lines = mod.describe_plan(_args(*_PARALLEL, "--max-concurrent-slices", "5"))
-    assert ("workers: 5 slice(s) in flight x --max-num-workers 4 = up to 20 at once "
-            "(refused above 100 without --allow-many-workers)") in lines
+    assert "workers: 5 slice(s) in flight x --max-num-workers 4 = up to 20 at once" in lines
 
 
 def test_step_2_is_refused_with_the_reason() -> None:
