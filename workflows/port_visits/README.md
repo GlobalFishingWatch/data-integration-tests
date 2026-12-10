@@ -114,7 +114,7 @@ Refused before any cloud call:
 - no `1_bf` in `--modes`;
 - slices that do not cover the window exactly once, or only one slice;
 - `--slices` or `--max-concurrent-slices` without the mode;
-- slices in flight times `--max-num-workers` above 100, unless `--allow-many-workers` (`world-fishing-827` shares its regional Dataflow quota with production). Checked on the cap before the vCPU budget (since 2026-12-10); with `--allow-many-workers` the budget (400 by default) then lowers each slice's cap so the slices fit in it, e.g. 3 workers each for 31 day slices, unless `--max-num-workers` is given.
+- slices in flight times `--max-num-workers` above 100, unless `--allow-many-workers` (`world-fishing-827` shares its regional Dataflow quota with production). Checked on the cap before the vCPU budget (since 2026-12-10); `--allow-many-workers` does not lift the vCPU budget (400 by default), which then lowers each slice's cap so the slices fit in it (31 day slices: 3 workers each; 40: 2) unless `--max-num-workers` is given; the plan line says so (`... 2 worker(s) per slice (the vCPU budget of 400 lowered the cap from 4; --allow-many-workers does not lift the budget: pass --vcpu-budget or --max-num-workers to change it) ...`).
 
 The mode never reads the run cache. Its `dit_runs` row is still written, with `status='failed'` when a slice failed, so `make dit-cancel RUN_ID=<id>` can drop a partly filled table.
 

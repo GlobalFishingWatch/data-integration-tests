@@ -114,10 +114,11 @@ Each variant gets a thread, and the variants' jobs run at the same time; the
 jobs of one variant still run in order, since each job continues the
 segments its predecessor wrote, and no two variants share a table.
 `--no-parallel` runs the variants one after the other (`--parallel` still
-names the default). Why: on the default window, at the cap of 4 it had until
-then, the default run was estimated at about 5.4 hours side by side and about
-21 one after the other, close to Cloud Build's 24-hour limit. Each line a
-variant's container writes starts with its label (`[2_bfd:incremental] ...`).
+names the default). Each line a variant's container writes starts with its
+label (`[2_bfd:incremental] ...`). Why side by side: at the fixed cap of 4 of
+before 2026-12-10, the default run on the default window was estimated at
+about 5.4 hours side by side and about 21 one after the other, close to Cloud
+Build's 24-hour limit (history; the current estimate is below).
 
 **Workers come from the vCPU budget** (since 2026-12-10; owner decision).
 Each job's cap is the run's vCPU budget (`--vcpu-budget`, else
@@ -126,10 +127,12 @@ at once and by the vCPUs per worker: for the default run 400 // (4 x 4 on
 e2-standard-4) = 25 workers per job, 100 workers and 400 vCPU at once; with
 `--no-parallel` one job at a time with 100. The rough estimate, which scales
 each job's per-day time with its vCPUs (an assumption, measured only up to 6
-workers), is then about 1.2 hours side by side and 1.8 one after the other.
-`--max-num-workers` still wins (pass `--max-num-workers 4` for the old
-behaviour), and a run whose explicit cap takes it over the budget logs a plan
-warning. The plan log states the workers, their vCPUs and the budget. Do not
+workers) and counts at most 100 vCPU per job, is then about 1.2 hours side by
+side and 4.2 one after the other. `--max-num-workers` still wins (pass
+`--max-num-workers 4` for the old behaviour), and a run whose explicit cap
+takes it over the budget logs a plan warning. A machine type whose name states
+no vCPU count is refused unless `--max-num-workers` is given or no job runs
+on Dataflow. The plan log states the workers, their vCPUs and the budget. Do not
 start a default run around 03:00 to 05:00 UTC, when production's daily DAGs
 use most of the project's CPU quota ([`docs/framework.md`](../../docs/framework.md)
 § 8).
@@ -241,10 +244,11 @@ staging datalake over 2025-05-01 to 2026-07-31 (a 26.9 GB copy, about 135 GB
 read in all; no result on that window recorded yet), with the four variants
 side by side, each job capped at 25 workers by the vCPU budget: by a rough
 estimate the jobs take about 1.2 hours, with up to 100 Dataflow workers (400
-vCPU) at once, and about 1.8 hours with `--no-parallel` (100 workers per job)
+vCPU) at once, and about 4.2 hours with `--no-parallel` (100 workers per job)
 (README § "Sources and sizes"; the plan log states the estimate, the workers
-and the budget, and warns). At the old cap of 4 the estimate was about 5.4
-hours side by side and 21 one after the other. It ran as `2e57a93b` on
+and the budget, and warns). History: at the fixed cap of 4 of before
+2026-12-10 the estimate was about 5.4 hours side by side and 21 one after the
+other. It ran as `2e57a93b` on
 January 2020 of the 2020 cohort (now `--cohort staging-2020`), and as
 `fd41ed7b` on June 2026 of the datalake, one variant after the other, both at
 a cap of 4. Avoid starting it around 03:00 to 05:00 UTC (production's daily

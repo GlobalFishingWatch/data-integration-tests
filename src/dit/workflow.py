@@ -793,11 +793,14 @@ def worker_cap_from_budget(
     For a workflow sized by the budget (pipe-segment's mode equivalence).
     ``jobs_at_once`` below 1 (no Dataflow job) counts as one, so the cap is
     still defined. A machine type whose vCPUs its name does not state raises
-    ``SystemExit`` naming the fix, unless the flag sets the cap."""
+    ``SystemExit`` naming the fix, unless the flag sets the cap or no job runs
+    on Dataflow (``jobs_at_once`` below 1): then no budget cap is derived (the
+    cap is the flag, else the ceiling, else unset) and
+    :func:`vcpu_budget_warning` says so."""
     budget, source = resolve_vcpu_budget(vcpu_budget, environ)
     vcpus, unreadable = _largest_vcpus([machine_type])
     if vcpus is None:
-        if cli is None:
+        if cli is None and jobs_at_once >= 1:
             raise SystemExit(
                 f"error: {unreadable}, so the worker cap cannot be derived from the vCPU "
                 f"budget. Pass {MAX_NUM_WORKERS_FLAG} N to set it, or a machine type whose "
@@ -833,6 +836,12 @@ def vcpu_budget_warning(plan: VcpuBudget) -> str | None:
     ``--max-num-workers`` wins, and a budget too small for one worker per job
     still runs one."""
     if not plan.jobs_at_once:
+        if plan.vcpus_per_worker is None and plan.unreadable:
+            return (
+                f"vCPU budget: not applied: {plan.unreadable}. No job runs on Dataflow, so "
+                f"no cap is derived from the budget; a run with Dataflow jobs needs "
+                f"{MAX_NUM_WORKERS_FLAG} or a machine type whose name states its vCPUs."
+            )
         return None
     if plan.vcpus_per_worker is None:
         return (

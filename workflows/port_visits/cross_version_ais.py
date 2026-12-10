@@ -141,6 +141,7 @@ from dit import compare as dit_compare
 from dit import production as dit_production
 from dit.workflow import (
     DISK_SIZE_GB_FLAG,
+    MAX_NUM_WORKERS_FLAG,
     UNSET_WORKER_SIZING,
     VCPU_BUDGET_FLAG,
     WORKER_MACHINE_TYPE_FLAG,
@@ -149,6 +150,7 @@ from dit.workflow import (
     add_worker_sizing_args,
     log_production_sizing_hint,
     log_worker_sizings,
+    machine_vcpus,
     max_num_workers_ceiling,
     parse_choice_list,
     parse_modes,
@@ -1134,17 +1136,61 @@ def _binding_sizings(args: argparse.Namespace) -> dict[str, WorkerSizing]:
     }
 
 
-def _extra_runner(extra_args: Sequence[str]) -> str:
-    """The ``--runner`` the bindings' ais.py gets from the extras (last one
-    wins, as in argparse); ais.py's default ``dataflow`` when absent."""
+def _extra_flag_value(extra_args: Sequence[str], flag: str) -> str | None:
+    """The value the bindings' ais.py gets for ``flag`` from the extras (last
+    one wins, as in argparse), as ``--flag V`` or ``--flag=V``; ``None`` when
+    absent."""
     # Each arg with the one after it (None after the last).
     pairs = zip(extra_args, [*extra_args[1:], None], strict=False)
     values = [
-        arg.split("=", 1)[1] if arg.startswith("--runner=") else following
+        arg.split("=", 1)[1] if arg.startswith(f"{flag}=") else following
         for arg, following in pairs
-        if arg.startswith("--runner=") or (arg == "--runner" and following is not None)
+        if arg.startswith(f"{flag}=") or (arg == flag and following is not None)
     ]
-    return values[-1] if values else "dataflow"
+    return values[-1] if values else None
+
+
+def _extra_runner(extra_args: Sequence[str]) -> str:
+    """The ``--runner`` the bindings' ais.py gets from the extras (last one
+    wins, as in argparse); ais.py's default ``dataflow`` when absent."""
+    return _extra_flag_value(extra_args, "--runner") or "dataflow"
+
+
+def bindings_budget_warning(
+    args: argparse.Namespace, extra_args: Sequence[str],
+) -> str | None:
+    """The warning for bindings that together may exceed the whole vCPU budget,
+    or ``None``. Pure.
+
+    Each binding's ais.py checks only its own share. With an explicit
+    ``--max-num-workers`` (passed through to every binding, which wins over
+    its share; e.g. a production baseline's 100), the bindings at once x the
+    jobs each runs at once (its modes with ``--parallel``, else one) x the
+    workers x the largest vCPUs per worker of their machine types can exceed
+    the budget without any binding warning about the total. A warning only,
+    never a refusal. ``None`` on DirectRunner, without an explicit cap, or when
+    a machine type's vCPUs cannot be read."""
+    raw = _extra_flag_value(extra_args, MAX_NUM_WORKERS_FLAG)
+    if raw is None or _extra_runner(extra_args) != "dataflow":
+        return None
+    try:
+        workers = int(raw)
+        vcpus = max(machine_vcpus(s.machine_type) for s in _binding_sizings(args).values())
+    except ValueError:
+        return None
+    bindings = 1 if args.sequential_bindings or len(args.bindings) <= 1 else len(args.bindings)
+    jobs = len(args.modes) if "--parallel" in extra_args else 1
+    total = bindings * jobs * workers * vcpus
+    if total <= args.vcpu_budget:
+        return None
+    return (
+        f"vCPU budget exceeded across bindings: {bindings} binding(s) at once x {jobs} "
+        f"Dataflow job(s) each x {workers} worker(s) ({MAX_NUM_WORKERS_FLAG}, which wins "
+        f"over each binding's share of {args.vcpu_budget_share}) x {vcpus} vCPU = up to "
+        f"{total} vCPU, above the budget of {args.vcpu_budget}. world-fishing-827 shares its "
+        f"regional CPU quota with production. Lower {MAX_NUM_WORKERS_FLAG}, pass "
+        f"--sequential-bindings, or raise {VCPU_BUDGET_FLAG} if you mean it."
+    )
 
 
 def _stream_prefixed(stream, prefix: str, sink) -> None:
@@ -1399,6 +1445,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "one binding at a time" if args.sequential_bindings or len(args.bindings) == 1
         else f"{len(args.bindings)} bindings side by side",
     )
+    budget_warning = bindings_budget_warning(args, ais_extra_args)
+    if budget_warning is not None:
+        logger.warning("%s", budget_warning)
     if _extra_runner(ais_extra_args) == "dataflow":
         # The bindings read pinned copies, which no longer look like staging
         # tables, so the hint is given here, on the sources pinned from.

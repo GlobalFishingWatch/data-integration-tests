@@ -230,6 +230,7 @@ from dit.dataflow_paths import dataflow_staging_location, dataflow_temp_location
 from dit.job_names import make_job_name
 from dit.runners import docker as dit_docker
 from dit.workflow import (
+    CAP_FROM_BUDGET,
     COMPARE_ALL_PAIRS,
     COMPARE_CHOICES,
     COMPARE_REFERENCE,
@@ -1199,14 +1200,41 @@ def slices_in_flight(slices: Sequence[dit_slices.Slice], max_concurrent: Optiona
     return min(len(slices), max_concurrent or len(slices))
 
 
-def describe_parallel_workers(in_flight: int, max_num_workers: int) -> str:
-    """The parallel slices' worker bound, as one line for the plan. Pure."""
+def describe_parallel_workers(
+    in_flight: int,
+    max_num_workers: int,
+    *,
+    lowered_from: int | None = None,
+    vcpu_budget: int | None = None,
+) -> str:
+    """The parallel slices' worker bound, as one line for the plan. Pure.
+
+    ``lowered_from`` is the cap before the vCPU budget lowered it (``None``:
+    the budget did not); the line then says so, and that
+    ``--allow-many-workers`` does not lift the budget."""
     total = in_flight * max_num_workers
+    if lowered_from is not None and lowered_from != max_num_workers:
+        per_slice = (
+            f"{max_num_workers} worker(s) per slice (the vCPU budget of {vcpu_budget} lowered "
+            f"the cap from {lowered_from}; --allow-many-workers does not lift the budget: "
+            f"pass --vcpu-budget or --max-num-workers to change it)"
+        )
+    else:
+        per_slice = f"--max-num-workers {max_num_workers}"
     return (
-        f"workers: {in_flight} slice(s) in flight x --max-num-workers {max_num_workers} = "
-        f"up to {total} at once (refused above {PARALLEL_MAX_TOTAL_WORKERS} without "
-        f"--allow-many-workers)"
+        f"workers: {in_flight} slice(s) in flight x {per_slice} = up to {total} at once "
+        f"(refused above {PARALLEL_MAX_TOTAL_WORKERS} without --allow-many-workers)"
     )
+
+
+def budget_lowered_cap(args: argparse.Namespace) -> dict:
+    """``describe_parallel_workers``' keywords for ``args``: the cap before the
+    vCPU budget and the budget, when the budget set the cap; else none."""
+    cap = getattr(args, "worker_cap", None)
+    if cap is None or cap.source != CAP_FROM_BUDGET:
+        return {}
+    return {"lowered_from": getattr(args, "pre_budget_max_num_workers", None),
+            "vcpu_budget": args.vcpu_budget}
 
 
 def check_total_workers(*, in_flight: int, max_num_workers: int, allow: bool) -> None:
@@ -2337,7 +2365,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help=f"With {MODE_PARALLEL} only: allow the slices in flight together to ask "
                         f"for more than {PARALLEL_MAX_TOTAL_WORKERS} Dataflow workers (slices in "
                         f"flight x --max-num-workers). Refused without it: world-fishing-827 "
-                        f"shares its regional Dataflow quota with production.")
+                        f"shares its regional Dataflow quota with production. It does not lift "
+                        f"the vCPU budget (--vcpu-budget, default "
+                        f"{dit_workflow.DEFAULT_VCPU_BUDGET}): without an explicit "
+                        f"--max-num-workers the budget then lowers each slice's cap so the "
+                        f"slices fit in it (e.g. 40 slices of 4 vCPU per worker: 2 workers "
+                        f"each), and the plan log says so. Pass --vcpu-budget or "
+                        f"--max-num-workers to change that.")
     p.add_argument("--dry-run", action="store_true",
                    help="Print the configuration and every variant's jobs, then stop. Nothing "
                         "is resolved, pinned, built, submitted or compared; the pipeline commit "
@@ -2472,12 +2506,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         raise SystemExit(f"--pin-expiration-days must be >= 1; got {args.pin_expiration_days}")
     # The parallel slices' bound is checked on the cap before the vCPU budget
     # (flag > ceiling env var > default), as it was before the budget existed;
-    # see dit.workflow.resolve_max_num_workers.
+    # see dit.workflow.resolve_max_num_workers. The plan log names it when the
+    # budget then lowers the cap (describe_parallel_workers).
+    args.pre_budget_max_num_workers = worker_cap(
+        args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS).workers
     if args.parallel_slices:
         check_total_workers(
             in_flight=slices_in_flight(args.parallel_slices, args.max_concurrent_slices),
-            max_num_workers=worker_cap(
-                args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS).workers,
+            max_num_workers=args.pre_budget_max_num_workers,
             allow=args.allow_many_workers,
         )
     elif args.allow_many_workers:
@@ -2929,7 +2965,7 @@ def describe_plan(args: argparse.Namespace) -> list[str]:
             f"slices ({args.slices or DEFAULT_SLICES}): {dit_slices.describe(args.parallel_slices)}",
             describe_parallel_workers(
                 slices_in_flight(args.parallel_slices, args.max_concurrent_slices),
-                args.max_num_workers,
+                args.max_num_workers, **budget_lowered_cap(args),
             ),
         ]
     return lines
@@ -3092,7 +3128,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     dit_slices.describe(args.parallel_slices))
         logger.info("%s %s", MODE_PARALLEL, describe_parallel_workers(
             slices_in_flight(args.parallel_slices, args.max_concurrent_slices),
-            args.max_num_workers,
+            args.max_num_workers, **budget_lowered_cap(args),
         ))
     parallel_failure: Optional[ParallelSlicesFailed] = None
 

@@ -360,11 +360,12 @@ def test_the_default_plan_runs_side_by_side_and_raises_no_timeout_warning() -> N
 
 def test_no_parallel_on_the_default_window_raises_no_timeout_warning() -> None:
     """One variant after the other, each job gets the whole budget, 100
-    workers: about 1.8 h, no warning."""
+    workers (400 vCPU), estimated as if at 100 vCPU (ESTIMATE_MAX_VCPUS):
+    about 4.2 h, no warning."""
     args = mod.parse_args(["--no-parallel"])
     plans = mod._plans(args)
     assert args.max_num_workers == 100
-    assert 1.7 < mod.estimate_plan_hours(args, plans) < 1.9
+    assert 4.0 < mod.estimate_plan_hours(args, plans) < 4.4
     assert mod.plan_warnings(args, plans) == []
 
 

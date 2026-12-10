@@ -363,6 +363,76 @@ def test_pipe_segment_refuses_a_machine_type_without_a_count_unless_the_cap_is_g
     assert any(w.startswith("vCPU budget: not checked") for w in warnings)
 
 
+def test_a_cap_from_the_budget_does_not_refuse_an_unreadable_type_without_a_dataflow_job():
+    """No job runs on Dataflow: no budget cap is derived (the cap is the
+    ceiling, else unset), and a warning says why."""
+    plan = worker_cap_from_budget(None, vcpu_budget=None, jobs_at_once=0,
+                                  machine_type="e2-medium", environ={})
+    assert plan.cap == WorkerCap(None, CAP_FROM_DEFAULT)
+    assert plan.budget_cap is None and plan.vcpus_per_worker is None
+    warning = vcpu_budget_warning(plan)
+    assert warning.startswith("vCPU budget: not applied: ")
+    assert "e2-medium" in warning and "No job runs on Dataflow" in warning
+    ceiling = worker_cap_from_budget(None, vcpu_budget=None, jobs_at_once=0,
+                                     machine_type="e2-medium",
+                                     environ={MAX_NUM_WORKERS_CEILING_ENV: "8"})
+    assert ceiling.cap == WorkerCap(8, CAP_FROM_CEILING)
+
+
+_LOCAL_ONLY = ["--modes", "4_daily", "--start", "2026-06-01", "--end", "2026-06-03",
+               "--tail-days", "1", "--direct-runner-max-days", "1"]
+
+
+@pytest.mark.parametrize("cli", [["--runner", "docker"], _LOCAL_ONLY])
+def test_pipe_segment_takes_an_unreadable_type_when_no_job_runs_on_dataflow(cli):
+    """--runner docker, or every job on DirectRunner: nothing to refuse; the
+    plan warns that the budget was not applied and the cap stays unset."""
+    args = segment_modes.parse_args(["--worker-machine-type", "e2-medium", *cli])
+    plans = segment_modes._plans(args)
+    assert segment_modes.dataflow_jobs_at_once(args, plans) == 0
+    assert args.max_num_workers is None
+    assert any(w.startswith("vCPU budget: not applied")
+               for w in segment_modes.plan_warnings(args, plans))
+    assert "each job capped at unset" in segment_modes.describe_peak_workers(args, plans)
+    # One job left on Dataflow is refused again.
+    with pytest.raises(SystemExit, match="--max-num-workers N"):
+        segment_modes.parse_args(["--worker-machine-type", "e2-medium",
+                                  "--modes", "1_bf,4_daily", *_LOCAL_ONLY[2:]])
+
+
+def test_pipe_segment_dry_run_follows_the_same_rule(monkeypatch):
+    """--dry-run parses as the real run does: refused with a Dataflow job,
+    planned without one."""
+    seen = []
+    monkeypatch.setattr(segment_modes, "_dry_run",
+                        lambda args, repo_dir: seen.append(args) or 0)
+    assert segment_modes.main(["--dry-run", "--runner", "docker",
+                               "--worker-machine-type", "e2-medium"]) == 0
+    assert seen and seen[0].max_num_workers is None
+    with pytest.raises(SystemExit, match="--max-num-workers N"):
+        segment_modes.main(["--dry-run", "--worker-machine-type", "e2-medium"])
+
+
+def test_pipe_segment_estimate_counts_at_most_100_vcpu_per_job():
+    """A job above 100 vCPU is estimated as if at 100 (ESTIMATE_MAX_VCPUS), so
+    a large cap cannot drive the estimate to the fixed 6 minutes and silence
+    the timeout warning."""
+    assert segment_modes.ESTIMATE_MAX_VCPUS == 100
+    at_100 = segment_modes.estimate_job_minutes("dataflow", 457, 100)
+    assert segment_modes.estimate_job_minutes("dataflow", 457, 400) == pytest.approx(at_100)
+    assert segment_modes.estimate_job_minutes("dataflow", 457, 4000) == pytest.approx(at_100)
+    assert at_100 == pytest.approx(6.0 + 0.65 * 457 * 0.16)
+    assert segment_modes.estimate_job_minutes("dataflow", 457, 50) > at_100
+    default = segment_modes.parse_args([])
+    huge = segment_modes.parse_args(["--max-num-workers", "1000"])
+    assert segment_modes.estimate_plan_hours(huge, segment_modes._plans(huge)) == pytest.approx(
+        segment_modes.estimate_plan_hours(default, segment_modes._plans(default)))
+    # 4_daily alone still warns about the timeout with a huge cap.
+    daily = segment_modes.parse_args(["--modes", "4_daily", "--max-num-workers", "1000"])
+    assert any("timeout" in w for w in segment_modes.plan_warnings(
+        daily, segment_modes._plans(daily)))
+
+
 def test_pipe_segment_warns_when_an_explicit_cap_exceeds_the_budget():
     args = segment_modes.parse_args(["--max-num-workers", "50"])
     (warning,) = segment_modes.plan_warnings(args, segment_modes._plans(args))
@@ -520,6 +590,49 @@ def test_port_visits_keeps_its_refusal_before_the_budget():
     assert "up to 496 vCPU" in vcpu_budget_warning(explicit.vcpu_budget_plan)
 
 
+_PARALLEL_40_DAYS = [*_PARALLEL_JANUARY[:-4], "--start", "2020-01-01", "--end", "2020-02-09",
+                     "--allow-many-workers"]
+
+
+def test_port_visits_says_when_the_budget_lowers_a_slices_cap():
+    """40 day slices with --allow-many-workers and no explicit cap: the budget
+    lowers each slice from 4 to 2 workers (400 // (40 x 4)). Kept (the owner's
+    call), but the plan line says so and that --allow-many-workers does not
+    lift the budget."""
+    args = port_visits.parse_args(_PARALLEL_40_DAYS)
+    assert args.worker_cap == WorkerCap(2, CAP_FROM_BUDGET)
+    assert args.pre_budget_max_num_workers == 4
+    line = port_visits.describe_parallel_workers(
+        40, args.max_num_workers, **port_visits.budget_lowered_cap(args))
+    assert line == (
+        "workers: 40 slice(s) in flight x 2 worker(s) per slice (the vCPU budget of 400 "
+        "lowered the cap from 4; --allow-many-workers does not lift the budget: pass "
+        "--vcpu-budget or --max-num-workers to change it) = up to 80 at once (refused "
+        "above 100 without --allow-many-workers)"
+    )
+    args.run_id, args.commit_sha, args.worker_image_tag, args.launched_by = "r", "c", "t", "u"
+    assert line in port_visits.describe_plan(args)
+    # An explicit cap is not lowered, and the line is the one of before.
+    explicit = port_visits.parse_args([*_PARALLEL_40_DAYS, "--max-num-workers", "4"])
+    assert port_visits.budget_lowered_cap(explicit) == {}
+    assert port_visits.describe_parallel_workers(
+        40, explicit.max_num_workers, **port_visits.budget_lowered_cap(explicit),
+    ).startswith("workers: 40 slice(s) in flight x --max-num-workers 4 = up to 160")
+
+
+def test_port_visits_allow_many_workers_help_names_the_budget():
+    parser_help = " ".join(_help_text(port_visits.parse_args).split())
+    assert "It does not lift the vCPU budget" in parser_help
+    assert "Pass --vcpu-budget or --max-num-workers to change that." in parser_help
+
+
+def _help_text(parse) -> str:
+    out = io.StringIO()
+    with patch("sys.stdout", out), pytest.raises(SystemExit):
+        parse(["--help"])
+    return out.getvalue()
+
+
 @pytest.mark.parametrize("cli, jobs", [
     ([], 1),
     (["--parallel"], 3),                                           # the default modes
@@ -579,6 +692,50 @@ def test_cross_version_resolves_each_bindings_share(cli, env, share, monkeypatch
     args, extras = cross_version.parse_args(["--experiment-id", "exp", *cli])
     assert args.vcpu_budget_share == share
     assert "--vcpu-budget" not in extras
+
+
+_TWO_BINDINGS = ["--binding", "before=main", "--binding", "after=dev"]
+
+
+@pytest.mark.parametrize("cli, extras, total", [
+    # Two bindings side by side at an explicit 100 workers of 4 vCPU: 800.
+    (_TWO_BINDINGS, ["--max-num-workers", "100"], 800),
+    (_TWO_BINDINGS, ["--max-num-workers=100"], 800),
+    # Three modes each with --parallel, 30 workers: 2 x 3 x 30 x 4 = 720.
+    (_TWO_BINDINGS, ["--max-num-workers", "30", "--parallel"], 720),
+    # A production baseline's one binding at 100 workers: 400, the budget.
+    (["--binding", "pr=main"], ["--max-num-workers", "100"], None),
+    # One binding at a time.
+    ([*_TWO_BINDINGS, "--sequential-bindings"], ["--max-num-workers", "100"], None),
+    # No explicit cap: each binding's share bounds it.
+    (_TWO_BINDINGS, [], None),
+    # DirectRunner: no Dataflow job.
+    (_TWO_BINDINGS, ["--max-num-workers", "100", "--runner", "docker"], None),
+    # 2 x 50 x 4 = 400: not above the budget.
+    (_TWO_BINDINGS, ["--max-num-workers", "50"], None),
+])
+def test_cross_version_warns_when_the_bindings_exceed_the_whole_budget(cli, extras, total):
+    args, parsed_extras = cross_version.parse_args(["--experiment-id", "exp", *cli, *extras])
+    assert parsed_extras == extras
+    warning = cross_version.bindings_budget_warning(args, parsed_extras)
+    if total is None:
+        assert warning is None
+    else:
+        assert warning.startswith("vCPU budget exceeded across bindings: ")
+        assert f"up to {total} vCPU, above the budget of 400" in warning
+        assert "--sequential-bindings" in warning
+
+
+def test_cross_version_logs_the_whole_budget_warning_once(monkeypatch, caplog):
+    """The warning comes from the wrapper's run log; nothing is refused."""
+    monkeypatch.setattr(cross_version, "_verify_refs", lambda *a: (_ for _ in ()).throw(
+        SystemExit("stop after the configuration log")))
+    caplog.set_level(logging.WARNING)
+    with pytest.raises(SystemExit, match="stop after the configuration log"):
+        cross_version.main(["--experiment-id", "exp", *_TWO_BINDINGS,
+                            "--max-num-workers", "100"])
+    assert len([m for m in caplog.messages
+                if m.startswith("vCPU budget exceeded across bindings")]) == 1
 
 
 def test_cross_version_fails_fast_on_a_bad_budget_env_var(monkeypatch):

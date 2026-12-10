@@ -43,10 +43,13 @@ replaces, a fixed 4, was sized for the 2020 cohort: on the staging datalake
 every worker at 98 to 100 % CPU, evenly spread, with about 4 of 16 GiB of
 memory in use (Cloud Build 71f1a1fb, 2026-12-10). By the rough estimate below
 (``estimate_plan_hours``, which scales each job's per-day time with its
-vCPUs), the default run on the default window takes about 1.2 hours side by
-side and about 1.8 one after the other; at the old cap of 4 it was about 5.4
-and 21. A cap is a ceiling: Dataflow's autoscaler decides how many workers a
-job starts.
+vCPUs, counting at most 100 vCPU per job), the default run on the default
+window takes about 1.2 hours side by side and about 4.2 one after the other.
+A cap is a ceiling: Dataflow's autoscaler decides how many workers a job
+starts. With a machine type whose name states no vCPU count, the run is
+refused unless ``--max-num-workers`` is given, or no job runs on Dataflow
+(``--runner docker``, or every job on DirectRunner): then no cap is derived
+and the plan warns.
 
 The first failure stops the run: every variant checks the run's stop request
 (``dit.runstate``) before each job, the failed variant sets it, and the others
@@ -447,9 +450,9 @@ COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
 #: Whether the variants run side by side (``--parallel``, the default since
 #: 2026-12-10) or one after the other (``--no-parallel``). On the staging
 #: datalake's default window the default run takes about 1.2 hours side by side
-#: (25 workers per job) and about 1.8 one after the other (100 workers per job)
-#: by the rough estimate (``estimate_plan_hours``); with the old cap of 4 it was
-#: about 5.4 and 21. The jobs of one variant always run in order.
+#: (25 workers per job) and about 4.2 one after the other (100 workers per job,
+#: estimated as if at 100 vCPU) by the rough estimate (``estimate_plan_hours``).
+#: The jobs of one variant always run in order.
 DEFAULT_PARALLEL = True
 
 #: Worker sizing, mirroring production's segment task (owner rule,
@@ -685,6 +688,14 @@ ESTIMATE_MINUTES_PER_DAY = 0.65
 #: autoscaling take their share.
 ESTIMATE_REFERENCE_VCPUS = 16
 
+#: The most vCPUs per job the scaling counts: 100, the default run's 25
+#: workers of e2-standard-4, the largest job size the estimate is meant for. A
+#: job above it (a large explicit cap, or --no-parallel's 100 workers) is
+#: estimated as if at 100 vCPU: no run has measured a speed-up beyond that,
+#: and without a floor a large cap would drive the estimate to the fixed 6
+#: minutes and silence the timeout warning.
+ESTIMATE_MAX_VCPUS = 100
+
 #: Cloud Build's timeout for a DIT run (``cloudbuild-dit.yaml``, 86400 s).
 CLOUD_BUILD_TIMEOUT_HOURS = 24
 #: The plan warns when its rough duration reaches this share of the timeout.
@@ -697,11 +708,13 @@ LARGE_VARIANT_JOBS = 100
 def estimate_job_minutes(runner: str, days: int, job_vcpus: int | None = None) -> float:
     """Rough minutes of one job of ``days`` days on ``runner``. On Dataflow
     with ``job_vcpus`` (the job's cap x vCPUs per worker) the per-day part
-    scales with ``ESTIMATE_REFERENCE_VCPUS / job_vcpus``; without it, it is the
-    measured one. Pure."""
+    scales with ``ESTIMATE_REFERENCE_VCPUS / min(job_vcpus,
+    ESTIMATE_MAX_VCPUS)``; without it, it is the measured one. Pure."""
     if runner == "docker":
         return ESTIMATE_DIRECT_JOB_MINUTES + ESTIMATE_MINUTES_PER_DAY * days
-    scale = ESTIMATE_REFERENCE_VCPUS / job_vcpus if job_vcpus else 1.0
+    scale = (
+        ESTIMATE_REFERENCE_VCPUS / min(job_vcpus, ESTIMATE_MAX_VCPUS) if job_vcpus else 1.0
+    )
     return ESTIMATE_DATAFLOW_JOB_MINUTES + ESTIMATE_MINUTES_PER_DAY * days * scale
 
 
@@ -773,8 +786,9 @@ def describe_peak_workers(
     peak = peak_dataflow_workers(args, plans)
     how = "one job per variant side by side" if args.parallel else "one job at a time"
     cap = args.worker_cap
+    shown = "unset" if cap.workers is None else cap.workers
     line = (f"Dataflow workers at once: up to {peak} ({how}, each job capped at "
-            f"{cap.workers}, {_CAP_ORIGINS.get(cap.source, cap.source)})")
+            f"{shown}, {_CAP_ORIGINS.get(cap.source, cap.source)})")
     machine = args.worker_sizings[STEP].machine_type
     try:
         vcpus = machine_vcpus(machine)
@@ -1629,7 +1643,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         "variant fails, the others finish their current job and submit no "
                         "further one; every variant's outcome is reported, the run exits "
                         "non-zero and nothing is compared. On the default window the default "
-                        "run takes about 1.2 h side by side and about 1.8 h one after the "
+                        "run takes about 1.2 h side by side and about 4.2 h one after the "
                         "other (a rough estimate, with the caps the default budget gives).")
     p.add_argument("--dry-run", action="store_true",
                    help="Report the pin estimate (a BigQuery dry run, checked against "
