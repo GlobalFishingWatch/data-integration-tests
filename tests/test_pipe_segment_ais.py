@@ -347,19 +347,32 @@ def test_bad_windows_fail_at_parse_time(cli, message) -> None:
 
 def test_the_default_plan_runs_side_by_side_and_raises_no_timeout_warning() -> None:
     """The default since 2026-12-10: the variants side by side, so the longest
-    variant counts, about 5.4 h by the rough estimate on the default window,
-    and no warning."""
+    variant counts; each job capped at 25 by the vCPU budget, about 1.2 h by
+    the rough estimate on the default window (about 5.4 h at the old cap of
+    4), and no warning."""
     args = mod.parse_args([])
     plans = mod._plans(args)
     assert args.parallel is True
-    assert 5 < mod.estimate_plan_hours(args, plans) < 6
+    assert args.max_num_workers == 25
+    assert 1.1 < mod.estimate_plan_hours(args, plans) < 1.3
     assert mod.plan_warnings(args, plans) == []
 
 
-def test_no_parallel_on_the_default_window_warns_that_it_could_approach_the_timeout() -> None:
-    """The four full-window jobs one variant after the other: about 21 h, so
-    the plan warns and names dropping --no-parallel first."""
+def test_no_parallel_on_the_default_window_raises_no_timeout_warning() -> None:
+    """One variant after the other, each job gets the whole budget, 100
+    workers: about 1.8 h, no warning."""
     args = mod.parse_args(["--no-parallel"])
+    plans = mod._plans(args)
+    assert args.max_num_workers == 100
+    assert 1.7 < mod.estimate_plan_hours(args, plans) < 1.9
+    assert mod.plan_warnings(args, plans) == []
+
+
+def test_no_parallel_at_the_old_cap_warns_that_it_could_approach_the_timeout() -> None:
+    """The four full-window jobs one variant after the other at an explicit cap
+    of 4 (the default until 2026-12-10): about 21 h, so the plan warns and
+    names dropping --no-parallel first."""
+    args = mod.parse_args(["--no-parallel", "--max-num-workers", "4"])
     plans = mod._plans(args)
     assert 20 < mod.estimate_plan_hours(args, plans) < 22
     (warning,) = mod.plan_warnings(args, plans)
@@ -373,56 +386,64 @@ def test_4_daily_over_the_default_window_warns_about_its_job_count() -> None:
     warnings = mod.plan_warnings(args, mod._plans(args))
     assert ("variant 4_daily:incremental has 457 jobs (4_daily over the window's 457 days): "
             "narrow the window with --start/--end, or leave 4_daily out of --modes") in warnings
-    # 457 jobs of about 6.65 minutes: about 51 h even alone. Side by side does
-    # not help, so the fixes name the window and the modes only.
+    # 457 jobs of about 6 minutes (worker start and stop; a day of work on 100
+    # workers takes seconds): about 46 h even alone. Side by side and more
+    # workers do not help, so the fixes name the window and the modes only.
     (timeout,) = [w for w in warnings if "timeout" in w]
-    assert "about 51 h with the variants side by side (the default)" in timeout
+    assert "about 46 h with the variants side by side (the default)" in timeout
     assert timeout.endswith(
         "narrow the window with --start/--end, or select fewer variants with --modes")
 
 
 def test_peak_dataflow_workers_is_the_cap_times_the_variants_side_by_side() -> None:
-    """The default run: four variants side by side, each job capped at 4: up to
-    16 workers at once; one after the other, 4."""
+    """The default run: four variants side by side, each job capped at 25 by
+    the vCPU budget: up to 100 workers at once; one after the other, one job
+    of 100."""
     args = mod.parse_args([])
-    assert mod.peak_dataflow_workers(args, mod._plans(args)) == 16
+    assert mod.peak_dataflow_workers(args, mod._plans(args)) == 100
     seq = mod.parse_args(["--no-parallel"])
-    assert mod.peak_dataflow_workers(seq, mod._plans(seq)) == 4
+    assert mod.peak_dataflow_workers(seq, mod._plans(seq)) == 100
     capped = mod.parse_args(["--max-num-workers", "2"])
     assert mod.peak_dataflow_workers(capped, mod._plans(capped)) == 8
     # A variant whose jobs all run on DirectRunner holds no workers: with
-    # --direct-runner-max-days 1 on a three-day window, 4_daily's jobs are local.
+    # --direct-runner-max-days 1 on a three-day window, 4_daily's jobs are
+    # local, so one variant holds a Dataflow job and gets the whole budget.
     local = mod.parse_args(["--modes", "1_bf:full-history,4_daily", "--start", "2026-06-01",
                             "--end", "2026-06-03", "--tail-days", "1",
                             "--direct-runner-max-days", "1"])
-    assert mod.peak_dataflow_workers(local, mod._plans(local)) == 4
+    assert mod.dataflow_jobs_at_once(local, mod._plans(local)) == 1
+    assert mod.peak_dataflow_workers(local, mod._plans(local)) == 100
     docker = mod.parse_args(["--runner", "docker"])
+    assert mod.dataflow_jobs_at_once(docker, mod._plans(docker)) == 0
     assert mod.peak_dataflow_workers(docker, mod._plans(docker)) == 0
 
 
-@pytest.mark.parametrize(("machine", "vcpus"), [
-    ("e2-standard-4", 4), ("e2-highmem-4", 4), ("n2-highcpu-16", 16),
-    ("e2-custom-4-10496", 4), ("e2-medium", None), ("", None), (None, None),
-])
-def test_machine_vcpus_reads_the_machine_types_name(machine, vcpus) -> None:
-    assert mod.machine_vcpus(machine) == vcpus
+def test_machine_vcpus_is_the_librarys() -> None:
+    """Moved to dit.workflow on 2026-12-10 (tests/test_vcpu_budget.py has the
+    table); it raises for a name that states no vCPU count."""
+    assert mod.machine_vcpus is dit_workflow.machine_vcpus
+    assert mod.machine_vcpus("e2-standard-4") == 4
+    with pytest.raises(ValueError, match="e2-medium"):
+        mod.machine_vcpus("e2-medium")
 
 
-def test_the_peak_workers_line_states_their_vcpus() -> None:
-    """e2-standard-4 (production's segment task): the default run's 16 workers
-    are 64 vCPU; the PR #227 test with the base, six variants, 24 workers and
-    96 vCPU."""
+def test_the_peak_workers_line_states_their_vcpus_and_the_budget() -> None:
+    """e2-standard-4 (production's segment task): the default run's 100
+    workers are 400 vCPU, the whole budget; the PR #227 test with the base,
+    six variants of 16 workers, 96 workers and 384 vCPU."""
     args = mod.parse_args([])
     assert mod.describe_peak_workers(args, mod._plans(args)) == (
-        "Dataflow workers at once: up to 16 (one job per variant side by side, each job "
-        "capped at 4); e2-standard-4: up to 64 vCPU")
+        "Dataflow workers at once: up to 100 (one job per variant side by side, each job "
+        "capped at 25, from the vCPU budget); e2-standard-4: up to 400 vCPU of a budget "
+        "of 400")
     pr227 = mod.parse_args(["--modes", f"1_bf:full-history@base,{PR227_MODES}",
                             "--base-image", V503, *NEWER_IMAGES])
     assert mod.describe_peak_workers(pr227, mod._plans(pr227)).endswith(
-        "up to 24 (one job per variant side by side, each job capped at 4); "
-        "e2-standard-4: up to 96 vCPU")
-    odd = mod.parse_args(["--worker-machine-type", "e2-medium"])
-    assert mod.describe_peak_workers(odd, mod._plans(odd)).endswith("each job capped at 4)")
+        "up to 96 (one job per variant side by side, each job capped at 16, from the "
+        "vCPU budget); e2-standard-4: up to 384 vCPU of a budget of 400")
+    odd = mod.parse_args(["--worker-machine-type", "e2-medium", "--max-num-workers", "4"])
+    assert mod.describe_peak_workers(odd, mod._plans(odd)).endswith(
+        "each job capped at 4, from --max-num-workers)")
 
 
 def test_the_2020_cohorts_plans_raise_no_size_warning() -> None:
@@ -441,20 +462,21 @@ def test_the_plan_log_states_the_window_the_jobs_per_variant_and_the_warnings(ca
     assert "jobs per variant: 1_bf:incremental 1, 4_daily:incremental 457" in log
     assert "rough duration of the jobs: about" in log
     assert "with the variants side by side (the default)" in log
-    assert ("Dataflow workers at once: up to 8 (one job per variant side by side, each job "
-            "capped at 4); e2-standard-4: up to 32 vCPU") in log
+    assert ("Dataflow workers at once: up to 100 (one job per variant side by side, each "
+            "job capped at 50, from the vCPU budget); e2-standard-4: up to 400 vCPU of a "
+            "budget of 400") in log
     assert "plan size: variant 4_daily:incremental has 457 jobs" in log
 
 
 def test_the_plan_log_of_a_sequential_run_says_so(caplog) -> None:
-    args = mod.parse_args(["--experiment-id", "exp", "--no-parallel"])
+    args = mod.parse_args(["--experiment-id", "exp", "--no-parallel", "--max-num-workers", "4"])
     args.commit_sha = "abc1234"
     with caplog.at_level("INFO"):
         mod.log_plan(args, "exp_abc1234_aabbcc")
     log = "\n".join(r.getMessage() for r in caplog.records)
     assert "about 20.8 h with the variants one after the other (--no-parallel)" in log
-    assert ("Dataflow workers at once: up to 4 (one job at a time, each job capped at 4); "
-            "e2-standard-4: up to 16 vCPU") in log
+    assert ("Dataflow workers at once: up to 4 (one job at a time, each job capped at 4, "
+            "from --max-num-workers); e2-standard-4: up to 16 vCPU of a budget of 400") in log
     assert "plan size: the plan's rough duration" in log
 
 
@@ -560,7 +582,8 @@ def test_a_full_history_dataflow_job_argv_is_pinned() -> None:
         f"--staging_location=gs://{imk.DEFAULT_DATAFLOW_TEMP_BUCKET}/dit/dataflow_staging",
         "--wait_for_job",
         "--region=us-central1",
-        "--max_num_workers=4",
+        # From the vCPU budget: 400 // (one variant selected x 4 vCPU).
+        "--max_num_workers=100",
         "--worker_machine_type=e2-standard-4",
         "--disk_size_gb=50",
         "--no_use_public_ips",
@@ -1657,4 +1680,5 @@ def test_the_staging_run_keeps_productions_sizing_and_says_so(caplog) -> None:
     assert any(r.getMessage().startswith("cost hint") for r in caplog.records)
 
     assert mod.STEP_WORKER_SIZING == {"segment": imk.STEP_WORKER_SIZING["segment"]}
-    assert mod.DEFAULT_MAX_NUM_WORKERS == 4
+    # No fixed cap since 2026-12-10: it comes from the vCPU budget.
+    assert not hasattr(mod, "DEFAULT_MAX_NUM_WORKERS")

@@ -174,7 +174,7 @@ make dit-cloud PROJECTS="$SRC" PIPELINE=encounters_pipeline REF=v4.4.0 \
     ARGS="--experiment-id enc_datalake --max-num-workers 10 --parallel"
 ```
 
-`--max-num-workers 10 --parallel` stays the recommended choice: it is what passed (`c6deaf47`, about 66 minutes), and it holds the run to 30 workers at once (three modes side by side, each job capped at 10). Without `--max-num-workers` each job may scale to production's cap of 50, so up to 150 workers at once in `world-fishing-827`, whose regional Dataflow quota production shares. Without `--parallel` the modes run one after the other and the run takes longer. For June 2026, add `--start 2026-06-01 --end 2026-06-30`; for the 2020 cohort, `--cohort staging-2020`.
+`--max-num-workers 10 --parallel` stays the recommended choice: it is what passed (`c6deaf47`, about 66 minutes), and it holds the run to 30 workers at once (three modes side by side, each job capped at 10). Without `--max-num-workers`, the run's vCPU budget (400 by default, since 2026-12-10; [`docs/framework.md`](../../docs/framework.md) § 8) lowers each job's cap from production's 50 to 33 when the three modes run side by side, so up to 99 workers (396 vCPU on e2-highmem-4) at once in `world-fishing-827`, whose regional quota production shares; before the budget it was up to 150 workers (600 vCPU). Without `--parallel` the modes run one after the other and the run takes longer. For June 2026, add `--start 2026-06-01 --end 2026-06-30`; for the 2020 cohort, `--cohort staging-2020`.
 
 **Cost estimate.** 18 Dataflow jobs either way (9 per step: `1_bf` 1, `2_bfd` 4, `3_bftruncate` 4).
 

@@ -41,13 +41,15 @@ from dit.workflow import (
     add_max_num_workers_arg,
     add_modes_arg,
     add_no_cache_arg,
+    add_vcpu_budget_arg,
     add_worker_sizing_args,
     log_production_sizing_hint,
+    log_vcpu_budget,
     log_worker_caps,
     log_worker_sizings,
     parse_modes,
     resolve_run_context,
-    worker_cap,
+    worker_cap_within_budget,
     worker_sizing_from_args,
 )
 
@@ -155,6 +157,14 @@ DEFAULT_MAX_NUM_WORKERS = 50
 MAX_NUM_WORKERS_HELP_DETAIL = (
     "The default matches production's daily raw-gaps task, and replaces "
     "gfw-common's own default of 100."
+)
+#: The vCPU budget is a ceiling only here (dit.workflow, section a3b). Both
+#: default sizings have 2 vCPU per worker, so a job at the default cap uses up
+#: to 100 vCPU; the budget of 400 lowers it only past four jobs at once.
+#: Shared with outage_recovery.py.
+VCPU_BUDGET_HELP_DETAIL = (
+    "Here it only lowers the default cap when the run's jobs at once would exceed it: "
+    "a job at the default cap uses up to 100 vCPU (50 workers of 2 vCPU)."
 )
 
 # Worker IPs. Every DIT Dataflow job runs with private worker IPs
@@ -458,6 +468,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     add_max_num_workers_arg(
         p, default=DEFAULT_MAX_NUM_WORKERS, help_detail=MAX_NUM_WORKERS_HELP_DETAIL,
     )
+    add_vcpu_budget_arg(p, help_detail=VCPU_BUDGET_HELP_DETAIL)
     add_worker_sizing_args(p, defaults=STEP_WORKER_SIZING)
     # --bq-temp-dataset is workflow-local; not part of add_infra_args.
     p.add_argument("--bq-temp-dataset", default=DEFAULT_BQ_TEMP_DATASET)
@@ -496,13 +507,43 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             f'{MODE_BF}, so {MODE_BF} must be in --modes '
             f'(got {",".join(args.modes)}).'
         )
-    # Flag > ceiling env var > default; see dit.workflow.resolve_max_num_workers.
-    args.worker_cap = worker_cap(args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS)
-    args.max_num_workers = args.worker_cap.workers
     # The explicit sizing flags only; each job resolves its default by its
     # length (raw_gaps.sizing_for_job), field by field.
     args.cli_worker_sizing = worker_sizing_from_args(args)
+    # Flag > min(default, ceiling env var, the vCPU budget's per-job cap); see
+    # dit.workflow.worker_cap_within_budget. The budget only lowers the cap.
+    args.vcpu_budget_plan = worker_cap_within_budget(
+        args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS,
+        vcpu_budget=args.vcpu_budget, jobs_at_once=dataflow_jobs_at_once(args),
+        machine_types=run_machine_types(args.cli_worker_sizing),
+    )
+    args.vcpu_budget = args.vcpu_budget_plan.budget
+    args.worker_cap = args.vcpu_budget_plan.cap
+    args.max_num_workers = args.worker_cap.workers
     return args
+
+
+def dataflow_jobs_at_once(args: argparse.Namespace) -> int:
+    """The most Dataflow jobs a run holds at once, for the vCPU budget. Pure.
+
+    With ``--parallel``, one per selected mode, plus ``4_mutate_recover`` when
+    ``--enable-pipeline-4`` names its ssvids (with ``--auto-restrict`` it waits
+    for ``1_bf``); else one. None on the docker runner or with
+    ``--skip-pipelines``."""
+    if args.runner != "dataflow" or args.skip_pipelines:
+        return 0
+    if not args.parallel:
+        return 1
+    concurrent_mutate_recover = args.enable_pipeline_4 and any(
+        s.strip() for s in args.restricted_ssvids.split(",")
+    )
+    return len(args.modes) + int(concurrent_mutate_recover)
+
+
+def run_machine_types(cli: dit_workflow.WorkerSizing) -> list[str | None]:
+    """The machine types a run's jobs may get: the flag, else the daily or the
+    backfill sizing by job length (``raw_gaps.describe_default_sizings``)."""
+    return [s.machine_type for s in raw_gaps.describe_default_sizings(cli).values()]
 
 
 def _base_cfg(args: argparse.Namespace, *, labels: Sequence[str]) -> dict[str, Any]:
@@ -623,6 +664,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.info("experiment_id: %s, cohort: %s", args.experiment_id, args.cohort)
     logger.info("Run suffix: %s", suffix)
     log_worker_caps({"every job": args.worker_cap})
+    log_vcpu_budget({"every job": args.vcpu_budget_plan})
     log_worker_sizings(raw_gaps.describe_default_sizings(args.cli_worker_sizing))
     if args.runner == "dataflow":
         log_production_sizing_hint(

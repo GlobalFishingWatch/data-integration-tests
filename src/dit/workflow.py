@@ -7,8 +7,9 @@ same scaffolding around their pipeline-specific logic:
 * per-user infra knobs (DIT_* env-backed defaults + the argparse flags that
   override them), plus the Dataflow worker cap (``--max-num-workers`` over a
   per-workflow default, lowered by the ``DIT_MAX_NUM_WORKERS_CEILING`` env var),
-  private worker IPs, and the optional worker sizing (``--worker-machine-type``,
-  ``--disk-size-gb``);
+  the vCPU budget of a run (``--vcpu-budget``, ``DIT_VCPU_BUDGET``, default
+  400), private worker IPs, and the optional worker sizing
+  (``--worker-machine-type``, ``--disk-size-gb``);
 * the ``--experiment-id`` slug (validation, auto-default, argparse flag);
 * the ``main()`` preamble that resolves the committed pipeline ref, classifies
   it as reviewed/unreviewed, ensures a worker image exists, and stamps the
@@ -162,9 +163,13 @@ def add_infra_args(parser: argparse.ArgumentParser) -> None:
 #
 # The effective cap follows the usual override order, the more specific setting
 # winning (resolve_max_num_workers):
-#   1. --max-num-workers N on the command line, even above the ceiling;
-#   2. else min(default, DIT_MAX_NUM_WORKERS_CEILING) when that env var is set
-#      (a global ceiling: it can only lower a default, never raise one);
+#   1. --max-num-workers N on the command line, even above the ceiling and the
+#      vCPU budget;
+#   2. else the lowest of the default, DIT_MAX_NUM_WORKERS_CEILING (when that
+#      env var is set) and the per-job cap the run's vCPU budget allows
+#      (section a3b; when the workflow applies it). Both only lower a default,
+#      never raise one. A workflow with no default of its own (pipe-segment's
+#      mode equivalence) takes the lower of the ceiling and the budget's cap;
 #   3. else the workflow's (or the step's) default.
 
 MAX_NUM_WORKERS_FLAG = "--max-num-workers"
@@ -173,6 +178,7 @@ MAX_NUM_WORKERS_CEILING_ENV = "DIT_MAX_NUM_WORKERS_CEILING"
 #: Where an effective cap came from; logged once per run.
 CAP_FROM_CLI = "cli"
 CAP_FROM_CEILING = "ceiling"
+CAP_FROM_BUDGET = "budget"
 CAP_FROM_DEFAULT = "default"
 
 
@@ -221,35 +227,50 @@ def max_num_workers_ceiling(environ: Mapping[str, str] = os.environ) -> int | No
 
 
 def resolve_max_num_workers(
-    cli: int | None, ceiling: int | None, default: int | None,
+    cli: int | None, ceiling: int | None, default: int | None, budget: int | None = None,
 ) -> WorkerCap:
-    """The effective cap from the flag, the ceiling and the default. Pure.
+    """The effective cap from the flag, the ceiling, the default and the
+    budget's per-job cap. Pure.
 
-    The explicit flag wins outright, even above the ceiling. Otherwise the
-    ceiling lowers the default and never raises it; with no default of its
-    own (``None``), the ceiling is the cap. Otherwise the default applies.
-    Every workflow and pipe-segment step resolves through here, so none can
-    order the three differently.
+    The explicit flag wins outright, even above the ceiling and the budget.
+    Otherwise the ceiling and the budget's cap each lower the default and
+    never raise it; with no default of its own (``None``), the lower of the
+    two is the cap. On a tie the default is kept, then the ceiling. Otherwise
+    the default applies. Every workflow and pipe-segment step resolves through
+    here, so none can order them differently.
     """
     if cli is not None:
         return WorkerCap(cli, CAP_FROM_CLI)
-    if ceiling is not None and (default is None or ceiling < default):
-        return WorkerCap(ceiling, CAP_FROM_CEILING)
+    limits = [
+        (workers, source)
+        for workers, source in ((ceiling, CAP_FROM_CEILING), (budget, CAP_FROM_BUDGET))
+        if workers is not None
+    ]
+    # min keeps the first of equal values: the ceiling before the budget.
+    lowest = min(limits, key=lambda limit: limit[0], default=None)
+    if lowest is not None and (default is None or lowest[0] < default):
+        return WorkerCap(*lowest)
     return WorkerCap(default, CAP_FROM_DEFAULT)
 
 
 def worker_cap(
-    cli: int | None, *, default: int | None, environ: Mapping[str, str] = os.environ,
+    cli: int | None,
+    *,
+    default: int | None,
+    budget: int | None = None,
+    environ: Mapping[str, str] = os.environ,
 ) -> WorkerCap:
     """:func:`resolve_max_num_workers` with the ceiling read from ``environ``.
 
-    Workflows call it in ``parse_args`` on the parsed ``--max-num-workers``.
+    Workflows call it in ``parse_args`` on the parsed ``--max-num-workers``;
+    ``budget`` is the per-job cap of the run's vCPU budget (section a3b), or
+    ``None`` when the workflow does not apply one.
     """
-    return resolve_max_num_workers(cli, max_num_workers_ceiling(environ), default)
+    return resolve_max_num_workers(cli, max_num_workers_ceiling(environ), default, budget)
 
 
 def describe_worker_cap(cap: WorkerCap) -> str:
-    """E.g. ``"4 (default)"``, ``"10 (ceiling)"``, ``"30 (cli)"``."""
+    """E.g. ``"4 (default)"``, ``"10 (ceiling)"``, ``"25 (budget)"``, ``"30 (cli)"``."""
     shown = "unset" if cap.workers is None else str(cap.workers)
     return f"{shown} ({cap.source})"
 
@@ -267,25 +288,31 @@ def add_max_num_workers_arg(
     *,
     default: int | None,
     help_detail: str = "",
+    default_text: str | None = None,
 ) -> None:
     """Add ``--max-num-workers`` (the Dataflow autoscaling ceiling per job).
 
     The parsed value is ``None`` unless the flag is given, so that
     :func:`worker_cap` can tell an explicit value from the default; resolve it
-    with ``worker_cap(args.max_num_workers, default=...)`` and emit the result
-    with :func:`max_num_workers_options`. ``default`` is the workflow's cap,
-    shown in the help, or ``None`` when it has none of its own. ``help_detail``
-    says what the default is sized for, or what applies when it is ``None``.
+    with ``worker_cap(args.max_num_workers, default=...)`` (or the budget
+    helpers of section a3b) and emit the result with
+    :func:`max_num_workers_options`. ``default`` is the workflow's cap, shown
+    in the help, or ``None`` when it has none of its own. ``help_detail`` says
+    what the default is sized for, or what applies when it is ``None``.
+    ``default_text`` replaces the help's default clause, for a workflow whose
+    default is derived (pipe-segment's mode equivalence, from the budget).
     """
     shown = "unset" if default is None else str(default)
+    clause = default_text or (
+        f"Default: {shown}, lowered (never raised) to ${MAX_NUM_WORKERS_CEILING_ENV} "
+        f"when that is set, and to what the run's {VCPU_BUDGET_FLAG} allows per job."
+    )
     parser.add_argument(
         MAX_NUM_WORKERS_FLAG, type=max_num_workers_type, default=None,
         help=(
             f"Dataflow autoscaling ceiling per job (Beam's --max_num_workers). "
-            f"Default: {shown}, lowered (never raised) to "
-            f"${MAX_NUM_WORKERS_CEILING_ENV} when that is set. An explicit value "
-            f"wins over both. Dataflow runner only. It does not affect output, "
-            f"so it is not part of the cache key."
+            f"{clause} An explicit value wins over all of them. Dataflow runner only. "
+            f"It does not affect output, so it is not part of the cache key."
             + (f" {help_detail}" if help_detail else "")
         ),
     )
@@ -562,6 +589,282 @@ def long_job_memory_hint(
         f"Consider {WORKER_MACHINE_TYPE_FLAG} {suggested_machine_type}, production's "
         f"choice for longer jobs. Output does not depend on it."
     )
+
+
+# --------------------------------------------------------------------------
+# (a3b) vCPU budget of a run (owner decision, 2026-12-10)
+# --------------------------------------------------------------------------
+# A worker cap bounds one job. A run may hold several jobs at once (variants
+# side by side, modes with --parallel, bindings in parallel), so its total
+# use of the project's regional CPU quota is the cap times the jobs at once
+# times the vCPUs per worker. world-fishing-827 ("gfw-google", us-central1)
+# has a CPUS quota of 1,780; production's own use peaks near 1,650 vCPU
+# around 03:00 to 05:00 UTC (the daily DAGs) and is about 600 to 850 in the
+# day (Cloud Monitoring's quota metrics, read 2026-12-10). The budget is the
+# most vCPUs one DIT run's Dataflow jobs may use at once: --vcpu-budget N,
+# else $DIT_VCPU_BUDGET, else 400.
+#
+# Per job, the budget allows budget // (jobs at once x vCPUs per worker)
+# workers (budget_worker_cap). How a workflow uses it:
+#   * pipe-segment's mode equivalence derives its default cap from it
+#     (worker_cap_from_budget): 25 workers per job for the default run's four
+#     variants side by side on e2-standard-4, 100 with --no-parallel;
+#   * every other Dataflow workflow takes it as a ceiling only
+#     (worker_cap_within_budget): it lowers a default cap that would make the
+#     run exceed the budget and never raises one. Their default runs are under
+#     the budget, so their caps do not change.
+# An explicit --max-num-workers wins over the budget, as over the ceiling; a
+# run that then exceeds the budget logs a warning (vcpu_budget_warning) and
+# is never refused. Runner-only, like the cap: not part of any cache key.
+
+VCPU_BUDGET_FLAG = "--vcpu-budget"
+VCPU_BUDGET_ENV = "DIT_VCPU_BUDGET"
+DEFAULT_VCPU_BUDGET = 400
+
+#: Where a run's budget came from; logged once per run.
+BUDGET_FROM_CLI = "cli"
+BUDGET_FROM_ENV = "env"
+BUDGET_FROM_DEFAULT = "default"
+
+
+def vcpu_budget_type(value: str) -> int:
+    """argparse ``type`` for ``--vcpu-budget``: an integer of at least 1.
+    Raises ``SystemExit`` before any cloud call otherwise."""
+    return _positive_int(value, name=VCPU_BUDGET_FLAG)
+
+
+def vcpu_budget_from_env(environ: Mapping[str, str] = os.environ) -> int | None:
+    """The validated ``DIT_VCPU_BUDGET``, or ``None`` when unset or empty.
+
+    Read when a run parses its arguments (not at import), and validated like
+    the flag, so a bad value fails before any cloud call."""
+    raw = environ.get(VCPU_BUDGET_ENV, "").strip()
+    return _positive_int(raw, name=VCPU_BUDGET_ENV) if raw else None
+
+
+def resolve_vcpu_budget(
+    cli: int | None, environ: Mapping[str, str] = os.environ,
+) -> tuple[int, str]:
+    """``(budget, source)``: the flag, else ``DIT_VCPU_BUDGET``, else 400."""
+    if cli is not None:
+        return cli, BUDGET_FROM_CLI
+    from_env = vcpu_budget_from_env(environ)
+    if from_env is not None:
+        return from_env, BUDGET_FROM_ENV
+    return DEFAULT_VCPU_BUDGET, BUDGET_FROM_DEFAULT
+
+
+def add_vcpu_budget_arg(parser: argparse.ArgumentParser, *, help_detail: str = "") -> None:
+    """Add ``--vcpu-budget N`` (``None`` unless given). Resolve it with the
+    budget helpers below, which read ``DIT_VCPU_BUDGET`` when it is absent."""
+    parser.add_argument(
+        VCPU_BUDGET_FLAG, type=vcpu_budget_type, default=None, metavar="N",
+        help=(
+            f"Most vCPUs this run's Dataflow jobs may use at once, all jobs together "
+            f"(worker cap x jobs at once x vCPUs per worker). Default "
+            f"${VCPU_BUDGET_ENV}, else {DEFAULT_VCPU_BUDGET}. world-fishing-827 shares "
+            f"its regional CPU quota (1,780) with production, whose daily DAGs use up to "
+            f"about 1,650 vCPU around 03:00 to 05:00 UTC: avoid large runs then. An "
+            f"explicit {MAX_NUM_WORKERS_FLAG} wins over the budget (a run that then "
+            f"exceeds it logs a warning). Dataflow runner only; not part of the cache key."
+            + (f" {help_detail}" if help_detail else "")
+        ),
+    )
+
+
+#: A custom machine type: an optional series, ``custom``, the vCPUs and the
+#: memory in MB, optionally ``-ext`` (``e2-custom-4-10752``, ``custom-2-12288``,
+#: ``n2-custom-8-65536-ext``).
+_CUSTOM_MACHINE_RE = re.compile(r"^(?:[a-z][a-z0-9]*-)?custom-(\d+)-\d+(?:-ext)?$")
+#: A predefined machine type: series, class, vCPUs, optionally a suffix
+#: (``e2-standard-4``, ``n2-highmem-8``, ``c3-standard-4-lssd``).
+_PREDEFINED_MACHINE_RE = re.compile(r"^[a-z][a-z0-9]*-[a-z]+-(\d+)(?:-[a-z0-9]+)?$")
+
+
+def machine_vcpus(machine_type: str | None) -> int:
+    """vCPUs per worker of a Compute Engine machine type, read from its name. Pure.
+
+    ``e2-standard-4`` 4, ``e2-highmem-2`` 2, ``e2-custom-4-10752`` 4,
+    ``n2-standard-8`` 8, ``custom-2-12288`` 2. Raises ``ValueError`` for
+    ``None`` and for a name that states no vCPU count, such as the shared-core
+    ``e2-medium`` or a custom shared-core type (``e2-custom-medium-4096``):
+    the budget cannot be checked without one."""
+    name = (machine_type or "").strip()
+    match = _CUSTOM_MACHINE_RE.match(name) or _PREDEFINED_MACHINE_RE.match(name)
+    if not match or int(match.group(1)) < 1:
+        shown = "no machine type" if not name else f"machine type {name!r}"
+        raise ValueError(
+            f"the vCPUs per worker of {shown} cannot be read from its name (expected "
+            f"e.g. e2-standard-4 or e2-custom-4-10752)"
+        )
+    return int(match.group(1))
+
+
+def budget_worker_cap(budget: int, *, jobs_at_once: int, vcpus_per_worker: int) -> int:
+    """Workers per job that keep ``jobs_at_once`` concurrent jobs within
+    ``budget`` vCPUs: ``budget // (jobs_at_once x vcpus_per_worker)``, at least
+    1 (a budget too small even for one worker per job is reported by
+    :func:`vcpu_budget_warning`). Pure."""
+    if jobs_at_once < 1 or vcpus_per_worker < 1:
+        raise ValueError(
+            f"jobs_at_once and vcpus_per_worker must be >= 1; got {jobs_at_once} and "
+            f"{vcpus_per_worker}"
+        )
+    return max(1, budget // (jobs_at_once * vcpus_per_worker))
+
+
+@dataclass(frozen=True)
+class VcpuBudget:
+    """A run's vCPU budget, what it allows and the cap it led to.
+
+    ``jobs_at_once`` is the most Dataflow jobs the run holds at once (0: none,
+    then the budget does not apply). ``vcpus_per_worker`` is the largest vCPU
+    count among the run's machine types, ``None`` when one of them names none
+    (``unreadable`` then says why). ``budget_cap`` is the per-job cap the budget
+    allows (:func:`budget_worker_cap`), ``None`` when it could not be worked
+    out. ``cap`` is the effective cap."""
+
+    budget: int
+    budget_source: str
+    jobs_at_once: int
+    vcpus_per_worker: int | None
+    budget_cap: int | None
+    cap: WorkerCap
+    unreadable: str | None = None
+
+    @property
+    def peak_vcpus(self) -> int | None:
+        """The most vCPUs the run's jobs may use at once with the effective
+        cap, or ``None`` when that cannot be worked out."""
+        if self.cap.workers is None or self.vcpus_per_worker is None or not self.jobs_at_once:
+            return None
+        return self.cap.workers * self.jobs_at_once * self.vcpus_per_worker
+
+
+def _largest_vcpus(machine_types: Sequence[str | None]) -> tuple[int | None, str | None]:
+    """``(largest vCPUs, None)`` over ``machine_types``, or ``(None, reason)``
+    when one of them (or the list) names no vCPU count."""
+    try:
+        return max(machine_vcpus(m) for m in (list(machine_types) or [None])), None
+    except ValueError as exc:
+        return None, str(exc)
+
+
+def worker_cap_within_budget(
+    cli: int | None,
+    *,
+    default: int | None,
+    vcpu_budget: int | None,
+    jobs_at_once: int,
+    machine_types: Sequence[str | None],
+    environ: Mapping[str, str] = os.environ,
+) -> VcpuBudget:
+    """A workflow's cap with the run's vCPU budget as a ceiling only.
+
+    ``cli`` is the parsed ``--max-num-workers``, ``vcpu_budget`` the parsed
+    ``--vcpu-budget``, ``jobs_at_once`` the most Dataflow jobs the run holds at
+    once, ``machine_types`` those its jobs may run on (the largest counts). The
+    budget's per-job cap lowers the default like ``DIT_MAX_NUM_WORKERS_CEILING``
+    and never raises it; the flag wins (:func:`resolve_max_num_workers`). With
+    no Dataflow job (``jobs_at_once`` 0), or a machine type whose vCPUs its
+    name does not state, the budget is not applied and the cap is what it was
+    (:func:`vcpu_budget_warning` says so for the latter)."""
+    budget, source = resolve_vcpu_budget(vcpu_budget, environ)
+    vcpus, unreadable = (None, None) if jobs_at_once < 1 else _largest_vcpus(machine_types)
+    budget_cap = (
+        None if vcpus is None
+        else budget_worker_cap(budget, jobs_at_once=jobs_at_once, vcpus_per_worker=vcpus)
+    )
+    cap = worker_cap(cli, default=default, budget=budget_cap, environ=environ)
+    return VcpuBudget(budget, source, max(jobs_at_once, 0), vcpus, budget_cap, cap, unreadable)
+
+
+def worker_cap_from_budget(
+    cli: int | None,
+    *,
+    vcpu_budget: int | None,
+    jobs_at_once: int,
+    machine_type: str | None,
+    environ: Mapping[str, str] = os.environ,
+) -> VcpuBudget:
+    """A workflow's cap derived from the run's vCPU budget: the budget's per-job
+    cap is the default, lowered by ``DIT_MAX_NUM_WORKERS_CEILING``; the flag wins.
+
+    For a workflow sized by the budget (pipe-segment's mode equivalence).
+    ``jobs_at_once`` below 1 (no Dataflow job) counts as one, so the cap is
+    still defined. A machine type whose vCPUs its name does not state raises
+    ``SystemExit`` naming the fix, unless the flag sets the cap."""
+    budget, source = resolve_vcpu_budget(vcpu_budget, environ)
+    vcpus, unreadable = _largest_vcpus([machine_type])
+    if vcpus is None:
+        if cli is None:
+            raise SystemExit(
+                f"error: {unreadable}, so the worker cap cannot be derived from the vCPU "
+                f"budget. Pass {MAX_NUM_WORKERS_FLAG} N to set it, or a machine type whose "
+                f"name states its vCPUs."
+            )
+        cap = worker_cap(cli, default=None, environ=environ)
+        return VcpuBudget(budget, source, max(jobs_at_once, 0), None, None, cap, unreadable)
+    jobs = max(jobs_at_once, 1)
+    budget_cap = budget_worker_cap(budget, jobs_at_once=jobs, vcpus_per_worker=vcpus)
+    cap = worker_cap(cli, default=None, budget=budget_cap, environ=environ)
+    return VcpuBudget(budget, source, max(jobs_at_once, 0), vcpus, budget_cap, cap)
+
+
+def describe_vcpu_budget(plan: VcpuBudget) -> str:
+    """The run log's line on the budget. Pure. E.g. ``"vCPU budget: 400
+    (default); 4 Dataflow job(s) at once x 4 vCPU per worker allow 25 workers
+    per job; worker cap 25 (budget): up to 400 vCPU at once"``."""
+    head = f"vCPU budget: {plan.budget} ({plan.budget_source})"
+    if not plan.jobs_at_once:
+        return f"{head}; no Dataflow job, so it does not apply"
+    if plan.vcpus_per_worker is None:
+        return f"{head}; not applied: {plan.unreadable}"
+    return (
+        f"{head}; {plan.jobs_at_once} Dataflow job(s) at once x {plan.vcpus_per_worker} vCPU "
+        f"per worker allow {plan.budget_cap} worker(s) per job; worker cap "
+        f"{describe_worker_cap(plan.cap)}: up to {plan.peak_vcpus} vCPU at once"
+    )
+
+
+def vcpu_budget_warning(plan: VcpuBudget) -> str | None:
+    """The warning for a run that may exceed its budget, or whose budget could
+    not be checked; ``None`` otherwise. Pure. Never a refusal: an explicit
+    ``--max-num-workers`` wins, and a budget too small for one worker per job
+    still runs one."""
+    if not plan.jobs_at_once:
+        return None
+    if plan.vcpus_per_worker is None:
+        return (
+            f"vCPU budget: not checked: {plan.unreadable}. The run's jobs may use more than "
+            f"{plan.budget} vCPU at once; set {MAX_NUM_WORKERS_FLAG} with that in mind."
+        )
+    peak = plan.peak_vcpus
+    if peak is None or peak <= plan.budget:
+        return None
+    why = (
+        f"an explicit {MAX_NUM_WORKERS_FLAG} {plan.cap.workers} wins over the budget"
+        if plan.cap.source == CAP_FROM_CLI else
+        "even one worker per job exceeds it"
+    )
+    return (
+        f"vCPU budget exceeded: {plan.jobs_at_once} Dataflow job(s) at once x "
+        f"{plan.cap.workers} worker(s) x {plan.vcpus_per_worker} vCPU = up to {peak} vCPU, "
+        f"above the budget of {plan.budget} ({why}). world-fishing-827 shares its regional "
+        f"CPU quota with production. Lower {MAX_NUM_WORKERS_FLAG}, run fewer jobs at once, "
+        f"or raise {VCPU_BUDGET_FLAG} if you mean it."
+    )
+
+
+def log_vcpu_budget(plans: Mapping[str, VcpuBudget]) -> None:
+    """Log each scope's budget line, and its warning when there is one. Call
+    once per run, next to :func:`log_worker_caps`."""
+    for scope, plan in plans.items():
+        prefix = "" if len(plans) == 1 else f"{scope}: "
+        logger.info("%s%s", prefix, describe_vcpu_budget(plan))
+        warning = vcpu_budget_warning(plan)
+        if warning is not None:
+            logger.warning("%s%s", prefix, warning)
 
 
 # --------------------------------------------------------------------------

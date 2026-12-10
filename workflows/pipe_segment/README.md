@@ -406,27 +406,52 @@ required.
 - **Jobs and duration on the default window** (457 days). The default modes are
   10 jobs: `1_bf:full-history` 1, `1_bf:incremental` 1, `2_bfd:incremental` 4,
   `3_bftruncate:incremental` 4; four of them cover the whole window (or all but
-  three days). `4_daily` is one job per day, 457 per variant. No run on this
-  window yet. A rough estimate from the June 2026 run (`fd41ed7b`: a one-day job
-  about 8 minutes, a 30-day job about 25, so about 6 minutes per job plus 0.65
-  per day, assumed linear): a full-window job about 5 hours; the default run
+  three days). `4_daily` is one job per day, 457 per variant. A rough estimate
+  from the June 2026 run (`fd41ed7b`, cap 4: a one-day job about 8 minutes, a
+  30-day job about 25, so about 6 minutes per job plus 0.65 per day, assumed
+  linear): at a cap of 4, a full-window job about 5 hours; the default run
   about 5.4 hours with the variants side by side and about 21 hours one after
-  the other, close to Cloud Build's 24-hour timeout; `4_daily` alone about 51
-  hours. So since 2026-12-10 the variants run side by side by default (owner
-  decision; `--no-parallel` runs them one after the other, and `--parallel`
-  still names the default). The plan log (and `--dry-run`) states the window,
-  the jobs per variant, this estimate and the Dataflow workers at once, and
-  warns when a variant has more than 100 jobs or the estimate reaches 12 hours,
-  naming `--start`/`--end` and `--modes` (and, with `--no-parallel`, dropping
-  it).
-- **Dataflow workers at once.** Side by side, up to one job per variant runs
-  at a time, each capped at `--max-num-workers` (4 by default) as before. So
-  the default run's four variants may hold up to 16 workers at once (64 vCPU
-  on production's e2-standard-4), where one after the other they held 4 (16
-  vCPU); the PR #227 test with the base, six variants, up to 24 (96 vCPU).
-  Every job's own cap is unchanged; lower it, or pass `--no-parallel`, to hold
-  fewer at once. A variant whose jobs all run on DirectRunner
-  (`--direct-runner-max-days`) holds none. The plan log states both figures.
+  the other, close to Cloud Build's 24-hour timeout. So since 2026-12-10 the
+  variants run side by side by default (owner decision; `--no-parallel` runs
+  them one after the other, and `--parallel` still names the default), and
+  each job's cap comes from the vCPU budget (next item). The estimate now
+  scales each Dataflow job's per-day part with its vCPUs (16 vCPU measured, 4
+  workers of e2-standard-4; `ESTIMATE_REFERENCE_VCPUS`): with 25 workers per
+  job a full-window job about 54 minutes, the default run about **1.2 hours**
+  side by side and about 1.8 one after the other (100 workers per job);
+  `4_daily` alone about 46 hours, since its 457 jobs are mostly worker start
+  and stop. The scaling is an assumption: the run of 2026-12-10 (`71f1a1fb`,
+  6 workers per job) was CPU-bound on every worker, evenly spread over the
+  500 vessels, but no run has measured more than 6 workers; at large caps
+  per-vessel work and autoscaling likely make it optimistic. A run with 25
+  workers per job is being made separately (`e0f88d27`); its result is not
+  recorded here yet. The plan log (and `--dry-run`) states the window, the jobs
+  per variant, this estimate and the Dataflow workers at once, and warns when
+  a variant has more than 100 jobs, the estimate reaches 12 hours (naming
+  `--start`/`--end` and `--modes`, and, with `--no-parallel`, dropping it), or
+  an explicit `--max-num-workers` takes the run over the vCPU budget.
+- **Dataflow workers at once: the vCPU budget** (owner decision, 2026-12-10).
+  Each job's cap is the run's vCPU budget (`--vcpu-budget`, else
+  `DIT_VCPU_BUDGET`, else 400) divided by the variants that hold a Dataflow
+  job at once and by the vCPUs per worker
+  (`dit.workflow.worker_cap_from_budget`; [`docs/framework.md`](../../docs/framework.md)
+  § 8). The default run: 400 // (4 variants x 4 vCPU on e2-standard-4) = **25
+  workers per job**, 100 workers and 400 vCPU at once; `--no-parallel`, one
+  job at a time with 100; the PR #227 test with the base, six variants, 16
+  per job (96 workers, 384 vCPU). A variant whose jobs all run on DirectRunner
+  (`--direct-runner-max-days`) does not count. `--max-num-workers` still wins
+  (a run that then exceeds the budget warns), and `DIT_MAX_NUM_WORKERS_CEILING`
+  still lowers the cap. Until 2026-12-10 the cap was a fixed 4, sized for the
+  2020 cohort (142 vessels, about 75,000 messages a day); the datalake has 500
+  vessels and about 600,000 messages a day, and in `71f1a1fb` (6 workers per
+  job) the autoscaler went to the cap at once, every worker at 98 to 100 % CPU
+  for hours, memory about 4 of 16 GiB. A cap is a ceiling: Dataflow's
+  autoscaler decides how many workers a job starts, so the 2020 cohort's small
+  jobs are not expected to use 25. The AIS DAG caps its segment task at 50;
+  `--no-parallel`'s 100 is above that. Production's daily DAGs use up to about
+  1,650 of the project's 1,780 vCPU around 03:00 to 05:00 UTC: do not start a
+  default run then. The plan log states the workers, their vCPUs and the
+  budget; the run log has a `vCPU budget:` line.
 - **A failure stops the run.** Every variant checks the run's stop request
   (`dit.runstate`) before each job. The first variant to fail sets it, so the
   others finish their current job and submit no further one (a failed
@@ -523,10 +548,14 @@ columns of `segments` and `fragments` are compared as multisets by
 - **`--direct-runner-max-days`:** memory on the build machine with many
   DirectRunner jobs at once (the variants side by side, the default since
   2026-12-10) is not tested.
-- **No run on the default window yet**, side by side or not. The estimate of
-  5.4 hours and the peak of 16 workers come from the plan, not from a run;
-  the stop on failure and on SIGTERM, and the labelled output, are tested
-  with every cloud call mocked, not in a run.
+- **No result on the default window recorded yet.** The estimate of 1.2
+  hours, the 25 workers per job and the peak of 100 workers (400 vCPU) come
+  from the plan, not from a run. Cloud Build `71f1a1fb` (6 workers per job)
+  gave the CPU and memory profile quoted above; its result, and that of
+  `e0f88d27` (25 workers per job, made separately on 2026-12-10), are not
+  recorded here yet. Whether time falls linearly with workers up to 25 per job
+  is untested. The stop on failure and on SIGTERM, and the labelled output,
+  are tested with every cloud call mocked, not in a run.
 
 ## Files here
 

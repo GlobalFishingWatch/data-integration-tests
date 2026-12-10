@@ -241,8 +241,10 @@ from dit.workflow import (
     add_max_num_workers_arg,
     add_modes_arg,
     add_no_cache_arg,
+    add_vcpu_budget_arg,
     add_worker_sizing_args,
     log_production_sizing_hint,
+    log_vcpu_budget,
     log_worker_caps,
     long_job_memory_hint,
     log_worker_sizings,
@@ -251,6 +253,7 @@ from dit.workflow import (
     resolve_run_context,
     resolve_worker_sizing,
     worker_cap,
+    worker_cap_within_budget,
     worker_sizing_from_args,
     worker_sizing_options,
 )
@@ -2260,6 +2263,16 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help_detail="The default is sized for the 2020 staging cohort; e.g. 16 for one "
                     "month of production AIS, 100 for production's full-history step.",
     )
+    add_vcpu_budget_arg(
+        p,
+        help_detail=f"Here it only lowers the default cap when the run's jobs at once "
+                    f"would exceed it: a job at the default cap uses up to 16 vCPU (4 "
+                    f"workers of 4 vCPU), so only a run with more than 25 jobs at once is "
+                    f"lowered, which takes {MODE_PARALLEL}'s slices. Its refusal above "
+                    f"{PARALLEL_MAX_TOTAL_WORKERS} "
+                    f"workers (--allow-many-workers) is checked first, on the cap before "
+                    f"the budget.",
+    )
     add_worker_sizing_args(p, defaults=STEP_WORKER_SIZING)
     p.add_argument("--image-tag", default=DEFAULT_IMAGE_TAG,
                    help=f"Submitter image: builds and submits the Beam graph. Default: DIT's "
@@ -2457,13 +2470,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         raise SystemExit(f"--pin-max-gb must be > 0; got {args.pin_max_gb}")
     if args.pin_expiration_days < 1:
         raise SystemExit(f"--pin-expiration-days must be >= 1; got {args.pin_expiration_days}")
-    # Flag > ceiling env var > default; see dit.workflow.resolve_max_num_workers.
-    args.worker_cap = worker_cap(args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS)
-    args.max_num_workers = args.worker_cap.workers
+    # The parallel slices' bound is checked on the cap before the vCPU budget
+    # (flag > ceiling env var > default), as it was before the budget existed;
+    # see dit.workflow.resolve_max_num_workers.
     if args.parallel_slices:
         check_total_workers(
             in_flight=slices_in_flight(args.parallel_slices, args.max_concurrent_slices),
-            max_num_workers=args.max_num_workers, allow=args.allow_many_workers,
+            max_num_workers=worker_cap(
+                args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS).workers,
+            allow=args.allow_many_workers,
         )
     elif args.allow_many_workers:
         raise SystemExit(f"--allow-many-workers needs {MODE_PARALLEL} in --modes")
@@ -2473,7 +2488,37 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         step: resolve_worker_sizing(args.cli_worker_sizing, default)
         for step, default in STEP_WORKER_SIZING.items()
     }
+    # Flag > min(default, ceiling env var, the vCPU budget's per-job cap); see
+    # dit.workflow.worker_cap_within_budget. The budget only lowers the cap.
+    args.vcpu_budget_plan = worker_cap_within_budget(
+        args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS,
+        vcpu_budget=args.vcpu_budget, jobs_at_once=dataflow_jobs_at_once(args),
+        machine_types=[s.machine_type for s in args.worker_sizings.values()],
+    )
+    args.vcpu_budget = args.vcpu_budget_plan.budget
+    args.worker_cap = args.vcpu_budget_plan.cap
+    args.max_num_workers = args.worker_cap.workers
     return args
+
+
+def dataflow_jobs_at_once(args: argparse.Namespace) -> int:
+    """The most Dataflow jobs a run holds at once, for the vCPU budget. Pure.
+
+    ``6_parallel`` holds its slices in flight; any other variant one job (its
+    steps and slices run in turn, ``--thin-once`` before the variants). With
+    ``--parallel`` the variants add up, else the largest counts. None on the
+    docker runner or with ``--skip-pipelines``."""
+    if args.runner != "dataflow" or args.skip_pipelines:
+        return 0
+    in_flight = (
+        slices_in_flight(args.parallel_slices, args.max_concurrent_slices)
+        if args.parallel_slices else 0
+    )
+    per_variant = [
+        in_flight if variant.plain and variant.mode == MODE_PARALLEL else 1
+        for variant in args.variants
+    ]
+    return sum(per_variant) if args.parallel else max(per_variant, default=1)
 
 
 def variant_images(args: argparse.Namespace, variant: Variant) -> tuple[str, str]:
@@ -3018,6 +3063,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.base_image:
         logger.info("base image:      %s", args.base_image)
     log_worker_caps({"every job": args.worker_cap})
+    if getattr(args, "vcpu_budget_plan", None) is not None:
+        log_vcpu_budget({"every job": args.vcpu_budget_plan})
     # --thin-once runs step 1 too (once, on step 1's sizing).
     steps_run = [*([STEP_THIN] if args.thin_once else []), *args.steps]
     selected_sizings = {step: args.worker_sizings[step] for step in steps_run}
