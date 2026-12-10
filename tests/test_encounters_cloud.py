@@ -51,9 +51,73 @@ def _args(**overrides: Any) -> argparse.Namespace:
 
 def test_default_images_are_the_overlay_as_submitter_and_worker() -> None:
     assert mod.DEFAULT_IMAGE_TAG == mod.DEFAULT_WORKER_IMAGE == mod.DEFAULT_OVERLAY_IMAGE
-    assert mod.DEFAULT_OVERLAY_IMAGE.startswith("gcr.io/world-fishing-827/dit/")
-    tag = mod.DEFAULT_OVERLAY_IMAGE.rsplit(":", 1)[1]
+    assert mod.DEFAULT_OVERLAY_TAG.startswith("gcr.io/world-fishing-827/dit/encounters:")
+    tag = mod.DEFAULT_OVERLAY_TAG.rsplit(":", 1)[1]
     assert tag.startswith(f"{mod.DEFAULT_PIPELINE_VERSION}-temp-dataset-")
+
+
+def test_the_default_is_named_by_its_recorded_digest() -> None:
+    """A paid run pulls exactly the recorded image, whatever happens to the tag."""
+    assert mod.DEFAULT_OVERLAY_IMAGE == (
+        "gcr.io/world-fishing-827/dit/encounters@" + mod.DEFAULT_OVERLAY_DIGEST)
+    assert len(mod.DEFAULT_OVERLAY_DIGEST) == len("sha256:") + 64
+
+
+def test_the_default_digest_reaches_the_runner_and_the_workers() -> None:
+    images: list[str] = []
+    argvs: list[list[str]] = []
+
+    def fake_run(image_tag, argv, **kwargs):
+        images.append(image_tag)
+        argvs.append(argv)
+        return 0
+
+    with patch.object(mod.dit_docker, "run", side_effect=fake_run):
+        mod._run_slice(_args(), mode=mod.MODE_BF, slice_start=date(2020, 1, 1),
+                       slice_end=date(2020, 1, 10), suffix="sfx", iteration=1,
+                       total_iterations=1)
+    assert images == [mod.DEFAULT_OVERLAY_IMAGE] * 2
+    assert all(f"--sdk_container_image={mod.DEFAULT_OVERLAY_IMAGE}" in argv for argv in argvs)
+
+
+def test_the_overlay_tag_given_as_a_flag_runs_as_the_digest() -> None:
+    assert mod.pin_default_overlay(mod.DEFAULT_OVERLAY_TAG) == mod.DEFAULT_OVERLAY_IMAGE
+    assert mod.pin_default_overlay("gcr.io/x/encounters:other") == "gcr.io/x/encounters:other"
+    seen: dict[str, Any] = {}
+
+    def fake_resolve(**kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("stop")
+
+    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10",
+                           "--image-tag", mod.DEFAULT_OVERLAY_TAG,
+                           "--worker-image", mod.DEFAULT_OVERLAY_TAG])
+    with patch.object(mod, "resolve_run_context", side_effect=fake_resolve), \
+            pytest.raises(RuntimeError, match="stop"):
+        mod.run(args)
+    assert args.image_tag == args.worker_image == mod.DEFAULT_OVERLAY_IMAGE
+    assert seen["worker_image"] == mod.DEFAULT_OVERLAY_IMAGE
+    # ... and so it is guarded like the default.
+    with pytest.raises(SystemExit, match="unreviewed"):
+        seen["check_images"]("abc1234", True)
+
+
+def test_run_logs_the_images_that_ran(caplog) -> None:
+    caplog.set_level("INFO")
+
+    def fake_resolve(**kwargs):
+        kwargs["check_images"](mod.DEFAULT_PIPELINE_COMMIT[:7], False)
+        return argparse.Namespace(
+            pipeline_commit=mod.DEFAULT_PIPELINE_COMMIT[:7], unreviewed=False,
+            worker_image=kwargs["worker_image"], run_id="r" * 12)
+
+    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10",
+                           "--skip-pipelines", "--skip-comparisons"])
+    with patch.object(mod, "resolve_run_context", side_effect=fake_resolve), \
+            patch.object(mod.dit_cohorts, "source_versions", return_value=None):
+        assert mod.run(args) == 0
+    assert (f"images: submitter {mod.DEFAULT_OVERLAY_IMAGE}, worker "
+            f"{mod.DEFAULT_OVERLAY_IMAGE}") in caplog.text
 
 
 def test_published_image_is_the_release_the_workflow_drives() -> None:
@@ -131,6 +195,50 @@ def test_only_the_executed_default_image_counts() -> None:
 def test_unreviewed_code_built_from_source_locally_runs() -> None:
     mod.check_images(_args(runner="docker", build_from_source=True), "abc1234",
                      unreviewed=True)
+
+
+def test_build_from_source_on_dataflow_warns() -> None:
+    """The guard checks only the worker image there; the compose submitter has
+    no overlay, so Beam will try to create a staging dataset. A warning, not a
+    refusal."""
+    args = _args(runner="dataflow", build_from_source=True)
+    mod.check_images(args, mod.DEFAULT_PIPELINE_COMMIT[:7], unreviewed=False)
+    warning = mod.build_from_source_warning(args)
+    assert "without the temp-dataset overlay" in warning
+    assert args.service_account in warning
+    assert mod.OVERLAY_DIR in warning
+    assert mod.build_from_source_warning(_args(runner="docker", build_from_source=True)) is None
+    assert mod.build_from_source_warning(_args(runner="dataflow")) is None
+    assert mod.build_from_source_warning(
+        _args(runner="dataflow", build_from_source=True, skip_pipelines=True)) is None
+
+
+def test_run_logs_the_build_from_source_warning(caplog) -> None:
+    caplog.set_level("INFO")
+
+    def fake_resolve(**kwargs):
+        kwargs["check_images"](mod.DEFAULT_PIPELINE_COMMIT[:7], False)
+        return argparse.Namespace(
+            pipeline_commit=mod.DEFAULT_PIPELINE_COMMIT[:7], unreviewed=False,
+            worker_image=kwargs["worker_image"], run_id="r" * 12)
+
+    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10",
+                           "--build-from-source", "--skip-comparisons"])
+    with patch.object(mod, "resolve_run_context", side_effect=fake_resolve), \
+            patch.object(mod.dit_cohorts, "source_versions", return_value=None), \
+            patch.object(mod, "_ensure_output_tables"), \
+            patch.object(mod, "_run_slice"):
+        assert mod.run(args) == 0
+    assert "--build-from-source on Dataflow submits from a plain build" in caplog.text
+    assert (f"images: submitter the working tree (--build-from-source), worker "
+            f"{mod.DEFAULT_OVERLAY_IMAGE}") in caplog.text
+
+
+def test_dry_run_logs_the_build_from_source_warning(caplog) -> None:
+    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10",
+                           "--build-from-source", "--dry-run"])
+    assert _run_dry(args) == 0
+    assert "--build-from-source on Dataflow submits from a plain build" in caplog.text
 
 
 def test_run_hands_the_guard_to_the_harness_and_builds_nothing() -> None:
@@ -261,7 +369,9 @@ def test_estimate_dry_runs_each_distinct_window_once() -> None:
     lines = mod.describe_estimate(_args(), estimate)
     # 9 create jobs at 1 GB, 9 merges at 10 GB.
     assert "99.00 GB" in lines[-1]
-    assert "mode 1_bf: create 1.00 GB over 1 job(s), merge 10.00 GB x 1 = 10.00 GB" in lines
+    assert ("mode 1_bf: create 1.00 GB over 1 job(s), merge 10.00 GB (upper bound) x 1 = "
+            "10.00 GB") in lines
+    assert "The merge figure is an upper bound for its sources" in lines[-1]
 
 
 def test_estimate_reports_an_unreadable_source() -> None:
@@ -289,7 +399,7 @@ def test_estimate_reports_a_failing_merge_read() -> None:
 # Dry run: the checks
 # --------------------------------------------------------------------------
 
-def test_image_check_resolves_each_executed_image_once() -> None:
+def test_image_check_asks_about_the_default_tag_once() -> None:
     resolved: list[str] = []
 
     def resolve(image: str) -> str:
@@ -297,20 +407,30 @@ def test_image_check_resolves_each_executed_image_once() -> None:
         return f"gcr.io/world-fishing-827/dit/encounters@{mod.DEFAULT_OVERLAY_DIGEST}"
 
     assert mod.check_images_readable(_args(), resolve=resolve) == []
-    assert resolved == [mod.DEFAULT_OVERLAY_IMAGE]
+    assert resolved == [mod.DEFAULT_OVERLAY_TAG]
 
 
-def test_image_check_reports_a_moved_default_tag_and_an_unreadable_image() -> None:
+def test_image_check_warns_on_a_moved_tag_and_reports_an_unreadable_image(caplog) -> None:
     moved = mod.check_images_readable(
         _args(), resolve=lambda image: "gcr.io/x/encounters@sha256:" + "0" * 64)
-    assert "the tag was moved" in moved[0]
+    # The run is pinned to the digest, so a moved tag is a warning only.
+    assert moved == []
+    assert "it was moved. The run uses the recorded digest regardless" in caplog.text
 
     def denied(image: str) -> str:
         raise RuntimeError("gcloud exited 1: denied")
 
     unreadable = mod.check_images_readable(_args(), resolve=denied)
-    assert unreadable == [f"image {mod.DEFAULT_OVERLAY_IMAGE} cannot be read: "
+    assert unreadable == [f"image {mod.DEFAULT_OVERLAY_TAG} cannot be read: "
                           f"gcloud exited 1: denied"]
+
+
+def test_image_check_leaves_an_explicit_digest_reference_alone() -> None:
+    image = "gcr.io/world-fishing-827/dit/encounters@sha256:" + "1" * 64
+    called: list[str] = []
+    assert mod.check_images_readable(_args(image_tag=image, worker_image=image),
+                                     resolve=called.append) == []
+    assert called == []
 
 
 def test_image_check_only_warns_for_an_image_docker_already_pulled(caplog) -> None:
@@ -319,7 +439,7 @@ def test_image_check_only_warns_for_an_image_docker_already_pulled(caplog) -> No
 
     assert mod.check_images_readable(_args(), resolve=denied,
                                      pulled=(mod.DEFAULT_OVERLAY_IMAGE,)) == []
-    assert "docker pulled it for the schemas" in caplog.text
+    assert f"docker pulled {mod.DEFAULT_OVERLAY_IMAGE} for the schemas" in caplog.text
 
 
 def test_dry_run_treats_a_failed_describe_of_a_pulled_image_as_a_warning() -> None:

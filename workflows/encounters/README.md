@@ -24,7 +24,7 @@ Both date bounds are **inclusive** in v4.4.0: both queries filter with `BETWEEN`
 | AIS v3 DAG configuration | v4.4.0 | `create_raw_encounters`, `merge_encounters` | `Versions.DETECT_ENCOUNTERS` in composer's `dags/core/ais/v3.py`, same commit |
 | **DIT** | **v4.4.0** CLI | `create_raw_encounters`, `merge_encounters` | `ais.DEFAULT_PIPELINE_VERSION`; image `ais.DEFAULT_OVERLAY_IMAGE` |
 
-Since 2026-12-10 DIT's default `--image-tag` and `--worker-image` are **DIT's overlay of v4.4.0** (below), as in port visits. Until then they were the stock published v4.4.0 image, on the belief that it rejects `--temp_dataset`, which DIT always passes. It does not: v4.4.0 parses its options with `parse_known_args`, and Beam drops the unknown flag with a warning (checked offline in both images, 2026-12-10). On the stock image a Dataflow job fails later, at its first read, creating a staging dataset.
+Since 2026-12-10 DIT's default `--image-tag` and `--worker-image` are **DIT's overlay of v4.4.0** (below), as in port visits, named by its digest (`gcr.io/world-fishing-827/dit/encounters@sha256:5edc1f29…`), so every run, pull and Dataflow worker gets exactly the recorded image even if the tag is moved. The tag given as a flag runs as that digest too. Until then they were the stock published v4.4.0 image, on the belief that it rejects `--temp_dataset`, which DIT always passes. It does not: v4.4.0 parses its options with `parse_known_args`, and Beam drops the unknown flag with a warning (checked offline in both images, 2026-12-10). On the stock image a Dataflow job fails later, at its first read, creating a staging dataset.
 
 The default image holds v4.4.0 and nothing else, so a run that would execute it is refused before any cloud call (`check_images`) when the checkout is unreviewed (dirty, a DIT snapshot, or not merged into `origin/main`), or when it is reviewed code at another commit than v4.4.0's (`df93ee4`). `origin/main` holds v5.1.0, which this workflow does not drive. Nothing is auto-built: a plain build has no overlay. Explicit images (another value than the default) are always used.
 
@@ -138,9 +138,9 @@ dit run "$DIT/workflows/encounters/ais.py" --dry-run
 
 The default image serves as both images. The submitter (`--image-tag`) must accept `--temp_dataset` too, so the overlay is needed there, not only on the workers. To run other code, pass an image of it as both flags (see the overlay's README).
 
-`--dry-run` reads the commit without a snapshot, applies the image guard, logs every job (its window and Dataflow job name) and the comparisons, and checks with your identity: the images resolve to digests (and the default to its recorded one), the output schemas come out of the submitter image (a docker pull), the output and staging datasets exist, and BigQuery dry runs of the reads v4.4.0's queries make succeed. Their bytes give an estimate per mode and in total. It exits 1 when a check fails. Not checked: Dataflow and writes.
+`--dry-run` reads the commit without a snapshot, applies the image guard, logs every job (its window and Dataflow job name) and the comparisons, and checks with your identity: the images resolve (the default's tag to its recorded digest; a moved tag is only a warning, since the run uses the digest), the output schemas come out of the submitter image (a docker pull), the output and staging datasets exist, and BigQuery dry runs of the reads v4.4.0's queries make succeed. Their bytes give an estimate per mode and in total; the merge figure is an upper bound. It exits 1 when a check fails. Not checked: Dataflow and writes.
 
-`--build-from-source` uses the compose service `dev` since 2026-12-10 (v4.4.0's `docker-compose.yaml`; `pipe_encounters` existed only up to v4.3.2), with the entrypoint `pipe-encounters`. That build has no overlay, so Beam creates its own staging dataset: it works with `--runner docker` and your credentials, not on Dataflow as `automated-testing@`. Read in the compose file, not run.
+`--build-from-source` uses the compose service `dev` since 2026-12-10 (v4.4.0's `docker-compose.yaml`; `pipe_encounters` existed only up to v4.3.2), with the entrypoint `pipe-encounters`. That build has no overlay, so Beam creates its own staging dataset: it works with `--runner docker` and your credentials, not on Dataflow as `automated-testing@`. On Dataflow the image guard checks only the worker image, and the run and the dry run warn about the submitter; they do not refuse, since a service account that may create datasets would work. Read in the compose file, not run.
 
 ### Cloud Build
 
@@ -176,13 +176,13 @@ The window 2025-05-01 to 2026-07-31 is passed explicitly: it is the datalake's d
 | | 2025-05-01 to 2026-07-31 | June 2026 |
 |---|---|---|
 | BigQuery, create jobs (messages over each slice) | 34.2 GB (11.30 + 11.41 + 11.52 per mode) | 4.0 GB |
-| BigQuery, merge jobs (9 x 26.63 GB) | 239.7 GB | 239.7 GB |
-| BigQuery, total | **273.9 GB** (0.249 TiB, $1.56 at the on-demand list price of $6.25 per TiB) | **243.7 GB** (0.222 TiB, $1.39) |
+| BigQuery, merge jobs (9 x 26.63 GB, an upper bound) | 239.7 GB | 239.7 GB |
+| BigQuery, total | **273.9 GB** at most (0.249 TiB, $1.56 at the on-demand list price of $6.25 per TiB) | **243.7 GB** at most (0.222 TiB, $1.39) |
 | Dataflow (rough estimate) | $2 to $10 | $2 to $5 |
 | Cloud Build build VM (rough estimate) | about $1 to $2 | about $1 to $2 |
 
 - BigQuery: from the workflow's `--dry-run`, run as the operator on 2026-12-10 with the build's commit (`DIT_PIPELINE_COMMIT=df93ee4`); every check passed. Not counted: the merges' reads of the run's own raw table, the pre-write deletes and the comparisons, all on small outputs. Whether `world-fishing-827` pays on demand was not checked.
-- The merges dominate: each reads the whole spatial measures table, `segment_info` and `segs_activity`, whatever the window. With the staging DAG's `global-fishing-watch.pipe_static.spatial_measures_clustered_v20260403` (`--spatial-measures-fqn`) the 15-month total would be 35.0 GB (dry run, same day). Its gridcode format against v4.4.0's was not checked, so the default is unchanged; the owner's call.
+- The merges dominate: each reads the whole spatial measures table, `segment_info` and `segs_activity`, whatever the window. The merge figure is an upper bound for those sources: the dry run uses a one-row stand-in for the raw table and counts the joined tables' columns whole; pruning at run time can only lower it. With the staging DAG's `global-fishing-watch.pipe_static.spatial_measures_clustered_v20260403` (`--spatial-measures-fqn`) the 15-month total would be 35.0 GB (dry run, same day). Its gridcode format against v4.4.0's was not checked, so the default is unchanged; the owner's call.
 - Dataflow, not measured: e2-highmem-4 workers at about $0.34 per worker-hour (batch list prices for 4 vCPU and 32 GB, from memory), about 4 minutes of worker start and stop per job, 1 to 3 workers per job for 500 vessels. 5 to 30 worker-hours.
 - Duration, not measured: with `--parallel` the longest mode runs 8 jobs in a row; guess 1 to 2 hours. The build's limit is 24 hours.
 
@@ -238,6 +238,7 @@ Until then, use these workflows only for questions about v4.4.0 behaviour, or as
 - One generation behind production (above).
 - The overlay's `build.sh` (2026-12-10) has not been run; its patch was checked against the image in use, file by file.
 - No encounters run has gone through Cloud Build yet (wired 2026-12-10, [Cloud Build](#cloud-build)).
+- No Dataflow job has run on the default as a digest reference yet (`--sdk_container_image=...@sha256:...`; Dataflow's custom-container guide advises "a versioned container SHA or tag"). Docker runs it locally.
 - No run cache, no cross-version wrapper, no parallel-slices mode. `orchestration.py` declares raw encounters as allowed to load slices in parallel, on the owner's claim (2026-11-24), not verified.
 - Cleanup is partial: every job carries the `dit_run_id` label, so `make dit-cancel RUN_ID=<id>` cancels a run's Dataflow jobs, but without a run cache no `dit_runs` row records the output tables, so they are left for dropping by hand.
 - The AIS cohort is too sparse for the merged comparison; a denser cohort would be needed (the `dit.cohorts` proposal).

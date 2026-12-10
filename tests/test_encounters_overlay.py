@@ -93,7 +93,7 @@ def test_readme_names_the_patch_hash() -> None:
     patch8 = hashlib.sha256(PATCH.read_bytes()).hexdigest()[:8]
     readme = (OVERLAY / "README.md").read_text()
     assert f"`{patch8}`" in readme
-    assert ais.DEFAULT_OVERLAY_IMAGE in readme
+    assert ais.DEFAULT_OVERLAY_TAG in readme
     assert ais.DEFAULT_OVERLAY_DIGEST in readme
 
 

@@ -115,6 +115,13 @@ overlay. In Cloud Build, ``make dit-cloud ... REF=v4.4.0`` records v4.4.0's
 commit. Explicit images (a value other than the default) are always
 respected.
 
+The default names the image by digest (``DEFAULT_OVERLAY_IMAGE``), so a run
+gets exactly the recorded image even if the tag is moved; the tag itself,
+given as a flag, is replaced by that reference (``pin_default_overlay``).
+With ``--build-from-source`` on Dataflow the submitter is a plain build of
+the working tree, without the overlay: the run warns that Beam will try to
+create its own staging dataset (``build_from_source_warning``).
+
 Dry run
 -------
 ``--dry-run`` creates nothing and submits nothing. It reads the commit
@@ -303,13 +310,21 @@ PUBLISHED_IMAGE = (
 # recipe is docker/overlays/encounters-temp-dataset/ since 2026-12-10, which
 # rebuilds the same five files (checked byte for byte against this image).
 # Submitter and worker: the submitter parses --temp_dataset too.
-DEFAULT_OVERLAY_IMAGE = (
+DEFAULT_OVERLAY_TAG = (
     "gcr.io/world-fishing-827/dit/encounters:v4.4.0-temp-dataset-d2536aaf"
 )
-# Its registry digest (gcloud container images list-tags, 2026-12-10). The
-# dry run warns when the tag no longer resolves to it.
+# Its registry digest (gcloud container images list-tags, 2026-12-10).
 DEFAULT_OVERLAY_DIGEST = (
     "sha256:5edc1f29b0197cacfd71eeb9ef87bf39a70d3b38b64f4ced4796be4c919ce964"
+)
+# The default names the image by digest, so every run, docker pull and
+# Dataflow worker gets exactly this image, whatever later happens to the tag
+# (Dataflow's custom-container guide: "Always use a versioned container SHA or
+# tag"). Nothing in DIT parses this reference: the drift spec compares
+# PUBLISHED_IMAGE, the guard compares whole strings. The dry run checks that
+# the tag still names the digest, and warns if it moved.
+DEFAULT_OVERLAY_IMAGE = (
+    f"{DEFAULT_OVERLAY_TAG.rsplit(':', 1)[0]}@{DEFAULT_OVERLAY_DIGEST}"
 )
 DEFAULT_WORKER_IMAGE = DEFAULT_OVERLAY_IMAGE
 DEFAULT_IMAGE_TAG = DEFAULT_OVERLAY_IMAGE
@@ -793,6 +808,38 @@ def compare_all(
 # Images: the guard
 # --------------------------------------------------------------------------
 
+def pin_default_overlay(image: str) -> str:
+    """``image``, with the default overlay's tag replaced by its digest
+    reference. Pure.
+
+    So a run given the tag (as the commands before 2026-12-10 did) runs the
+    recorded image and is guarded like the default, rather than counting as an
+    explicit image pulled by a mutable tag.
+    """
+    return DEFAULT_OVERLAY_IMAGE if image == DEFAULT_OVERLAY_TAG else image
+
+
+def build_from_source_warning(args: argparse.Namespace) -> Optional[str]:
+    """The warning for a Dataflow run whose submitter is built from the
+    working tree, or ``None``. Pure.
+
+    The compose build has no overlay: Beam constructs the pipeline there,
+    drops ``--temp_dataset`` and tries to create its own BigQuery staging
+    dataset, which DIT's service account may not. A warning, not a refusal:
+    an operator with a service account that may create datasets may want it.
+    """
+    if not (args.build_from_source and args.runner == "dataflow" and not args.skip_pipelines):
+        return None
+    return (
+        f"--build-from-source on Dataflow submits from a plain build of the working tree "
+        f"(compose service {COMPOSE_SERVICE}), without the temp-dataset overlay. Beam builds "
+        f"the pipeline there, drops --temp_dataset and will try to create its own BigQuery "
+        f"staging dataset as {args.service_account}; DIT's default service account may not. "
+        f"Prefer an image of the commit with the overlay as --image-tag and --worker-image "
+        f"({OVERLAY_DIR})."
+    )
+
+
 def _images_executed(args: argparse.Namespace) -> tuple[tuple[str, str], ...]:
     """The image flags this run executes, with their images. Pure.
 
@@ -838,11 +885,19 @@ def check_images(args: argparse.Namespace, pipeline_commit: str, unreviewed: boo
 
     So nothing is auto-built for this workflow (``resolve_run_context`` calls
     this in place of the auto-build). Explicit images are always respected.
+
+    Only images the run executes are checked. With ``--build-from-source``
+    the submitter is the working tree, built by docker compose, so on Dataflow
+    only the worker image is checked here. That build has no overlay, and Beam
+    will try to create its own staging dataset: ``run`` and the dry run warn
+    (``build_from_source_warning``) rather than refuse, since an operator with
+    a service account that may create datasets may want it.
     """
     flags = _default_images_executed(args)
     if not flags:
         return
     used = " and ".join(flags)
+    image = f"{DEFAULT_OVERLAY_IMAGE}\n  (the tag {DEFAULT_OVERLAY_TAG})"
     choices = (
         f"Choose one:\n"
         f"  - run {DEFAULT_PIPELINE_VERSION} itself: in Cloud Build, make dit-cloud "
@@ -861,7 +916,7 @@ def check_images(args: argparse.Namespace, pipeline_commit: str, unreviewed: boo
         raise SystemExit(
             f"error: this {PIPELINE_NAME} checkout is unreviewed (commit {pipeline_commit}: "
             f"a dirty tree, a DIT snapshot, or not merged into origin/main), and the run "
-            f"would execute DIT's default image for {used}:\n  {DEFAULT_OVERLAY_IMAGE}\n"
+            f"would execute DIT's default image for {used}:\n  {image}\n"
             f"That image holds pipe-encounters {DEFAULT_PIPELINE_VERSION} with DIT's "
             f"temp-dataset overlay, not this code. DIT does not auto-build an image for "
             f"encounters: a plain build has no overlay, and its Dataflow job would fail "
@@ -871,7 +926,7 @@ def check_images(args: argparse.Namespace, pipeline_commit: str, unreviewed: boo
         raise SystemExit(
             f"error: the {PIPELINE_NAME} checkout is at commit {pipeline_commit}, not "
             f"{DEFAULT_PIPELINE_VERSION} ({DEFAULT_PIPELINE_COMMIT[:7]}), and the run would "
-            f"execute DIT's default image for {used}:\n  {DEFAULT_OVERLAY_IMAGE}\n"
+            f"execute DIT's default image for {used}:\n  {image}\n"
             f"That image holds pipe-encounters {DEFAULT_PIPELINE_VERSION}; the run would "
             f"record {pipeline_commit} as the code that ran. (origin/main holds "
             f"pipe-encounters v5, whose command line this workflow does not drive.) "
@@ -1052,15 +1107,18 @@ def describe_estimate(args: argparse.Namespace, estimate: ReadEstimate) -> list[
         total += create + merge
         lines.append(
             f"mode {mode}: create {create / 1e9:.2f} GB over {len(slices)} job(s), merge "
-            f"{estimate.merge_bytes / 1e9:.2f} GB x {len(slices)} = {merge / 1e9:.2f} GB"
+            f"{estimate.merge_bytes / 1e9:.2f} GB (upper bound) x {len(slices)} = "
+            f"{merge / 1e9:.2f} GB"
         )
     tib = total / 2**40
     lines.append(
         f"BigQuery reads, estimated from dry runs: {total / 1e9:.2f} GB ({tib:.3f} TiB; "
         f"${tib * ON_DEMAND_USD_PER_TIB:.2f} at the on-demand list price of "
-        f"${ON_DEMAND_USD_PER_TIB} per TiB). Not counted: the merges' reads of the run's "
-        f"own raw table, the create step's pre-write deletes and the comparisons, all on "
-        f"the run's small outputs."
+        f"${ON_DEMAND_USD_PER_TIB} per TiB). The merge figure is an upper bound for its "
+        f"sources: the dry run, with a one-row stand-in for the raw table, counts the "
+        f"joined tables' columns whole, and pruning at run time can only lower that. Not "
+        f"counted: the merges' reads of the run's own raw table, the create step's "
+        f"pre-write deletes and the comparisons, all on the run's small outputs."
     )
     return lines
 
@@ -1068,28 +1126,38 @@ def describe_estimate(args: argparse.Namespace, estimate: ReadEstimate) -> list[
 def check_images_readable(
     args: argparse.Namespace, *, resolve=None, pulled: Sequence[str] = (),
 ) -> list[str]:
-    """Problems resolving the executed images to digests with this identity
-    (``gcloud container images describe``), and a default image whose tag no
-    longer names the recorded digest. An image in ``pulled`` was already pulled
-    by docker with the same identity, so a failed describe of it is only
-    logged: the image can be read."""
+    """Problems reading the executed images with this identity
+    (``gcloud container images describe``).
+
+    The default is named by digest, so gcloud is asked about its tag, which
+    should still name the recorded digest. If the tag was moved, the run still
+    gets the recorded image: a warning, not a problem. Another image named by
+    digest is its own digest and is not resolved. An image in ``pulled`` was
+    already pulled by docker with the same identity, so a failed describe of
+    it is only logged: the image can be read."""
     resolve = resolve or resolve_worker_image_to_digest
     problems = []
     for image in dict.fromkeys(image for _, image in _images_executed(args)):
+        default = image == DEFAULT_OVERLAY_IMAGE
+        asked = DEFAULT_OVERLAY_TAG if default else image
+        if "@sha256:" in asked:
+            logger.info("image %s is named by digest; not resolved", image)
+            continue
         try:
-            ref = resolve(image)
+            ref = resolve(asked)
         except RuntimeError as exc:
             if image in pulled:
                 logger.warning("cannot resolve %s to a digest with gcloud (%s); docker pulled "
-                               "it for the schemas, so it can be read", image, exc)
+                               "%s for the schemas, so it can be read", asked, exc, image)
             else:
-                problems.append(f"image {image} cannot be read: {exc}")
+                problems.append(f"image {asked} cannot be read: {exc}")
             continue
-        logger.info("image %s is %s", image, ref)
-        if image == DEFAULT_OVERLAY_IMAGE and not ref.endswith(DEFAULT_OVERLAY_DIGEST):
-            problems.append(
-                f"the default image's tag names {ref}, not the recorded "
-                f"{DEFAULT_OVERLAY_DIGEST}: the tag was moved; check what it holds")
+        logger.info("image %s is %s", asked, ref)
+        if default and not ref.endswith(DEFAULT_OVERLAY_DIGEST):
+            logger.warning(
+                "the tag %s now names %s, not the recorded %s: it was moved. The run uses "
+                "the recorded digest regardless.", DEFAULT_OVERLAY_TAG, ref,
+                DEFAULT_OVERLAY_DIGEST)
     return problems
 
 
@@ -1141,6 +1209,9 @@ def _dry_run(args: argparse.Namespace) -> int:
     logger.info("dry run: nothing is created or submitted. commit %s%s", commit,
                 " (UNREVIEWED)" if unreviewed else "")
     check_images(args, commit, unreviewed)
+    warning = build_from_source_warning(args)
+    if warning:
+        logger.warning("%s", warning)
     for line in describe_plan(args):
         logger.info("%s", line)
     schema_problems = check_schemas(args)
@@ -1306,6 +1377,9 @@ def run(
     # Stamped here rather than passed down through execute_*/_run_slice: the
     # label is per-workflow, and run() is the one place both workflows meet.
     args.workflow_label = workflow_label
+    # The default overlay's tag runs as its recorded digest (pin_default_overlay).
+    args.image_tag = pin_default_overlay(args.image_tag)
+    args.worker_image = pin_default_overlay(args.worker_image)
 
     if args.tail_days < 0:
         raise SystemExit(f"--tail-days must be >= 0; got {args.tail_days}.")
@@ -1333,8 +1407,8 @@ def run(
         worker_image=args.worker_image,
         default_worker_image=default_worker_image,
         build_from_source=args.build_from_source,
-        # No run-cache integration yet (mirrors pipe-events' deferral), so the
-        # worker-image digest is unused -- skip the gcloud describe.
+        # No run cache, and the default is already a digest reference, so no
+        # gcloud describe: the context records the reference as given.
         resolve_digest=False,
         # No auto-build: a plain build cannot replace the overlay default.
         # Unreviewed code, or another commit than v4.4.0's, on a default
@@ -1346,6 +1420,14 @@ def run(
     args.unreviewed = ctx.unreviewed
     args.worker_image = ctx.worker_image
     args.run_id = ctx.run_id
+    warning = build_from_source_warning(args)
+    if warning:
+        logger.warning("%s", warning)
+    # No dit_runs row records an encounters run (no run cache), so the images
+    # that ran are logged here, next to the run id.
+    logger.info("images: submitter %s, worker %s",
+                "the working tree (--build-from-source)" if args.build_from_source
+                else args.image_tag, args.worker_image)
     # Read live: record the sources' last-modified times (None on a frozen
     # cohort) and check them again before comparing.
     args.source_versions = dit_cohorts.source_versions([

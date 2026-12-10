@@ -2,7 +2,7 @@
 
 Test-only patch that lets DIT run pipe-encounters v4.4.0 on Dataflow as `automated-testing@`. It is not proposed upstream. Production's v5 DAGs run pipe-encounters v5, which has no staging-dataset option either (see [`workflows/encounters/README.md`](../../../workflows/encounters/README.md) § Behind production).
 
-Since 2026-12-10 the overlay is the **default image** of both encounters workflows (`workflows/encounters/ais.py`, `vms.py`), as submitter and as worker.
+Since 2026-12-10 the overlay is the **default image** of both encounters workflows (`workflows/encounters/ais.py`, `vms.py`), as submitter and as worker, named by its digest (`DEFAULT_OVERLAY_IMAGE`), so a moved tag cannot change what runs.
 
 ## Why it exists
 
@@ -49,6 +49,6 @@ Not checked: a build with `build.sh` (no image was built), and its push.
 ./build.sh --push     # and push to gcr.io/world-fishing-827/dit/encounters
 ```
 
-Pushing needs `uploadArtifacts` on `world-fishing-827`. With gcloud impersonating a service account by default, run it with `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT=`. A new tag becomes the default only by changing `DEFAULT_OVERLAY_IMAGE` and `DEFAULT_OVERLAY_DIGEST` in `workflows/encounters/ais.py`.
+Pushing needs `uploadArtifacts` on `world-fishing-827`. With gcloud impersonating a service account by default, run it with `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT=`. A new image becomes the default only by changing `DEFAULT_OVERLAY_TAG` and `DEFAULT_OVERLAY_DIGEST` in `workflows/encounters/ais.py` (the default reference is built from both).
 
 v4.4.0 only. For other encounters code, apply the patch to its `src/pipe_encounters` and build its own Dockerfile, then pass the image as both `--image-tag` and `--worker-image`. A port to v5 needs its own patch: v5 reads BigQuery through gfw-common.
