@@ -140,8 +140,13 @@ read 2026-12-10):
   metadata): the plan warns when more than ``APPEND_RATE_SAFE_SLICES`` slices
   run at once (an assumption: one v6.1.1 day query takes at least 2 seconds);
 * 25 DML statements per 10 seconds per table, and 30,000 partition
-  modifications per day per column-partitioned table: a run stays far below
-  both.
+  modifications per day per column-partitioned table, to which DML does not
+  count (both on the quotas page): a run stays far below both.
+
+A Ctrl-C or a cancelled build while slices wait for a free place requests
+the run's stop (``dit.runstate``): the waiting slices are not started, the
+running ones finish. ``main`` clears a stop request left in the process once,
+before any variant runs.
 
 Input and pin
 -------------
@@ -420,7 +425,8 @@ DML_QUEUED_PER_TABLE = 20
 #: The most slices of one variant that may run at once: their DELETEs, all
 #: submitted together, must fit in the running and queued places of the table.
 #: Variants side by side (--parallel) write different tables, so they do not
-#: add up. Also under BigQuery's 25 DML statements per 10 seconds per table.
+#: add up. Also under BigQuery's 25 DML statements per 10 seconds per table
+#: (.../bigquery/quotas, "Maximum rate of DML statements for each table").
 MAX_SLICES_IN_FLIGHT = DML_RUNNING_PER_TABLE + DML_QUEUED_PER_TABLE
 #: --max-concurrent-slices when not given: all slices, at most 20. 20 DELETEs
 #: fit in the queue even before any has started running, and 20 creates plus
@@ -970,6 +976,21 @@ def run_variant(args: argparse.Namespace, variant: Variant, *, suffix: str, sour
             )
 
 
+def _wait_or_stop(futures: Collection[concurrent.futures.Future]) -> None:
+    """Wait for every future. A ``BaseException`` raised in this thread while
+    it waits (Ctrl-C's ``KeyboardInterrupt``, or the ``SystemExit`` of ``dit
+    run``'s SIGTERM handler, which has requested the stop already; the first
+    reason is kept) requests the run's stop ("interrupted") before it
+    propagates. Leaving a thread pool waits for its work, so without it every
+    queued slice would still start. As ``pipe_segment/ais.py``'s
+    ``run_variants`` does."""
+    try:
+        concurrent.futures.wait(futures)
+    except BaseException:
+        dit_runstate.request_stop("interrupted")
+        raise
+
+
 def _slice_problem(future: concurrent.futures.Future) -> str | None:
     """Why a slice failed, or ``None``: its exception, or the text it returned."""
     error = future.exception()
@@ -983,8 +1004,9 @@ def run_parallel(args: argparse.Namespace, variant: Variant, *, suffix: str, sou
     Each slice is one call into the variant's one table. A failed slice does
     not stop the others; once all are done, :class:`ParallelSlicesFailed`
     lists the failures. A slice that has not started when the run is asked to
-    stop (``dit.runstate``, set by ``dit run``'s SIGTERM handler) is not
-    started, and counts as failed; a running call is not interrupted."""
+    stop (``dit.runstate``: set by ``dit run``'s SIGTERM handler, or by an
+    interrupt of the wait, :func:`_wait_or_stop`) is not started, and counts
+    as failed; a running call is not interrupted."""
     jobs = jobs_of(args, variant)
     at_once = slices_in_flight(len(jobs), args.max_concurrent_slices)
     logger.info("%s: %d slice(s), %d at a time%s", variant.label, len(jobs), at_once,
@@ -999,6 +1021,7 @@ def run_parallel(args: argparse.Namespace, variant: Variant, *, suffix: str, sou
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=at_once) as pool:
         futures = {job: pool.submit(one, job) for job in jobs}
+        _wait_or_stop(futures.values())
     failures = [
         f"slice {job.iteration}/{job.total} [{job.start}, {job.end}]: {problem}"
         for job, problem in ((job, _slice_problem(future)) for job, future in futures.items())
@@ -1117,9 +1140,11 @@ class RunResults:
 
 def run_all(args: argparse.Namespace, *, suffix: str, source: str) -> RunResults:
     """Every selected variant, in order or in parallel threads. In parallel,
-    the others run to completion before a failure is raised. A failed slice
-    of ``6_parallel`` is an outcome, not a failure: it is recorded in the
-    result and the run goes on."""
+    the others run to completion before a failure is raised, and an
+    interrupt of the main thread's wait requests the run's stop
+    (:func:`_wait_or_stop`), so a ``6_parallel`` variant starts no more of
+    its slices. A failed slice of ``6_parallel`` is an outcome, not a
+    failure: it is recorded in the result and the run goes on."""
     def run(variant: Variant) -> tuple[str, ParallelSlicesFailed | None]:
         try:
             return run_variant_cached(args, variant, suffix=suffix, source=source), None
@@ -1131,6 +1156,7 @@ def run_all(args: argparse.Namespace, *, suffix: str, source: str) -> RunResults
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(args.variants)) as pool:
             futures = {variant: pool.submit(run, variant) for variant in args.variants}
+            _wait_or_stop(futures.values())
         outcomes = {variant: future.result() for variant, future in futures.items()}
     return RunResults(
         tables={variant: table for variant, (table, _) in outcomes.items()},
@@ -1299,11 +1325,28 @@ def summarize(
         for variant, failure in (failures or {}).items()
     ]
     lines += [
-        f"  {variant.label}: judged against the declaration: {judgement.verdict} "
-        f"(exit {judgement.exit_code})"
+        f"  {variant.label}: judged against the declaration: {judgement.verdict}, exit "
+        f"{judgement.exit_code}, {parallel_cause(variant, verdicts, failures or {})}"
         for variant, judgement in (judgements or {}).items()
     ]
     return "\n".join(lines)
+
+
+def parallel_cause(
+    variant: Variant, verdicts: Verdicts, failures: Mapping[Variant, ParallelSlicesFailed],
+) -> str:
+    """What a ``6_parallel`` variant's judgement rests on, for the summary:
+    failed slices, or its comparison with the reference. Pure. A non-zero
+    comparison code can also mean the comparison itself failed; the log says
+    which."""
+    if variant in failures:
+        return "from failed slices"
+    rc = next((rc for (_, b), rc in verdicts.items() if b == variant), None)
+    if rc is None:
+        return "not compared"
+    if rc == 0:
+        return "no difference from the reference"
+    return "from a difference with the reference"
 
 
 # --------------------------------------------------------------------------
@@ -1836,6 +1879,10 @@ def _dry_run(args: argparse.Namespace, repo_dir: str) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # A stop request left in the process belongs to nothing this run does.
+    # Cleared once here, before any variant runs; never per variant, which
+    # could wipe a real stop.
+    dit_runstate.clear_stop()
     args = parse_args(argv)
     if args.job_costs is not None:
         return report_job_costs(args.job_costs, days=args.job_costs_days)
@@ -1906,6 +1953,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     failed_rc = max((j.exit_code for j in failed_judgements.values()), default=0)
     if args.skip_comparisons:
+        passed = [v.label for v in args.variants if v.parallel and v not in failures]
+        if passed:
+            logger.info("--skip-comparisons: no comparison and no judgement for %s (every "
+                        "slice passed)", ", ".join(passed))
         return failed_rc
     compared = {variant: table for variant, table in tables.items() if variant not in failures}
     problems = output_problems(compared)

@@ -1367,6 +1367,95 @@ def test_a_slice_not_started_when_the_run_is_asked_to_stop_counts_as_failed() ->
                for failure in raised.value.failures)
 
 
+def test_a_stop_while_slices_are_queued_starts_none_of_them() -> None:
+    """Three at once: the three first slices are in flight together (a
+    barrier), one of them asks the run to stop, and the 12 queued slices are
+    not started."""
+    args = _args(*WITH_PAR, "--max-concurrent-slices", "3", window=FIFTEEN_MONTHS)
+    args.image_tag = BUILT
+    barrier = threading.Barrier(3, timeout=30)
+    calls = []
+
+    def docker_run(image, argv, **kwargs):
+        calls.append(argv)
+        if barrier.wait() == 0:
+            runstate.request_stop("SIGTERM in a test")
+        barrier.wait()
+        return 0
+
+    with pytest.raises(mod.ParallelSlicesFailed) as raised:
+        _slices_run(args, PAR, docker_run)
+
+    assert len(calls) == 3
+    assert len(raised.value.failures) == 12
+    assert all("not started" in failure for failure in raised.value.failures)
+
+
+class _InterruptMainWait:
+    """``concurrent.futures.wait`` that raises ``KeyboardInterrupt`` in the
+    main thread once the first call has started (Ctrl-C), then lets that call
+    finish; in any other thread it waits as usual."""
+
+    def __init__(self):
+        self.started, self.release = threading.Event(), threading.Event()
+        self._wait = mod.concurrent.futures.wait
+
+    def wait(self, futures, *args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():
+            return self._wait(futures, *args, **kwargs)
+        assert self.started.wait(30)
+        self.release.set()
+        raise KeyboardInterrupt
+
+    def docker_run(self, calls):
+        def run(image, argv, **kwargs):
+            calls.append(argv)
+            self.started.set()
+            assert self.release.wait(30)
+            return 0
+        return run
+
+
+def test_ctrl_c_in_the_wait_starts_no_queued_slice() -> None:
+    args = _args(*WITH_PAR, "--max-concurrent-slices", "1", window=FIFTEEN_MONTHS)
+    args.image_tag = BUILT
+    interrupt, calls = _InterruptMainWait(), []
+
+    with (patch.object(mod.concurrent.futures, "wait", side_effect=interrupt.wait),
+          pytest.raises(KeyboardInterrupt)):
+        _slices_run(args, PAR, interrupt.docker_run(calls))
+
+    # The running slice finished; the 14 queued ones were not started.
+    assert len(calls) == 1
+    assert runstate.stop_requested() == "interrupted"
+
+
+def test_ctrl_c_in_the_wait_of_side_by_side_variants_stops_the_queued_slices() -> None:
+    """With --parallel the variants run in worker threads and the main thread
+    waits in run_all: an interrupt there stops the 6_parallel variant's queued
+    slices too."""
+    args = _stamped(_args(*WITH_PAR, "--parallel", "--max-concurrent-slices", "1",
+                          window=FIFTEEN_MONTHS))
+    args.run_context, args.image_tag = _CTX, BUILT
+    interrupt, calls = _InterruptMainWait(), []
+
+    def docker_run(image, argv, **kwargs):
+        if argv[-1].endswith("_6_parallel"):
+            return interrupt.docker_run(calls)(image, argv, **kwargs)
+        return 0
+
+    with (patch.object(dit_workflow, "read_cache", return_value=None),
+          patch.object(dit_workflow, "expires_at_for", return_value=EXPIRES),
+          patch.object(dit_workflow, "write_cache"),
+          patch.object(mod.dit_docker, "run", side_effect=docker_run),
+          patch.object(mod.concurrent.futures, "wait", side_effect=interrupt.wait),
+          pytest.raises(KeyboardInterrupt)):
+        mod.run_all(args, suffix=SUFFIX, source=PIN)
+
+    assert len(calls) == 1
+    assert runstate.stop_requested() == "interrupted"
+
+
 def test_a_failed_parallel_variant_writes_a_failed_row() -> None:
     args = _stamped(_args(*WITH_PAR))
     args.run_context, args.image_tag = _CTX, BUILT
@@ -1415,12 +1504,42 @@ def test_main_passes_identical_parallel_slices_and_says_how_to_record_it(caplog)
     assert b.calls.count("docker") == 6
 
 
-def test_main_fails_on_a_difference_in_the_parallel_slices(caplog) -> None:
+def test_main_fails_on_a_difference_in_the_parallel_slices(caplog, capsys) -> None:
     rc, b = _main(*WITH_PAR, compare_rc=lambda a, b_: int(b_.endswith("_6_parallel")))
 
     assert rc == 1
     assert "6_parallel: declaration unknown -- the parallel slices gave a different output" in (
         caplog.text)
+    assert ("6_parallel: judged against the declaration: declaration unknown, exit 1, from a "
+            "difference with the reference") in capsys.readouterr().err
+
+
+def test_main_says_when_the_parallel_slices_did_not_differ(capsys) -> None:
+    rc, _ = _main(*WITH_PAR)
+
+    assert rc == 0
+    assert ("6_parallel: judged against the declaration: declaration unknown, exit 0, no "
+            "difference from the reference") in capsys.readouterr().err
+
+
+def test_main_with_skip_comparisons_says_no_judgement_ran_for_passed_slices(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    rc, b = _main("--modes", "1_bf@base,6_parallel@base,6_parallel", "--skip-comparisons")
+
+    assert rc == 0 and "compare" not in b.calls
+    assert ("--skip-comparisons: no comparison and no judgement for 6_parallel@base, "
+            "6_parallel (every slice passed)") in caplog.text
+
+
+def test_main_clears_a_stop_request_left_in_the_process() -> None:
+    runstate.request_stop("left over from before this run")
+
+    rc, b = _main(*WITH_PAR)
+
+    assert rc == 0
+    # The reference's call and both slices ran.
+    assert b.calls.count("docker") == 3
+    assert runstate.stop_requested() is None
 
 
 def _main_failing_slice(*cli_args: str):
@@ -1452,7 +1571,8 @@ def test_main_judges_a_failed_slice_and_still_compares_the_others(parallel, capl
     assert "6_parallel: declaration unknown -- at least one parallel slice failed" in caplog.text
     summary = capsys.readouterr().err
     assert "6_parallel: 1 of 2 slice(s) failed; not compared" in summary
-    assert "6_parallel: judged against the declaration: declaration unknown (exit 1)" in summary
+    assert ("6_parallel: judged against the declaration: declaration unknown, exit 1, from "
+            "failed slices") in summary
 
 
 def test_main_judges_a_failed_slice_also_with_skip_comparisons() -> None:

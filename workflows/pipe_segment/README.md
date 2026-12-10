@@ -216,8 +216,16 @@ days are independent at the data level. The step's declaration is `unknown`
 - A failed slice does not stop the others. Once all are done, the failures
   are listed, the variant is neither checked nor compared, and its run-cache
   row is written with status `failed` (so `make dit-cancel` finds the table).
-  The other variants still run and are compared. A slice that has not started
-  when the build is cancelled is not started.
+  The other variants still run and are compared. The summary says, per
+  `6_parallel` variant, whether its exit code comes from failed slices or from
+  a difference with the reference.
+- A cancelled build or a Ctrl-C while slices wait for a free place asks the
+  run to stop (`dit.runstate`): the waiting slices are not started, the
+  running ones finish. A stop request left in the process from before is
+  cleared once at the start of the run.
+- With `--skip-comparisons`, a `6_parallel` variant whose slices all passed is
+  neither compared nor judged, and the log says so; one with a failed slice is
+  still judged (exit 1).
 - It never reads the run cache: a concurrency outcome need not repeat, and a
   hit would report an older run's result as this run's. The slices are in
   its cache key.
@@ -241,13 +249,16 @@ the documentation of [quotas](https://docs.cloud.google.com/bigquery/quotas) and
 | Mutating DML (`UPDATE`, `DELETE`, `MERGE`) running at once per table | 2 | |
 | Mutating DML queued per table | 20; more fail: "Too many DML statements outstanding against table ..., limit is 20" | Refuses more than 22 slices at once per variant (`MAX_SLICES_IN_FLIGHT`). Default 20: they fit in the queue even before any runs. Variants side by side (`--parallel`) write different tables, so they do not add up. |
 | Concurrent mutating DML on the same partition | they conflict; BigQuery reruns a conflicting statement up to three times | Warns in the plan when two slices touch the same calendar month. Month slices touch none. |
-| DML statements per table | 25 per 10 seconds | 22 DELETEs at most at once: under it. |
+| DML statements per table (quotas page) | 25 per 10 seconds | 22 DELETEs at most at once: under it. |
 | Table updates per partitioned table (query jobs that append, DML, metadata) | 50 per 10 seconds; the error ("too many partitioned table update operations") is transient | Warns when more than 10 slices run at once: v6.1.1 appends one day per query, one query after the other, so 10 slices whose queries take 2 seconds each reach 50 per 10 seconds (an assumption: query times are not measured). The BigQuery client restarts a query job that fails with `rateLimitExceeded` (read in google-cloud-bigquery 3.41.0; pipe-segment pins 3.40.1, not read). |
-| Partition modifications per column-partitioned table | 30,000 per day (DML does not count) | One append per day of the window at most: 457 for the 15 months. |
+| Partition modifications per column-partitioned table (quotas page) | 30,000 per day; DML statements do not count toward it | One append per day of the window at most: 457 for the 15 months. |
 
 Not known, and the run will show it: whether a `DELETE` that matches no row
 (the tables start empty) counts as a mutation of its partition, and so can
-conflict; how fast v6.1.1's day queries run when 15 slices run at once.
+conflict; how fast v6.1.1's day queries run when 15 slices run at once;
+whether gfw-common's retry of a metadata update that finds the table changed
+(a 412, retried for about 120 seconds) holds when many slices update the
+table's metadata at once.
 
 **The 15-month run** (the staging datalake's window, 2025-05-01 to
 2026-07-31; without `4_daily`, which would be 457 calls per daily variant):
