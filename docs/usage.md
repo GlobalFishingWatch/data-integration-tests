@@ -17,7 +17,7 @@ This page was moved out of the README on 2026-11-25. The commands are unchanged 
 
 ```bash
 python3 -m venv venv && source venv/bin/activate
-make install-pipe-gaps      # or install-port-visits / install-pipe-events / install-pipe-segment
+make install-pipe-gaps      # or install-port-visits / install-pipe-events / install-pipe-segment / install-encounters
 ```
 
 DIT itself is pipeline-agnostic. A pipeline's package is not in DIT's `requirements.txt`; the Makefile targets install it next to DIT.
@@ -52,7 +52,7 @@ dit run workflows/<pipeline>/<workflow>.py [workflow-args...]
 
 `dit run` loads the Python file and calls its `main(argv) -> int`. A workflow can also be imported and called from a test: DIT is a library first.
 
-Every workflow has `--help`. Seven of the ten have `--dry-run`, which reports what would be pinned and run and creates nothing: the cross-version wrappers, both pipe-gaps workflows, `port_visits/ais.py` and both pipe-segment workflows.
+Every workflow has `--help`. All eleven but `pipe_events/fishing.py` have `--dry-run`, which reports what would be pinned and run and creates nothing (the two encounters workflows since 2026-12-10; theirs also checks access and estimates the BigQuery bytes).
 
 **Example: Beam in a container, submitting to Dataflow.** Mode equivalence for port visits on the staging cohort. Run it from a clean pipe-anchorages checkout of a commit merged into `origin/main`; it then executes DIT's default image.
 
@@ -78,7 +78,7 @@ On a laptop the workflow mounts that `gcp` volume into the container. In Cloud B
 make dit-cloud PIPELINE=<checkout dir> WORKFLOW=workflows/<pkg>/<file>.py ARGS="..."
 ```
 
-returns a build id in seconds. What it does, its variables, and what to check after submitting: [`framework.md`](framework.md) § 9.
+returns a build id in seconds. What it does, its variables, and what to check after submitting: [`framework.md`](framework.md) § 9. `PIPELINE` is one of `pipe-gaps`, `anchorages_pipeline`, `pipe-events`, `pipe-segment` and `encounters_pipeline` (since 2026-12-10; always with `REF=v4.4.0`, see [`workflows/encounters/README.md`](../workflows/encounters/README.md) § Cloud Build).
 
 ---
 

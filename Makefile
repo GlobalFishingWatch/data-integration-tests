@@ -15,6 +15,7 @@ PIPE_GAPS_DIR    = $(PROJECTS)/pipe-gaps
 PORT_VISITS_DIR  = $(PROJECTS)/anchorages_pipeline
 PIPE_EVENTS_DIR  = $(PROJECTS)/pipe-events
 PIPE_SEGMENT_DIR = $(PROJECTS)/pipe-segment
+ENCOUNTERS_DIR   = $(PROJECTS)/encounters_pipeline
 
 # Default --no-deps on -ref / snapshot installs (assumes pipeline's transitive
 # deps haven't changed). Set FULLDEPS=1 to drop the flag and let pip reinstall
@@ -69,6 +70,15 @@ ANCHORAGES_PIPELINE_BEAM_VERSION  := 2.76.0
 # the pin of v5.0.2, until 2026-11-19: that constraint contradicts the
 # requirement of v5.0.3 and later.
 PIPE_SEGMENT_BEAM_VERSION         := 2.71.0
+# pipe-encounters:v4.4.0 -> apache-beam==2.71.0 (its requirements.txt; its
+# pyproject.toml requires apache-beam[gcp]~=2.70 and Python >= 3.12, so the
+# default ditbox fits). `pip show apache-beam` in DIT's default image, the
+# overlay of v4.4.0 (workflows/encounters/ais.py, DEFAULT_OVERLAY_IMAGE), says
+# 2.71.0 too (2026-12-10); its Dockerfile copies the 2.70.0 SDK launcher.
+# The workflow's DEFAULT_PIPELINE_BEAM_VERSION must equal this (tests check).
+# encounters_pipeline origin/main is v5.1.0 (Python >= 3.13, Beam ~=2.78): an
+# install of that checkout needs BEAM_VERSION= on the command line.
+ENCOUNTERS_PIPELINE_BEAM_VERSION  := 2.71.0
 # pipe-events deliberately omitted: it's a BQ-SQL-via-container pipeline,
 # the laptop venv never constructs a Beam graph for it, and no published
 # canonical beam version is recorded for the pipe-events image today.
@@ -86,7 +96,10 @@ PIPE_SEGMENT_BEAM_VERSION         := 2.71.0
 install-pipe-gaps install-pipe-gaps-ref snapshot-pipe-gaps:        BEAM_VERSION := $(PIPE_GAPS_BEAM_VERSION)
 install-port-visits install-port-visits-ref snapshot-port-visits:  BEAM_VERSION := $(ANCHORAGES_PIPELINE_BEAM_VERSION)
 install-pipe-segment install-pipe-segment-ref snapshot-pipe-segment: BEAM_VERSION := $(PIPE_SEGMENT_BEAM_VERSION)
-# install-all installs all four pipelines into one venv: the only one
+install-encounters install-encounters-ref snapshot-encounters: BEAM_VERSION := $(ENCOUNTERS_PIPELINE_BEAM_VERSION)
+# install-all installs four pipelines into one venv (not encounters: its
+# workflows run the pipeline in a container and never import it, and its
+# checkout's main needs Python 3.13): the only one
 # whose laptop submitter actually IS the laptop venv is pipe-gaps (others
 # use docker runner), so pin to pipe-gaps' beam version, 2.76.0 since
 # 2026-11-27. The other pipelines' package requirements accept it:
@@ -118,9 +131,9 @@ define WITH_BEAM_CONSTRAINT
 endef
 
 .PHONY: install \
-    install-pipe-gaps install-port-visits install-pipe-events install-pipe-segment install-all \
-    install-pipe-gaps-ref install-port-visits-ref install-pipe-events-ref install-pipe-segment-ref \
-    snapshot-pipe-gaps snapshot-port-visits snapshot-pipe-events snapshot-pipe-segment \
+    install-pipe-gaps install-port-visits install-pipe-events install-pipe-segment install-encounters install-all \
+    install-pipe-gaps-ref install-port-visits-ref install-pipe-events-ref install-pipe-segment-ref install-encounters-ref \
+    snapshot-pipe-gaps snapshot-port-visits snapshot-pipe-events snapshot-pipe-segment snapshot-encounters \
     clean-snapshot clean-snapshots \
     publish-ditbox dit-cloud dit-cancel
 
@@ -147,6 +160,12 @@ install-pipe-events:
 
 install-pipe-segment:
 	$(call WITH_BEAM_CONSTRAINT,$(PIP) install --constraint $$CONSTRAINT -e ".[dev]" -e "$(PIPE_SEGMENT_DIR)")
+
+# Encounters' workflows never import the pipeline (they run it in a container);
+# these targets exist for symmetry with the cloud path, pinned to the Beam of
+# DIT's default image (v4.4.0). Check out v4.4.0 first, or pass BEAM_VERSION=.
+install-encounters:
+	$(call WITH_BEAM_CONSTRAINT,$(PIP) install --constraint $$CONSTRAINT -e ".[dev]" -e "$(ENCOUNTERS_DIR)")
 
 install-all:
 	$(call WITH_BEAM_CONSTRAINT,$(PIP) install --constraint $$CONSTRAINT \
@@ -178,6 +197,10 @@ install-pipe-segment-ref:
 	@test -n "$(REF)" || { echo "REF is required: make $@ REF=<sha-or-branch>"; exit 1; }
 	$(call WITH_BEAM_CONSTRAINT,$(PIP) install --force-reinstall --constraint $$CONSTRAINT $(DEPS_FLAG) "git+file://$(PIPE_SEGMENT_DIR)@$(REF)")
 
+install-encounters-ref:
+	@test -n "$(REF)" || { echo "REF is required: make $@ REF=<sha-or-branch>"; exit 1; }
+	$(call WITH_BEAM_CONSTRAINT,$(PIP) install --force-reinstall --constraint $$CONSTRAINT $(DEPS_FLAG) "git+file://$(ENCOUNTERS_DIR)@$(REF)")
+
 # === Snapshot + install ===
 #
 # Build a deterministic orphan snapshot of the pipeline checkout's tracked
@@ -201,6 +224,9 @@ snapshot-pipe-events:
 snapshot-pipe-segment:
 	$(call WITH_BEAM_CONSTRAINT,scripts/snapshot-install.sh pipe-segment "$(PIPE_SEGMENT_DIR)" --constraint $$CONSTRAINT $(DEPS_FLAG))
 
+snapshot-encounters:
+	$(call WITH_BEAM_CONSTRAINT,scripts/snapshot-install.sh encounters_pipeline "$(ENCOUNTERS_DIR)" --constraint $$CONSTRAINT $(DEPS_FLAG))
+
 # === Cleanup ===
 #
 # Snapshots live forever by design (bytes-scale, hidden namespace). The
@@ -210,7 +236,7 @@ snapshot-pipe-segment:
 #   make clean-snapshot PIPELINE=pipe-gaps REF=<sha-or-full-ref>
 
 clean-snapshot:
-	@test -n "$(PIPELINE)" || { echo "PIPELINE required: PIPELINE=pipe-gaps | anchorages_pipeline | pipe-events | pipe-segment" >&2; exit 1; }
+	@test -n "$(PIPELINE)" || { echo "PIPELINE required: PIPELINE=pipe-gaps | anchorages_pipeline | pipe-events | pipe-segment | encounters_pipeline" >&2; exit 1; }
 	@test -n "$(REF)" || { echo "REF required: REF=<sha> or REF=refs/dit-snapshots/<pipeline>/<sha>" >&2; exit 1; }
 	@test -d "$(PROJECTS)/$(PIPELINE)" || { echo "pipeline dir not found: $(PROJECTS)/$(PIPELINE)" >&2; exit 1; }
 	scripts/clean-snapshot.sh "$(PROJECTS)/$(PIPELINE)" "$(REF)"
@@ -250,14 +276,17 @@ publish-ditbox:
 #
 # Required:
 #   WORKFLOW=workflows/<pipeline>/<name>.py
-#   PIPELINE=pipe-gaps | anchorages_pipeline | pipe-events | pipe-segment
+#   PIPELINE=pipe-gaps | anchorages_pipeline | pipe-events | pipe-segment | encounters_pipeline
 # Optional:
 #   ARGS="..."        # appended verbatim to `dit run <workflow>`
 #   REF=<sha-or-tag>  # pipeline ref to install non-editably; empty = editable from source upload
+#                      # (encounters: always REF=v4.4.0, the release DIT drives; the
+#                      # workflow refuses another commit on its default image)
 #   DIT_REF=<ref>     # dit ref to clone (default main)
 #   BEAM_VERSION=<x.y.z>  # pin apache-beam to match the worker image's beam version
 #                          # (pipe-gaps:v0.17.1 = 2.76.0; pipe-anchorages:v5.0.1 = 2.76.0;
-#                          # pipe-segment:v5.1.0 = 2.71.0). Auto-defaulted below
+#                          # pipe-segment:v5.1.0 = 2.71.0; pipe-encounters:v4.4.0 =
+#                          # 2.71.0). Auto-defaulted below
 #                          # per PIPELINE from the constants at the top of this
 #                          # Makefile (same values the laptop install targets use).
 #   DITBOX=<tag>      # ditbox image tag the run executes in (default latest, Python 3.12).
@@ -293,6 +322,9 @@ endif
 ifeq ($(PIPELINE),pipe-segment)
   BEAM_VERSION ?= $(PIPE_SEGMENT_BEAM_VERSION)
 endif
+ifeq ($(PIPELINE),encounters_pipeline)
+  BEAM_VERSION ?= $(ENCOUNTERS_PIPELINE_BEAM_VERSION)
+endif
 
 # Resolve the pipeline_commit on the laptop (where git-push creds live) and
 # always thread it into the build as _PIPELINE_COMMIT, so the in-cloud workflow
@@ -323,7 +355,7 @@ ASYNC_FLAG = $(if $(WAIT),,--async)
 
 dit-cloud:
 	@test -n "$(WORKFLOW)" || { echo "WORKFLOW required: WORKFLOW=workflows/..." >&2; exit 1; }
-	@test -n "$(PIPELINE)" || { echo "PIPELINE required: anchorages_pipeline | pipe-gaps | pipe-events | pipe-segment" >&2; exit 1; }
+	@test -n "$(PIPELINE)" || { echo "PIPELINE required: anchorages_pipeline | pipe-gaps | pipe-events | pipe-segment | encounters_pipeline" >&2; exit 1; }
 	@test -d "$(PROJECTS)/$(PIPELINE)" || { echo "pipeline dir not found: $(PROJECTS)/$(PIPELINE)" >&2; exit 1; }
 	@if [ -n "$(DITBOX)" ] && [ "$(DITBOX)" != latest ] && [ "$(origin BEAM_VERSION)" = file ]; then \
 	    echo "DITBOX=$(DITBOX) needs an explicit BEAM_VERSION: the per-pipeline default ($(BEAM_VERSION)) is the pin of the 3.12-era release; a ref that needs another ditbox usually pins a newer Beam (pipe-anchorages v5.1.1 and PR #184's cd3f9b0: 2.78.0). Pass BEAM_VERSION=x.y.z, or BEAM_VERSION= for none." >&2; \

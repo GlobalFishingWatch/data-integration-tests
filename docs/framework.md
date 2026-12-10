@@ -369,6 +369,8 @@ All DIT images live under `gcr.io/world-fishing-827/dit/`. Naming table: [`conve
 
 An overlay default must be rebuilt whenever production moves to a new pipeline version. The drift check reports when that is due (section 10).
 
+Encounters (overlay default since 2026-12-10) also refuses reviewed code at another commit than the release its default image holds (v4.4.0): the checkout's `main` is a later CLI generation, and the run would record a commit that did not run.
+
 ---
 
 ## 8. Dataflow knobs, job names and labels
@@ -466,7 +468,7 @@ Read from the `dit-cloud` target in the [`Makefile`](../Makefile).
 | `ARGS` | Appended to `dit run <workflow>` |
 | `REF` | Pipeline ref to install, non-editable. Empty: the uploaded working tree, editable. |
 | `DIT_REF` | DIT ref to clone (default `main`). A branch or tag: it is passed to `git clone --branch`. |
-| `BEAM_VERSION` | Pins apache-beam in the build. Defaults per pipeline from the Makefile's constants. |
+| `BEAM_VERSION` | Pins apache-beam in the build. Defaults per pipeline from the Makefile's constants: `pipe-gaps`, `anchorages_pipeline`, `pipe-segment` and `encounters_pipeline` (since 2026-12-10; run it with `REF=v4.4.0`, see [`workflows/encounters/README.md`](../workflows/encounters/README.md) § Cloud Build). None for `pipe-events`. |
 | `DITBOX` | ditbox image tag the build runs in (default `latest`, Python 3.12). `py313` for a pipeline ref that requires Python 3.13, see below. |
 | `WAIT`, `REQUIRE_CLEAN` | See above |
 
@@ -491,7 +493,7 @@ The build runs as `automated-testing@world-fishing-827`, for at most 24 hours. I
 - `make publish-ditbox DITBOX_PYTHON=3.13` builds the same Dockerfile on `python:3.13-slim` and pushes `:py313` and `:py313-<short sha>`. It never touches `:latest`.
 - A run opts in with `make dit-cloud DITBOX=py313`. It must also pass `BEAM_VERSION` explicitly, or `make` stops before submitting: such a ref pins a newer Beam than the per-pipeline default. pipe-anchorages v5.1.1 and PR #184's cd3f9b0 pin 2.78.0.
 - A guard step in the ditbox build refuses to push a non-3.12 Python to `:latest`.
-- The default stays `:latest` on 3.12 until every pipeline's DIT default installs on 3.13. pipe-gaps v0.17.1 and pipe-segment v5.1.0 declare `>= 3.12`; pipe-events v4.2.17 declares nothing; none of these was tried on 3.13.
+- The default stays `:latest` on 3.12 until every pipeline's DIT default installs on 3.13. pipe-gaps v0.17.1, pipe-segment v5.1.0 and pipe-encounters v4.4.0 declare `>= 3.12`; pipe-events v4.2.17 declares nothing; none of these was tried on 3.13.
 
 Two consequences:
 

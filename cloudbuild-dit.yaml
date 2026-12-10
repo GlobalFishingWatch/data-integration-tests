@@ -22,7 +22,7 @@
 substitutions:
   # Required:
   _WORKFLOW: ''       # workflow path inside the dit checkout, e.g. workflows/port_visits/ais.py
-  _PIPELINE: ''       # pipeline name: pipe-gaps | anchorages_pipeline | pipe-events
+  _PIPELINE: ''       # pipeline name: pipe-gaps | anchorages_pipeline | pipe-events | pipe-segment | encounters_pipeline
   # Optional:
   _ARGS: ''           # args appended to `dit run <workflow>`
   _REF: ''            # pipeline ref to install; empty -> editable install from the source upload
@@ -48,7 +48,10 @@ substitutions:
   # construction environment and pipeline runtime environment are not
   # compatible". The right value depends on which worker image the workflow
   # uses (pipe-gaps:v0.17.1 -> 2.76.0; pipe-anchorages:v5.0.1 -> 2.76.0;
-  # pipe-segment:v5.0.3 -> 2.71.0). When non-empty, this is passed to uv as
+  # pipe-segment:v5.0.3 -> 2.71.0; pipe-encounters:v4.4.0 -> 2.71.0). For the
+  # docker-runner workflows (all but pipe-gaps) the pipeline install below is
+  # not what runs the pipeline -- the container image is -- so the pin is kept
+  # for symmetry (see the Makefile). When non-empty, this is passed to uv as
   # a --constraint so any fresh resolution is held to the right version;
   # empty disables the constraint.
   #
