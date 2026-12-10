@@ -446,7 +446,11 @@ required.
     and highest day; partition metadata, read 2026-12-10). So the estimate is low
     for denser input (production's normalized messages are about 14 times
     denser per day; not run) and high for thinner. Linear in days is assumed
-    between the one-day and the 457-day jobs.
+    between the one-day and the 457-day jobs. The fit rests on two vCPU sizes
+    (24 and 100 per job) and two job lengths (1 and 454 to 457 days): an
+    estimate below 24 vCPU (e.g. a cap of 4, about 3.5 hours side by side and
+    about 13 with `--no-parallel`) and DirectRunner's per-day cost assume the
+    scaled part grows as 1 / vCPU, and neither is measured.
   - The plan log (and `--dry-run`) states the window, the jobs per variant,
     this estimate and the Dataflow workers at once, and warns when a variant
     has more than 100 jobs, the estimate reaches 12 hours (naming

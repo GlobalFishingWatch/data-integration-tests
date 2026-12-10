@@ -700,6 +700,12 @@ def _plans(args: argparse.Namespace) -> dict[Variant, tuple[Job, ...]]:
 #: minutes per day, against 0.39 here (0.034 + 0.355). So the
 #: estimate is low for denser input (production's normalized messages are
 #: about 14 times denser per day) and high for thinner (the 2020 cohort).
+#:
+#: The fit rests on two vCPU sizes (24 and 100 per job) and two job lengths (1
+#: and 454 to 457 days). Below 24 vCPU (e.g. a cap of 4: about 3.5 h for the
+#: default run side by side, about 13 h with --no-parallel) and for
+#: DirectRunner's per-day cost, the estimate assumes the scaled part grows as
+#: 1 / vCPU; neither is measured.
 ESTIMATE_DATAFLOW_JOB_MINUTES = 8.0
 ESTIMATE_UNSCALED_MINUTES_PER_DAY = 0.034
 ESTIMATE_SCALED_MINUTES_PER_DAY = 0.355

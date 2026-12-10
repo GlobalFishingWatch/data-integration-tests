@@ -348,8 +348,8 @@ def test_bad_windows_fail_at_parse_time(cli, message) -> None:
 def test_the_default_plan_runs_side_by_side_and_raises_no_timeout_warning() -> None:
     """The default since 2026-12-10: the variants side by side, so the longest
     variant counts; each job capped at 25 by the vCPU budget, about 1.2 h by
-    the rough estimate on the default window (about 5.4 h at the old cap of
-    4), and no warning."""
+    the rough estimate on the default window (the same model gives about 3.5 h
+    at the old cap of 4; the old June-based model gave 5.4 h), and no warning."""
     args = mod.parse_args([])
     plans = mod._plans(args)
     assert args.parallel is True
