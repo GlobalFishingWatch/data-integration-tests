@@ -46,7 +46,7 @@ Contents:
 | `7_bfdrerun` | 7: `2_bfd`, then D8, D9, D10 again | Rerunning the last days after daily runs. | `port_visits/ais.py`, opt-in |
 | `4_daily` | 10: one job per day | Every day boundary is a job boundary. | `pipe_segment/ais.py` (opt-in), `pipe_segment/segment_vessel_daily.py` |
 | `8_chunks` | 3 in order: D1–D4, D5–D8, D9–D10 | A backfill cut into chunks. | `pipe_segment/segment_vessel_daily.py` |
-| `6_parallel` | 3 at once: D1–D4, D5–D8, D9–D10 | A backfill that loads several slices at the same time. | `port_visits/ais.py`, step 1 only, opt-in |
+| `6_parallel` | 3 at once: D1–D4, D5–D8, D9–D10 | A backfill that loads several slices at the same time. | `port_visits/ais.py`, step 1 only, opt-in; `pipe_segment/segment_vessel_daily.py`, opt-in |
 | `4_mutate_recover` | 7: a backfill, daily runs for some vessels, daily runs for all | Data for some vessels arriving late. | `pipe_gaps/mode_equivalence.py`, opt-in |
 | outage recovery | 3 stages, and one clean backfill (the oracle) | Days missed by an outage, then a recovery backfill. | `pipe_gaps/outage_recovery.py` |
 
@@ -178,7 +178,10 @@ Example step: port visits' step 1 (`port-state-transitions`, DIT's `thin_port_me
 
 All three jobs are submitted at once and write into one table, which is compared with `1_bf`'s. **If `6_parallel` differs from `1_bf`, or a slice fails, suspect concurrent writes into one table** (deletes and inserts on the same partition at the same time, or the create-table hook racing), **or a step that needs the slice before it**: such a step must run in order. A step that carries state cannot run this way at all: slice 2 would need the state of D4 while slice 1 is still writing it (the crosses in the figure).
 
-The verdict is judged against the step's declaration ([`framework.md`](framework.md) § 11): a step declared forbidden is still run, as a negative test. Only port visits' step 1 has this mode today, opt-in (`--steps thin_port_messages`, with `1_bf` in `--modes`); details in [`workflows/port_visits/README.md`](../workflows/port_visits/README.md) § `6_parallel`.
+The verdict is judged against the step's declaration ([`framework.md`](framework.md) § 11): a step declared forbidden is still run, as a negative test. Two workflows have the mode, both opt-in:
+
+- port visits' step 1 (`--steps thin_port_messages`, with `1_bf` in `--modes`); details in [`workflows/port_visits/README.md`](../workflows/port_visits/README.md) § `6_parallel`;
+- pipe-segment's `segment-vessel-daily` (`segment_vessel_daily.py`, on both sides: `6_parallel` and `6_parallel@base`), compared with the reference, `1_bf@base` by default. Each day reads only the input, never the step's own output, so the days are independent; what slices can still collide on is the output table's monthly partitions. The workflow refuses more slices at once than BigQuery's DML places per table, and warns when slices share a month. Details in [`workflows/pipe_segment/README.md`](../workflows/pipe_segment/README.md) § "`6_parallel`: slices at the same time".
 
 ## How pipe-gaps runs the daily modes
 
@@ -307,7 +310,7 @@ The last column is the step's declaration in `workflows/<pipeline>/orchestration
 | encounters `create_raw_encounters` | nothing | deletes the encounters that start in its days, appends | `3_bftruncate`. The raw table is the discriminating one for rerun logic. The workflow has no parallel mode. | allowed; independent of the previous run; claimed |
 | encounters `merge_encounters` | nothing between jobs: rebuilds from the start | replaces the whole table | Shows non-determinism, not rerun bugs: "the recompute is reproducible", not "the modes agree". | unknown; untested |
 | pipe-events `incremental_events` | the events merged so far | merges each slice into them; reads messages from one day before its slice | `2_bfd`, `3_bftruncate`. | forbidden; depends on the previous run; claimed |
-| pipe-segment `segment-vessel-daily` (v6) | nothing; each day reads a 30-day window of input | deletes its days, appends | `8_chunks` (chunk edges inside the window), `4_daily` (production's daily path), `1_bf` (one query for the whole range in PR #257). | unknown; untested |
+| pipe-segment `segment-vessel-daily` (v6) | nothing; each day reads a 30-day window of input | deletes its days, appends | `8_chunks` (chunk edges inside the window), `4_daily` (production's daily path), `1_bf` (one query for the whole range in PR #257), `6_parallel` (it reads nothing of its own output; slices of whole months share no partition of its output table). | unknown; untested |
 
 For a new step, ask:
 
@@ -329,7 +332,7 @@ The figures show one shape per mode. The workflows implement the modes with thes
 | `pipe_gaps/outage_recovery.py` | inclusive | 3 stages, and the oracle | none | none | the staged run's latest-state view against the oracle's |
 | `port_visits/ais.py` | inclusive | `1_bf`, `2_bfd`, `3_bftruncate`; `6_parallel` and `7_bfdrerun` opt-in; variants by visits value and side | 3 days | one day; step 2 without the state flag rebuilds from `--start` | the last selected step: visits on `visit_id`, or step 1's table on `identifier, timestamp`; for variants that write state, the state of the last day; reference or every pair |
 | `pipe_segment/ais.py` | inclusive | `1_bf`, `2_bfd`, `3_bftruncate`; `4_daily` opt-in; variants by segmenter and side | 3 days | one day | `messages_segmented`, `fragments`, `segments` (the discriminating one); reference (`1_bf:full-history` by default) or every pair |
-| `pipe_segment/segment_vessel_daily.py` | inclusive | `1_bf`, `2_bfd`, `3_bftruncate`, `4_daily`, `8_chunks`; variants by side | 3 days | one day | `segment_vessel_daily` on `seg_id, ssvid, day`, exactly; reference (`1_bf@base`) or every pair |
+| `pipe_segment/segment_vessel_daily.py` | inclusive | `1_bf`, `2_bfd`, `3_bftruncate`, `4_daily`, `8_chunks`; `6_parallel` opt-in; variants by side | 3 days | one day | `segment_vessel_daily` on `seg_id, ssvid, day`, exactly; reference (`1_bf@base`) or every pair, `6_parallel` with the reference only |
 | `pipe_events/fishing.py` | half-open | `1_bf`, `2_bfd`, `3_bftruncate` | 3 days | one day | the `_fishing_events` and `_product_events_fishing` views on `event_id`; every pair |
 | `encounters/ais.py`, `encounters/vms.py` | inclusive | `1_bf`, `2_bfd`, `3_bftruncate` | 3 days | one day; `merge_encounters` rebuilds from `--start` | raw encounters (the discriminating one) and merged encounters, on `encounter_id`; every pair |
 

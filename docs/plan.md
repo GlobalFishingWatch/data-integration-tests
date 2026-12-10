@@ -413,6 +413,8 @@ A step that recomputes its whole history on every run (port visits' step 2 write
 
 **First consumer:** `workflows/port_visits/ais.py`, mode `6_parallel`, step 1 only. Numbered 6 so it clashes with no mode of another workflow (4 and 5 are taken by pipe-gaps and pipe-segment). Step 2 is refused: it writes its whole table with WRITE_TRUNCATE (pipe-anchorages v5.0.1, `pipelines/port_visits/main.py`, read, not run), so slices would replace each other's output.
 
+**Second consumer (2026-12-10):** `workflows/pipe_segment/segment_vessel_daily.py`, mode `6_parallel`, for pipe-segment's `segment-vessel-daily` step (declared `unknown`), on both sides (`6_parallel@base` runs production's image). Each day reads only the input, never the step's output (v6.1.1 and PR #257's head, read), so the slices are independent at the data level; they can still collide on the output table's monthly partitions. It is compared with the run's reference (the first selected variant, which must run its calls in order), refuses more than 22 slices at once per table (BigQuery's 2 running and 20 queued mutating DML statements), and warns when slices share a month or when more than 10 run at once (50 table updates per 10 seconds per partitioned table). Not run yet.
+
 **Candidate next consumers** (not decided): encounters' raw step (allowed), and the forbidden ones as negative tests (segmenter, incremental fishing events, gaps). Each takes the mode in its own workflow and reuses `dit.slices` and `judge`.
 
 ## Per-side adjustments: bindings that differ in their interface (2026-11-24)

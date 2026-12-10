@@ -157,6 +157,7 @@ The unit is a variant: a mode and a side. Each variant writes its own table.
 | `3_bftruncate` | one call over the whole window, then the tail days again |
 | `4_daily` | one call per day: production's daily path |
 | `8_chunks` | consecutive chunks (`--chunks`, default `15d`, the VMS daily DAG's range; `month` cuts calendar months) |
+| `6_parallel` | slices (`--slices`, default `month`) whose calls run at the same time, into one table; opt-in (§ "`6_parallel`: slices at the same time") |
 
 A `--modes` entry ending in `@base` runs on `--base-image`, by default
 production's own image of v6.1.1
@@ -181,6 +182,89 @@ compares every pair). Any difference exits 1.
   no tie-break (on both sides). The default window's input has 50 groups of
   tied rows (101 rows) among the rows that `LEAD` orders (query, 2026-12-09).
   Whether a tie changes a result is not known.
+
+### `6_parallel`: slices at the same time
+
+Added 2026-12-10 at the owner's request. Not run yet.
+
+**Why the step may allow it.** At v6.1.1 and at the PR head (9a1ca86), each
+day's output reads only `segment_identity_daily` over `[D - 29, D]`, never
+the step's own output (`src/pipe_segment/pipelines/segment_vessel_daily/main.py`,
+`assets/queries/segment_vessel_daily.sql.j2`, read with `git show`). So the
+days are independent at the data level. The step's declaration is `unknown`
+(`orchestration.py`); this mode tests it.
+
+**What it does.**
+
+- The window is cut into slices by `--slices` (a `dit.slices` spec, default
+  `month`). At least two, covering the window exactly once.
+- Each slice is one call. Every slice writes into the variant's one table.
+  Both sides may run it: `6_parallel` runs the head, `6_parallel@base`
+  production's v6.1.1 image.
+- `--max-concurrent-slices N` caps how many run at once. Default: all, at
+  most 20. More than 22 at once is refused (below). A cap makes the other
+  slices wait, which weakens the test.
+- It is compared with the reference only, `1_bf@base` by default, exactly, on
+  `seg_id, ssvid, day`. `--compare all-pairs` applies to the other variants.
+  The reference must run its calls in order, so `--modes` with `6_parallel`
+  entries alone is refused.
+- The outcome (identical, different, or a slice failed) is judged against
+  the declaration (`dit.orchestration.judge`, [`docs/framework.md`](../../docs/framework.md)
+  § 11). With `unknown`, a difference or a failed slice exits 1. The log says
+  how a passing run can be recorded: by hand, in `orchestration.py`. Nothing
+  changes the declaration automatically.
+- A failed slice does not stop the others. Once all are done, the failures
+  are listed, the variant is neither checked nor compared, and its run-cache
+  row is written with status `failed` (so `make dit-cancel` finds the table).
+  The other variants still run and are compared. A slice that has not started
+  when the build is cancelled is not started.
+- It never reads the run cache: a concurrency outcome need not repeat, and a
+  hit would report an older run's result as this run's. The slices are in
+  its cache key.
+- Every line a call's container writes starts with its variant, and for this
+  mode its slice: `[6_parallel@base slice 3/15] ...`. (The prefix is new for
+  every mode of this workflow; the calls and tables are unchanged.)
+- `--slices` and `--max-concurrent-slices` without a `6_parallel` entry are
+  refused, as in port visits.
+
+**What slices can still collide on: the output table.** Each call creates the
+table if needed, deletes its days with a DML `DELETE`, appends them with query
+jobs (WRITE_APPEND; one query per day at v6.1.1, one per call at the PR head),
+then updates the table's metadata (gfw-common v0.28.0 retries that update when
+the table changed meanwhile). The table is partitioned by MONTH on `day`
+(`table_config.py`). BigQuery's documented limits (read 2026-12-10 through
+the documentation of [quotas](https://docs.cloud.google.com/bigquery/quotas) and of
+[DML](https://docs.cloud.google.com/bigquery/docs/data-manipulation-language)):
+
+| Limit | Value | What the workflow does |
+|---|---|---|
+| Mutating DML (`UPDATE`, `DELETE`, `MERGE`) running at once per table | 2 | |
+| Mutating DML queued per table | 20; more fail: "Too many DML statements outstanding against table ..., limit is 20" | Refuses more than 22 slices at once per variant (`MAX_SLICES_IN_FLIGHT`). Default 20: they fit in the queue even before any runs. Variants side by side (`--parallel`) write different tables, so they do not add up. |
+| Concurrent mutating DML on the same partition | they conflict; BigQuery reruns a conflicting statement up to three times | Warns in the plan when two slices touch the same calendar month. Month slices touch none. |
+| DML statements per table | 25 per 10 seconds | 22 DELETEs at most at once: under it. |
+| Table updates per partitioned table (query jobs that append, DML, metadata) | 50 per 10 seconds; the error ("too many partitioned table update operations") is transient | Warns when more than 10 slices run at once: v6.1.1 appends one day per query, one query after the other, so 10 slices whose queries take 2 seconds each reach 50 per 10 seconds (an assumption: query times are not measured). The BigQuery client restarts a query job that fails with `rateLimitExceeded` (read in google-cloud-bigquery 3.41.0; pipe-segment pins 3.40.1, not read). |
+| Partition modifications per column-partitioned table | 30,000 per day (DML does not count) | One append per day of the window at most: 457 for the 15 months. |
+
+Not known, and the run will show it: whether a `DELETE` that matches no row
+(the tables start empty) counts as a mutation of its partition, and so can
+conflict; how fast v6.1.1's day queries run when 15 slices run at once.
+
+**The 15-month run** (the staging datalake's window, 2025-05-01 to
+2026-07-31; without `4_daily`, which would be 457 calls per daily variant):
+
+```bash
+make dit-cloud PROJECTS=/tmp/dit-projects PIPELINE=pipe-segment REQUIRE_CLEAN=1 \
+    DITBOX=py313 BEAM_VERSION=2.78.0 \
+    WORKFLOW=workflows/pipe_segment/segment_vessel_daily.py \
+    ARGS="--experiment-id pr257 --start 2025-05-01 --end 2026-07-31 --parallel --modes 1_bf@base,1_bf,2_bfd,3_bftruncate,8_chunks,6_parallel@base,6_parallel"
+```
+
+Add `--dry-run` to `ARGS` first. It plans 71 calls in 7 variants (1, 1, 4, 4,
+31 chunks of 15 days, and 15 month slices on each side) and 6 comparisons, all
+with `1_bf@base`. The copy covers 2025-04-02 to 2026-07-31. Month slices share
+no partition; the plan warns about the append rate (15 slices at once on each
+`6_parallel` table, above 10). `1_bf@base` is one call of 457 day queries one
+after the other on v6.1.1, which likely sets the run's length; not measured.
 
 ### Input and pin
 
@@ -313,6 +397,9 @@ production's input (§ "Run history").
 - Not checked separately: whether the default window's `LEAD` ties change any
   result (the comparisons are exact and IDENTICAL), and a range that starts on
   the table's first day (2012-01-01, empty lookback; possible with `--start`).
+- Not run: `6_parallel` (2026-12-10). Its BigQuery limits are read from the
+  documentation; its handling of slices, failures and the judgement is tested
+  against mocks only.
 
 ## No satellite timing offsets in DIT
 

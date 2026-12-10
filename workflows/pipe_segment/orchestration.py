@@ -1,9 +1,12 @@
 """Orchestration declarations of the segment group's steps (pipe-segment).
 
 See ``dit.orchestration`` for the fields and ``docs/plan.md`` § "Orchestration
-capabilities" for how they map to Airflow. Nothing here is set by a run, and
-neither segmenter workflow has a parallel-slices mode yet (``ais.py``'s
+capabilities" for how they map to Airflow. Nothing here is set by a run.
+Neither segmenter workflow has a parallel-slices mode (``ais.py``'s
 ``4_daily`` runs its daily jobs one after the other, through ``dit.slices``).
+``segment_vessel_daily.py``'s ``6_parallel`` (2026-12-10) tests the
+``segment_vessel_daily`` step and is judged against its entry below; the
+entry stays ``unknown`` until someone records a run by hand.
 """
 from __future__ import annotations
 

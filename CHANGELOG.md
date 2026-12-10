@@ -6,6 +6,24 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-10: `6_parallel` in `pipe_segment/segment_vessel_daily.py`
+
+Owner request of 2026-12-10: test whether pipe-segment's `segment-vessel-daily` step can load slices of a window at the same time, as port visits' `6_parallel` does for its first step. At v6.1.1 and at PR #257's head each day's output reads only the input over `[D - 29, D]`, never the step's own output (read with `git show`), so the days are independent at the data level. The step's declaration stays `unknown`. Not run yet.
+
+#### Added
+- **Mode `6_parallel`, opt-in, on both sides** (`6_parallel` on the head, `6_parallel@base` on production's v6.1.1 image): the window cut into slices (`--slices`, a `dit.slices` spec, default `month`) whose calls run at the same time, every slice into the variant's one table.
+  - Compared with the run's reference only (`1_bf@base` by default), exactly on `seg_id, ssvid, day`; `--compare all-pairs` applies to the other variants. The outcome (identical, different, or a slice failed) is judged against the step's declaration (`dit.orchestration.judge`): with `unknown`, a difference or a failed slice exits 1. The log says how a passing run can be recorded, by hand in `workflows/pipe_segment/orchestration.py`.
+  - A failed slice does not stop the others: all are awaited, the failures are listed, the variant is neither checked nor compared, its run-cache row is written with status `failed`, and the other variants still run and are compared. Judged also under `--skip-comparisons`. A slice not yet started when the build is cancelled (`dit.runstate`'s stop request) is not started.
+  - It never reads the run cache; its slices are in its cache key.
+- **`--slices`** and **`--max-concurrent-slices N`** (default: all slices, at most 20). Both refused without a `6_parallel` entry, as in port visits.
+- **Refusals at argument parsing**: a selection of `6_parallel` entries alone (the reference must run its calls in order); a spec that does not cover the window exactly once; a single slice (the same call as `1_bf`); more than 22 slices at once per variant. Each call starts with a DML `DELETE`, and BigQuery runs at most 2 mutating DML statements at once per table and queues 20 more; further ones fail ("Too many DML statements outstanding"). Variants side by side write different tables, so they do not add up.
+- **Plan warnings** (in the run's log and in `--dry-run`): slices that share a calendar month (the output table is partitioned by MONTH on `day`, so their DELETEs and appends run in one partition at once; BigQuery reruns a conflicting DML statement up to three times); more than 10 slices at once (v6.1.1 appends one day per query, and BigQuery allows 50 table updates per 10 seconds per partitioned table; the 10 assumes a day query takes at least 2 seconds, not measured). Month slices share no partition.
+- **The plan** names the slices, how many run at once, the DELETEs outstanding per table and the judgement; a slice's plan line reads `6_parallel@base slice 3/15: ...`.
+
+#### Changed
+- **Every line a call's container writes starts with its variant** (`[2_bfd] ...`), and for `6_parallel` its slice (`[6_parallel@base slice 3/15] ...`), through `dit.runners.docker.run(output_prefix=...)`. Output only: for every run without `6_parallel` the calls, their argv, the tables, the cache keys and the pairs compared are those of before (pinned by a fingerprint computed at origin/main 1614279 for three runs, the default one included).
+- `run_all` returns the tables and the failed `6_parallel` variants (`RunResults`); `plan_slices` and `plan_jobs` take `slices` (default `month`).
+
 ### 2026-12-10: figures of the orchestration modes
 
 #### Added

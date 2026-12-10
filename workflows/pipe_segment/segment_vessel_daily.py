@@ -5,10 +5,12 @@ in a single query", head 9a1ca86) against production's release v6.1.1
 (81780b9, pipe-segment ``origin/main`` on 2026-12-09). It works for any
 pipe-segment version with the v6 command line.
 
-Nothing here has run yet. What the docstrings say about pipe-segment was read
-from its code with ``git show`` / ``git diff`` (v6.1.1 and the PR head); what
-they say about production was read from composer-dags-production's rendered
-DAG snapshots (``dit composer-dag``). Inferences are labelled.
+The sequential modes ran in Cloud Build on 2026-12-09 and 2026-12-10
+(``workflows/pipe_segment/README.md``, run history); ``6_parallel`` (added
+2026-12-10) has not run yet. What the docstrings say about pipe-segment was
+read from its code with ``git show`` / ``git diff`` (v6.1.1 and the PR head);
+what they say about production was read from composer-dags-production's
+rendered DAG snapshots (``dit composer-dag``). Inferences are labelled.
 
 The step
 --------
@@ -35,7 +37,7 @@ The unit: (mode, side)
 ----------------------
 A *variant* is a mode (how the window is cut into calls) and a side (which
 code runs). Each variant writes its own output table; its calls run one after
-the other.
+the other, except those of ``6_parallel``, which run at the same time.
 
 Modes (``--modes``):
 
@@ -55,6 +57,10 @@ Modes (``--modes``):
   backfill is cut). Each chunk must read its own 29-day lookback, so a chunk
   edge inside a window is where a lookback error would show. (The number 8:
   modes 4 to 7 are taken in other workflows.)
+* ``6_parallel``: the window cut into slices (``--slices``, default
+  ``month``) whose calls run at the same time, all into the variant's one
+  table. Opt-in. Same number and meaning as port visits' ``6_parallel``.
+  Below.
 
 Sides (a ``--modes`` entry ends in ``@base`` for the base):
 
@@ -91,6 +97,51 @@ compared with it (``--compare reference``; ``all-pairs`` compares every pair).
 
 Any difference fails the run (exit 1), as in the other mode-equivalence
 workflows.
+
+Parallel slices: ``6_parallel``
+-------------------------------
+At v6.1.1 and at the PR head each day's output reads only the input over
+``[D - 29, D]``, never the step's own output (``main.py``,
+``segment_vessel_daily.sql.j2``): days are independent at the data level, so
+slices could load at the same time. The step's declaration says ``unknown``
+(``workflows/pipe_segment/orchestration.py``); this mode tests it.
+
+* One call per slice, every slice into the variant's one table; ``6_parallel@base``
+  runs production's image. ``--max-concurrent-slices`` caps how many run at
+  once; default: all, at most ``DEFAULT_MAX_CONCURRENT_SLICES`` (20).
+* It is compared with the reference only (``--compare`` decides the pairs of
+  the other variants), which must run its calls in order: a selection of
+  ``6_parallel`` variants alone is refused. The outcome (identical, different,
+  or a slice failed) is judged against the declaration
+  (``dit.orchestration.judge``); with ``unknown`` a difference or a failure
+  exits 1. The declaration is not changed: a passing run is recorded by hand.
+* A failed slice is an outcome, not a crash: every slice is awaited, the
+  failures are listed, the variant is not compared, and its run-cache row is
+  written with status ``failed``. The mode never reads the run cache.
+
+Each call creates the table if needed, deletes its days (a DML ``DELETE``),
+appends them with query jobs (WRITE_APPEND; one per day at v6.1.1, one per
+call at the PR head), then patches the table's metadata. The table is
+partitioned by MONTH on ``day`` (``table_config.py``). BigQuery's limits
+(docs.cloud.google.com/bigquery/quotas and .../docs/data-manipulation-language,
+read 2026-12-10):
+
+* at most 2 mutating DML statements run at once per table, up to 20 more
+  wait; more fail ("Too many DML statements outstanding"). So no more than
+  22 slices may run at once per table (``MAX_SLICES_IN_FLIGHT``, refused at
+  parse time); variants side by side write different tables, so they count
+  per table;
+* concurrent mutating DML on the same partition conflict, and BigQuery reruns
+  a conflicting statement up to three times. Slices that share a calendar
+  month delete from one monthly partition at once: the plan warns. Month
+  slices share none. Whether a ``DELETE`` that matches no row counts as a
+  mutation of its partition is not documented; a run will show;
+* 50 table updates per 10 seconds per partitioned table (appends, DML,
+  metadata): the plan warns when more than ``APPEND_RATE_SAFE_SLICES`` slices
+  run at once (an assumption: one v6.1.1 day query takes at least 2 seconds);
+* 25 DML statements per 10 seconds per table, and 30,000 partition
+  modifications per day per column-partitioned table: a run stays far below
+  both.
 
 Input and pin
 -------------
@@ -176,6 +227,10 @@ name. A new pin has a new name, so only a rerun with ``--reuse-pin`` can hit:
 after a new PR commit, the base variants hit and the head variants run again.
 ``--no-cache`` recomputes. A head built from the working tree never reads the
 cache (an uncommitted change is not in the key); its row is still written.
+``6_parallel`` never reads it either: a concurrency outcome need not repeat,
+and a hit would report an older run's result as this run's. Its row is
+written, also when a slice failed (status ``failed``), so ``make
+dit-cancel`` finds the table.
 A base variant's row records the base image's provenance, not the
 checkout's: v6.1.1's commit, reviewed, for production's image
 (``base_provenance``).
@@ -196,16 +251,26 @@ comparisons, and creates nothing. ``--job-costs RUN_ID`` reads the bytes
 billed and slot time of an earlier run's BigQuery jobs from the query log
 (about 6 hours behind) and runs nothing else.
 
+Every line a call's container writes starts with its variant's label, and
+for ``6_parallel`` its slice (``[6_parallel@base slice 3/15] ...``), so the
+output of calls running at once stays readable.
+
 Example (the default: the PR's code in five shapes against v6.1.1)::
 
     dit run workflows/pipe_segment/segment_vessel_daily.py --experiment-id pr257 --parallel
+
+The staging datalake's 15 months, with month slices loaded at the same time
+on both sides::
+
+    dit run workflows/pipe_segment/segment_vessel_daily.py --experiment-id pr257 \\
+        --start 2025-05-01 --end 2026-07-31 --parallel \\
+        --modes 1_bf@base,1_bf,2_bfd,3_bftruncate,8_chunks,6_parallel@base,6_parallel
 """
 from __future__ import annotations
 
 import argparse
 import concurrent.futures
 import dataclasses
-import functools
 import hashlib
 import logging
 import os
@@ -213,7 +278,7 @@ import re
 import subprocess
 import sys
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 
 from google.cloud import bigquery
@@ -222,6 +287,8 @@ from dit import bq as dit_bq
 from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit import git_info as dit_git_info
+from dit import orchestration as dit_orchestration
+from dit import runstate as dit_runstate
 from dit import slices as dit_slices
 from dit import workflow as dit_workflow
 from dit.cache import CacheKey, resolve_worker_image_to_digest, sha1_of_workflow_file
@@ -235,6 +302,7 @@ from dit.workflow import (
     add_no_cache_arg,
     resolve_run_context,
 )
+from workflows.pipe_segment import orchestration as ps_orchestration
 
 logger = logging.getLogger(__name__)
 
@@ -324,9 +392,52 @@ MODE_BFD = "2_bfd"
 MODE_BFTRUNCATE = "3_bftruncate"
 MODE_DAILY = "4_daily"
 MODE_CHUNKS = "8_chunks"
+#: Slices whose calls run at the same time, into one table. Same number and
+#: meaning as port visits' 6_parallel. Opt-in.
+MODE_PARALLEL = "6_parallel"
 
-#: Modes selectable via --modes, in canonical order.
-MODES = (MODE_BF, MODE_BFD, MODE_BFTRUNCATE, MODE_DAILY, MODE_CHUNKS)
+#: Modes selectable via --modes, in canonical order. 6_parallel comes last,
+#: so the first selected variant, the reference, is a sequential one whenever
+#: one is selected.
+MODES = (MODE_BF, MODE_BFD, MODE_BFTRUNCATE, MODE_DAILY, MODE_CHUNKS, MODE_PARALLEL)
+
+#: The modes whose calls run one after the other.
+SEQUENTIAL_MODES = (MODE_BF, MODE_BFD, MODE_BFTRUNCATE, MODE_DAILY, MODE_CHUNKS)
+
+#: --slices of 6_parallel when not given: calendar months, which share no
+#: monthly partition of the output table.
+DEFAULT_SLICES = dit_slices.KIND_MONTH
+DEFAULT_SLICES_SPEC = dit_slices.parse_spec(DEFAULT_SLICES)
+
+#: BigQuery runs at most 2 mutating DML statements (UPDATE, DELETE, MERGE) at
+#: once per table and queues up to 20 more; more fail with "Too many DML
+#: statements outstanding against table ..., limit is 20"
+#: (docs.cloud.google.com/bigquery/docs/data-manipulation-language, "UPDATE,
+#: DELETE, MERGE DML concurrency", and .../bigquery/quotas, read 2026-12-10).
+#: Every call starts with one DELETE on its variant's table.
+DML_RUNNING_PER_TABLE = 2
+DML_QUEUED_PER_TABLE = 20
+#: The most slices of one variant that may run at once: their DELETEs, all
+#: submitted together, must fit in the running and queued places of the table.
+#: Variants side by side (--parallel) write different tables, so they do not
+#: add up. Also under BigQuery's 25 DML statements per 10 seconds per table.
+MAX_SLICES_IN_FLIGHT = DML_RUNNING_PER_TABLE + DML_QUEUED_PER_TABLE
+#: --max-concurrent-slices when not given: all slices, at most 20. 20 DELETEs
+#: fit in the queue even before any has started running, and 20 creates plus
+#: 20 DELETEs stay under the 50 table updates per 10 seconds below.
+DEFAULT_MAX_CONCURRENT_SLICES = DML_QUEUED_PER_TABLE
+
+#: BigQuery allows 50 table updates per 10 seconds per partitioned table:
+#: query jobs that append, DML, and metadata updates together
+#: (.../bigquery/quotas, "Maximum rate of table metadata update operations per
+#: partitioned table", read 2026-12-10). The error is transient.
+TABLE_UPDATES_PER_10_SECONDS = 50
+#: An assumption, not measured: one append query of a call takes at least 2
+#: seconds from submission to the end. v6.1.1 appends one day per query, one
+#: query after the other; the PR head one query per call.
+ASSUMED_MIN_APPEND_SECONDS = 2
+#: Slices at once above which v6.1.1's appends may exceed that rate.
+APPEND_RATE_SAFE_SLICES = TABLE_UPDATES_PER_10_SECONDS * ASSUMED_MIN_APPEND_SECONDS // 10
 
 #: The modes that read --tail-days.
 MODES_WITH_TAIL = (MODE_BFD, MODE_BFTRUNCATE)
@@ -340,7 +451,7 @@ SIDE_SEPARATOR = "@"
 
 #: What a run without --modes executes: production's code over the whole
 #: window (the reference) and per day (a determinism probe), and the head in
-#: every shape.
+#: every sequential shape. 6_parallel is opt-in.
 DEFAULT_MODES = (
     f"{MODE_BF}{SIDE_SEPARATOR}{SIDE_BASE}",
     f"{MODE_DAILY}{SIDE_SEPARATOR}{SIDE_BASE}",
@@ -406,6 +517,11 @@ class Variant:
         """Safe for table names and labels: ``4_daily``, ``1_bf_base``."""
         return self.mode if self.side == SIDE_HEAD else f"{self.mode}_{self.side}"
 
+    @property
+    def parallel(self) -> bool:
+        """Whether its calls run at the same time (``6_parallel``)."""
+        return self.mode == MODE_PARALLEL
+
 
 #: Every variant in canonical order: by mode, then base before head.
 ALL_VARIANTS = tuple(Variant(mode, side) for mode in MODES for side in SIDES)
@@ -447,10 +563,12 @@ Slice = dit_slices.Slice  # first and last day of one call, both included
 
 def plan_slices(
     mode: str, start: date, end: date, *, tail_days: int, chunks: dit_slices.SliceSpec,
+    slices: dit_slices.SliceSpec = DEFAULT_SLICES_SPEC,
 ) -> tuple[Slice, ...]:
     """The days of each call of ``mode`` over ``[start, end]``, in run order. Pure.
     ``--tail-days 0`` gives no tail: ``2_bfd`` and ``3_bftruncate`` are then
-    one call over the window, as ``1_bf``."""
+    one call over the window, as ``1_bf``. ``6_parallel``'s calls (``slices``,
+    from ``--slices``) have no order: they run at the same time."""
     def tail() -> tuple[Slice, ...]:
         return dit_slices.by_day(end - timedelta(days=tail_days - 1), end)
 
@@ -464,6 +582,8 @@ def plan_slices(
         return dit_slices.by_day(start, end)
     if mode == MODE_CHUNKS:
         return dit_slices.plan(chunks, start, end)
+    if mode == MODE_PARALLEL:
+        return dit_slices.plan(slices, start, end)
     raise ValueError(f"unknown mode {mode!r}")
 
 
@@ -489,6 +609,7 @@ class Job:
 
 def plan_jobs(
     variant: Variant, start: date, end: date, *, tail_days: int, chunks: dit_slices.SliceSpec,
+    slices: dit_slices.SliceSpec = DEFAULT_SLICES_SPEC,
 ) -> tuple[Job, ...]:
     """The calls of ``variant`` over ``[start, end]``, in run order. Pure.
 
@@ -496,21 +617,32 @@ def plan_jobs(
     last day (``dit.slices.check_chain``). The step carries no state from one
     call to the next (each reads only the input), so the order does not
     matter for its output; the check is what guarantees that every day of
-    the window is written."""
-    slices = plan_slices(variant.mode, start, end, tail_days=tail_days, chunks=chunks)
-    dit_slices.check_chain(slices, start=start, end=end)
+    the window is written. ``6_parallel``'s slices run at the same time, so
+    they must cover the window exactly once instead
+    (``dit.slices.check_partition``)."""
+    planned = plan_slices(
+        variant.mode, start, end, tail_days=tail_days, chunks=chunks, slices=slices,
+    )
+    if variant.parallel:
+        dit_slices.check_partition(planned, start=start, end=end)
+    else:
+        dit_slices.check_chain(planned, start=start, end=end)
     return tuple(
-        Job(variant, iteration, len(slices), first, last)
-        for iteration, (first, last) in enumerate(slices, start=1)
+        Job(variant, iteration, len(planned), first, last)
+        for iteration, (first, last) in enumerate(planned, start=1)
+    )
+
+
+def jobs_of(args: argparse.Namespace, variant: Variant) -> tuple[Job, ...]:
+    """The calls of ``variant`` over the run's window, as ``args`` sets them."""
+    start, end = args.date_range
+    return plan_jobs(
+        variant, start, end, tail_days=args.tail_days, chunks=args.chunks, slices=args.slices,
     )
 
 
 def _plans(args: argparse.Namespace) -> dict[Variant, tuple[Job, ...]]:
-    start, end = args.date_range
-    return {
-        variant: plan_jobs(variant, start, end, tail_days=args.tail_days, chunks=args.chunks)
-        for variant in args.variants
-    }
+    return {variant: jobs_of(args, variant) for variant in args.variants}
 
 
 def window_days(args: argparse.Namespace) -> int:
@@ -531,6 +663,127 @@ def pin_window(start: date, end: date, days: int) -> dit_bq.SourceWindow:
         start=start - timedelta(days=days - 1),
         end=end + timedelta(days=1),
     )
+
+
+# --------------------------------------------------------------------------
+# 6_parallel: slices at once
+# --------------------------------------------------------------------------
+
+def slices_in_flight(total: int, max_concurrent: int | None) -> int:
+    """How many of ``total`` slices run at once: ``--max-concurrent-slices``,
+    else all, at most ``DEFAULT_MAX_CONCURRENT_SLICES``. Pure."""
+    return min(total, max_concurrent or DEFAULT_MAX_CONCURRENT_SLICES)
+
+
+def validate_parallel(
+    variants: Sequence[Variant],
+    *,
+    slices: str | None,
+    max_concurrent: int | None,
+    window: tuple[date, date],
+) -> tuple[Slice, ...]:
+    """The slices of ``6_parallel`` over the inclusive ``window``, or ``()``
+    when no ``6_parallel`` variant is selected. Pure.
+
+    ``SystemExit`` when the selection cannot test anything or would break a
+    BigQuery limit: ``--slices`` or ``--max-concurrent-slices`` without a
+    ``6_parallel`` entry (the run would read as if slices had been tested);
+    no reference that runs its calls in order (the first selected variant);
+    a spec that does not cover the window exactly once; a single slice (the
+    same call as ``1_bf``); more slices at once than a table's DML places
+    (``MAX_SLICES_IN_FLIGHT``)."""
+    parallel = [variant for variant in variants if variant.parallel]
+    if not parallel:
+        given = [flag for flag, value in (("--slices", slices),
+                                          ("--max-concurrent-slices", max_concurrent))
+                 if value is not None]
+        if given:
+            raise SystemExit(
+                f"error: {' and '.join(given)} need a {MODE_PARALLEL} entry in --modes"
+            )
+        return ()
+    if variants[0].parallel:
+        raise SystemExit(
+            f"error: {MODE_PARALLEL} is compared with the reference, the first selected "
+            f"variant, which must run its calls in order: add one, e.g. "
+            f"{MODE_BF}{SIDE_SEPARATOR}{SIDE_BASE} (production's code in one call)."
+        )
+    start, end = window
+    try:
+        planned = dit_slices.plan(dit_slices.parse_spec(slices or DEFAULT_SLICES), start, end)
+        dit_slices.check_partition(planned, start=start, end=end)
+    except ValueError as exc:
+        raise SystemExit(f"--slices: {exc}") from None
+    if len(planned) < 2:
+        raise SystemExit(
+            f"error: --slices gives one slice over [{start}, {end}]: that is the same call "
+            f"as {MODE_BF}, so nothing would be tested. Choose a spec with at least two "
+            f"slices."
+        )
+    in_flight = slices_in_flight(len(planned), max_concurrent)
+    if in_flight > MAX_SLICES_IN_FLIGHT:
+        raise SystemExit(
+            f"error: {in_flight} slices of {MODE_PARALLEL} would run at once, each starting "
+            f"with a DELETE on its variant's table. BigQuery runs at most "
+            f"{DML_RUNNING_PER_TABLE} DML statements at once per table and queues "
+            f"{DML_QUEUED_PER_TABLE} more; further ones fail (\"Too many DML statements "
+            f"outstanding\"). Pass --max-concurrent-slices {MAX_SLICES_IN_FLIGHT} or less "
+            f"(default: {DEFAULT_MAX_CONCURRENT_SLICES})."
+        )
+    return planned
+
+
+def _months(first: date, last: date) -> tuple[tuple[int, int], ...]:
+    """The calendar months ``(year, month)`` that ``[first, last]`` touches."""
+    count = (last.year - first.year) * 12 + last.month - first.month + 1
+    return tuple(
+        divmod(first.year * 12 + first.month - 1 + offset, 12) for offset in range(count)
+    )
+
+
+def shared_months(slices: Sequence[Slice]) -> dict[str, tuple[Slice, ...]]:
+    """The calendar months (``YYYY-MM``) that more than one slice touches,
+    with those slices, in month order. Pure. The output table is partitioned
+    by MONTH on ``day``, so these slices delete and append in one partition
+    at the same time."""
+    by_month: dict[str, tuple[Slice, ...]] = {}
+    for piece in slices:
+        for year, month0 in _months(*piece):
+            key = f"{year:04d}-{month0 + 1:02d}"
+            by_month[key] = (*by_month.get(key, ()), piece)
+    return {month: pieces for month, pieces in sorted(by_month.items()) if len(pieces) > 1}
+
+
+def parallel_warnings(slices: Sequence[Slice], max_concurrent: int | None) -> list[str]:
+    """What the plan warns about ``6_parallel``'s slices. Pure. Empty when no
+    slice is planned."""
+    if not slices:
+        return []
+    warnings = []
+    shared = shared_months(slices)
+    if shared:
+        months = ", ".join(f"{month} ({len(pieces)} slices)" for month, pieces in shared.items())
+        warnings.append(
+            f"{MODE_PARALLEL}: slices share monthly partitions of the output table: {months}. "
+            f"Their DELETEs and appends run in one partition at the same time. BigQuery reruns "
+            f"a DML statement that conflicts on a partition up to three times; after that the "
+            f"slice fails (\"Could not serialize access to table ... due to concurrent "
+            f"update\"). Slices of whole months (--slices {DEFAULT_SLICES}) share none."
+        )
+    in_flight = slices_in_flight(len(slices), max_concurrent)
+    if in_flight > APPEND_RATE_SAFE_SLICES:
+        warnings.append(
+            f"{MODE_PARALLEL}: {in_flight} slices at once on each {MODE_PARALLEL} table. "
+            f"pipe-segment v6.1.1 appends one day per query, one query after the other; if "
+            f"one takes less than about {ASSUMED_MIN_APPEND_SECONDS} seconds, their appends "
+            f"together may exceed BigQuery's {TABLE_UPDATES_PER_10_SECONDS} table updates per "
+            f"10 seconds per partitioned table (\"Exceeded rate limits: too many partitioned "
+            f"table update operations\"). The error is transient, and the BigQuery client "
+            f"restarts a query job that fails with it (read in google-cloud-bigquery 3.41.0, "
+            f"not run); a slice that still fails is a failed outcome. "
+            f"--max-concurrent-slices {APPEND_RATE_SAFE_SLICES} stays under the rate."
+        )
+    return warnings
 
 
 # --------------------------------------------------------------------------
@@ -612,10 +865,22 @@ def describe_job(args: argparse.Namespace, job: Job, *, suffix: str) -> str:
     span = (f"{job.start}" if job.days == 1 else f"{job.start}..{job.end}") + f" ({job.days}d)"
     lookback = job.start - timedelta(days=window_days(args) - 1)
     return (
-        f"{job.variant.label} call {job.iteration}/{job.total}: {span}; reads the copy over "
-        f"{lookback}..{job.end}; deletes and writes those days of "
+        f"{job.variant.label} {_job_word(job)} {job.iteration}/{job.total}: {span}; reads the "
+        f"copy over {lookback}..{job.end}; deletes and writes those days of "
         f"{output_table(args, suffix, job.variant)}"
     )
+
+
+def _job_word(job: Job) -> str:
+    """``slice`` for a call of ``6_parallel``, ``call`` otherwise."""
+    return "slice" if job.variant.parallel else "call"
+
+
+def output_prefix(job: Job) -> str:
+    """What each line of ``job``'s container output starts with: its variant,
+    and for ``6_parallel`` its slice (``[6_parallel@base slice 3/15] ``). Pure."""
+    where = f" slice {job.iteration}/{job.total}" if job.variant.parallel else ""
+    return f"[{job.variant.label}{where}] "
 
 
 # --------------------------------------------------------------------------
@@ -664,16 +929,39 @@ class JobFailed(SystemExit):
 RECORDED_FAILURES: tuple[type[BaseException], ...] = (Exception, JobFailed)
 
 
-def run_variant(args: argparse.Namespace, variant: Variant, *, suffix: str, source: str) -> None:
-    """Run ``variant``'s calls one after the other; the first failure ends it."""
-    start, end = args.date_range
-    image = variant_image(args, variant)
-    for job in plan_jobs(variant, start, end, tail_days=args.tail_days, chunks=args.chunks):
-        logger.info("%s", describe_job(args, job, suffix=suffix))
-        rc = dit_docker.run(
-            image, job_argv(args, job, suffix=suffix, source=source),
-            **_docker_run_kwargs(args, variant),
+class ParallelSlicesFailed(Exception):
+    """At least one slice of a ``6_parallel`` variant failed. Every slice was
+    awaited; ``failures`` describes each failed one. An outcome judged against
+    the step's declaration, not a crash: the run goes on with the other
+    variants and compares nothing with this one."""
+
+    def __init__(self, variant: Variant, failures: Sequence[str], total: int) -> None:
+        self.variant = variant
+        self.failures = tuple(failures)
+        self.total = total
+        super().__init__(
+            f"{variant.label}: {len(self.failures)} of {total} slice(s) failed: "
+            + "; ".join(self.failures)
         )
+
+
+def _call(args: argparse.Namespace, job: Job, *, suffix: str, source: str) -> int:
+    """Run one call in its container; return its exit code."""
+    logger.info("%s", describe_job(args, job, suffix=suffix))
+    return dit_docker.run(
+        variant_image(args, job.variant), job_argv(args, job, suffix=suffix, source=source),
+        **_docker_run_kwargs(args, job.variant), output_prefix=output_prefix(job),
+    )
+
+
+def run_variant(args: argparse.Namespace, variant: Variant, *, suffix: str, source: str) -> None:
+    """Run ``variant``'s calls one after the other; the first failure ends it.
+    ``6_parallel``'s calls run at the same time instead (:func:`run_parallel`)."""
+    if variant.parallel:
+        run_parallel(args, variant, suffix=suffix, source=source)
+        return
+    for job in jobs_of(args, variant):
+        rc = _call(args, job, suffix=suffix, source=source)
         if rc != 0:
             raise JobFailed(
                 f"segment-vessel-daily failed (rc={rc}): {variant.label} call "
@@ -682,17 +970,58 @@ def run_variant(args: argparse.Namespace, variant: Variant, *, suffix: str, sour
             )
 
 
+def _slice_problem(future: concurrent.futures.Future) -> str | None:
+    """Why a slice failed, or ``None``: its exception, or the text it returned."""
+    error = future.exception()
+    return f"{type(error).__name__}: {error}" if error is not None else future.result()
+
+
+def run_parallel(args: argparse.Namespace, variant: Variant, *, suffix: str, source: str) -> None:
+    """Submit ``variant``'s slices at once (at most ``--max-concurrent-slices``
+    at a time), then await them all.
+
+    Each slice is one call into the variant's one table. A failed slice does
+    not stop the others; once all are done, :class:`ParallelSlicesFailed`
+    lists the failures. A slice that has not started when the run is asked to
+    stop (``dit.runstate``, set by ``dit run``'s SIGTERM handler) is not
+    started, and counts as failed; a running call is not interrupted."""
+    jobs = jobs_of(args, variant)
+    at_once = slices_in_flight(len(jobs), args.max_concurrent_slices)
+    logger.info("%s: %d slice(s), %d at a time%s", variant.label, len(jobs), at_once,
+                "" if at_once == len(jobs) else " (the others wait for a free place)")
+
+    def one(job: Job) -> str | None:
+        reason = dit_runstate.stop_requested()
+        if reason is not None:
+            return f"not started: the run was asked to stop ({reason})"
+        rc = _call(args, job, suffix=suffix, source=source)
+        return None if rc == 0 else f"segment-vessel-daily failed (rc={rc})"
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=at_once) as pool:
+        futures = {job: pool.submit(one, job) for job in jobs}
+    failures = [
+        f"slice {job.iteration}/{job.total} [{job.start}, {job.end}]: {problem}"
+        for job, problem in ((job, _slice_problem(future)) for job, future in futures.items())
+        if problem is not None
+    ]
+    for failure in failures:
+        logger.error("%s %s", variant.label, failure)
+    if failures:
+        raise ParallelSlicesFailed(variant, failures, len(jobs))
+
+
 # --------------------------------------------------------------------------
 # Run cache
 # --------------------------------------------------------------------------
 
 def canonical_params_dict(args: argparse.Namespace, variant: Variant, *, source: str) -> dict:
     """What decides a variant's output, besides its code: the side, the
-    window, every call's days (which hold ``--tail-days`` and ``--chunks``),
-    the window length and the pinned copy's name (experiment id, source
-    table, window and pin stamp). Runner-only settings are left out."""
+    window, every call's days (which hold ``--tail-days``, ``--chunks`` and
+    ``6_parallel``'s ``--slices``), the window length and the pinned copy's
+    name (experiment id, source table, window and pin stamp). Runner-only
+    settings are left out, ``--max-concurrent-slices`` included."""
     start, end = args.date_range
-    jobs = plan_jobs(variant, start, end, tail_days=args.tail_days, chunks=args.chunks)
+    jobs = jobs_of(args, variant)
     params: dict = {
         "mode": variant.mode,
         "side": variant.side,
@@ -756,7 +1085,10 @@ def run_variant_cached(
 ) -> str:
     """Run ``variant`` through the run cache; return the table to compare
     (an earlier run's on a hit). A base variant's row records the base
-    image's provenance (:func:`variant_context`)."""
+    image's provenance (:func:`variant_context`). ``6_parallel`` never reads
+    the cache: a concurrency outcome need not repeat, and a hit would report
+    an older run's result as this run's. Its row is still written, also when
+    a slice failed (``RECORDED_FAILURES`` holds ``ParallelSlicesFailed``)."""
     ctx = variant_context(args, variant)
     return dit_workflow.run_with_cache(
         run_variant,
@@ -768,22 +1100,42 @@ def run_variant_cached(
         output_fqn=output_table(args, suffix, variant),
         execute_kwargs={"args": args, "variant": variant, "suffix": suffix, "source": source},
         log_label=variant.label,
-        use_cache=not args.no_cache and not _from_source(args, variant),
+        use_cache=not args.no_cache and not _from_source(args, variant) and not variant.parallel,
         record_failures=RECORDED_FAILURES,
         output_expiration_days=args.output_expiration_days,
     )
 
 
-def run_all(args: argparse.Namespace, *, suffix: str, source: str) -> dict[Variant, str]:
-    """Every selected variant, in order or in parallel threads; returns each
-    variant's table to compare. In parallel, the others run to completion
-    before a failure is raised."""
-    run = functools.partial(run_variant_cached, args, suffix=suffix, source=source)
+@dataclasses.dataclass(frozen=True)
+class RunResults:
+    """Each variant's table to compare, and the ``6_parallel`` variants whose
+    slices failed (their tables hold part of the window)."""
+
+    tables: Mapping[Variant, str]
+    slice_failures: Mapping[Variant, ParallelSlicesFailed]
+
+
+def run_all(args: argparse.Namespace, *, suffix: str, source: str) -> RunResults:
+    """Every selected variant, in order or in parallel threads. In parallel,
+    the others run to completion before a failure is raised. A failed slice
+    of ``6_parallel`` is an outcome, not a failure: it is recorded in the
+    result and the run goes on."""
+    def run(variant: Variant) -> tuple[str, ParallelSlicesFailed | None]:
+        try:
+            return run_variant_cached(args, variant, suffix=suffix, source=source), None
+        except ParallelSlicesFailed as exc:
+            return output_table(args, suffix, variant), exc
+
     if not args.parallel:
-        return {variant: run(variant) for variant in args.variants}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(args.variants)) as pool:
-        futures = {variant: pool.submit(run, variant) for variant in args.variants}
-    return {variant: future.result() for variant, future in futures.items()}
+        outcomes = {variant: run(variant) for variant in args.variants}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(args.variants)) as pool:
+            futures = {variant: pool.submit(run, variant) for variant in args.variants}
+        outcomes = {variant: future.result() for variant, future in futures.items()}
+    return RunResults(
+        tables={variant: table for variant, (table, _) in outcomes.items()},
+        slice_failures={variant: exc for variant, (_, exc) in outcomes.items() if exc is not None},
+    )
 
 
 def _image_digest(image: str) -> str:
@@ -867,21 +1219,89 @@ def output_problems(tables: Mapping[Variant, str]) -> list[str]:
 Verdicts = dict[tuple[Variant, Variant], int]
 
 
-def compare_all(args: argparse.Namespace, tables: Mapping[Variant, str]) -> Verdicts:
-    """Compare the pairs of ``--compare`` on the keys, exactly."""
+def comparison_plan(
+    variants: Sequence[Variant], compare: str, *, failed: Collection[Variant] = (),
+) -> list[tuple[Variant, Variant]]:
+    """The pairs compared. Pure. The variants that run their calls in order
+    are paired as ``--compare`` says (``dit.workflow.comparison_pairs``);
+    each ``6_parallel`` variant is compared with the reference only, the
+    first selected, unless its slices failed (``failed``). Without a
+    ``6_parallel`` variant: exactly ``comparison_pairs(variants, compare)``."""
+    sequential = [variant for variant in variants if not variant.parallel]
+    reference = variants[0] if variants else None
+    return [
+        *dit_workflow.comparison_pairs(sequential, compare),
+        *((reference, variant) for variant in variants
+          if variant.parallel and variant not in failed),
+    ]
+
+
+def compare_all(
+    args: argparse.Namespace, tables: Mapping[Variant, str], *,
+    failed: Collection[Variant] = (),
+) -> Verdicts:
+    """Compare the pairs of :func:`comparison_plan` on the keys, exactly."""
     verdicts: Verdicts = {}
-    for a, b in dit_workflow.comparison_pairs(args.variants, args.compare):
+    for a, b in comparison_plan(args.variants, args.compare, failed=failed):
         rc = dit_compare.compare_tables(tables[a], tables[b], keys=COMPARE_KEYS, exact=True)
         verdicts[(a, b)] = rc
         logger.info("compare %s vs %s -> rc=%s", a.label, b.label, rc)
     return verdicts
 
 
-def summarize(verdicts: Verdicts) -> str:
+def declaration() -> dit_orchestration.StepOrchestration:
+    """The step's orchestration declaration (``workflows/pipe_segment/orchestration.py``)."""
+    return ps_orchestration.ORCHESTRATION.step(STEP)
+
+
+#: What a run's log says when a parallel-slices test may be recorded.
+RECORD_HINT = (
+    f"To record it, edit workflows/pipe_segment/orchestration.py by hand: step {STEP}, "
+    f"its parallel_slices and status, with this run's Cloud Build id as the source. "
+    f"Nothing records it automatically."
+)
+
+
+def judge_parallel(
+    variant: Variant, *, failure: ParallelSlicesFailed | None, compare_rc: int | None,
+) -> dit_orchestration.Judgement:
+    """Judge a ``6_parallel`` variant's outcome against the step's declaration,
+    and log the verdict and what it means for Airflow. A failed slice is the
+    outcome ``failed``, judged without a comparison; otherwise ``compare_rc``
+    is the comparison with the reference."""
+    step = declaration()
+    outcome = dit_orchestration.outcome_of(
+        slices_failed=failure is not None, compare_rc=compare_rc,
+    )
+    judgement = dit_orchestration.judge(step, outcome)
+    log = logger.warning if judgement.warning or judgement.exit_code else logger.info
+    log("%s: %s -- %s", variant.label, judgement.verdict, judgement.message)
+    log("%s: Airflow, as declared: %s", variant.label, dit_orchestration.airflow_guidance(step))
+    if (outcome == dit_orchestration.OUTCOME_IDENTICAL
+            and step.status != dit_orchestration.STATUS_VERIFIED):
+        log("%s: %s", variant.label, RECORD_HINT)
+    return judgement
+
+
+def summarize(
+    verdicts: Verdicts,
+    judgements: Mapping[Variant, dit_orchestration.Judgement] | None = None,
+    failures: Mapping[Variant, ParallelSlicesFailed] | None = None,
+) -> str:
     lines = ["", "pipe-segment segment-vessel-daily summary:"]
     lines += [
         f"  {a.label} vs {b.label}  -> {'IDENTICAL' if rc == 0 else 'DIFFERENT'}"
         for (a, b), rc in verdicts.items()
+    ]
+    lines += [
+        f"  {variant.label}: {len(failure.failures)} of {failure.total} slice(s) failed; "
+        f"not compared"
+        for variant, failure in (failures or {}).items()
+    ]
+    lines += [
+        f"  {variant.label}: judged against the declaration: {judgement.verdict} "
+        f"(exit {judgement.exit_code})"
+        for variant, judgement in (judgements or {}).items()
     ]
     return "\n".join(lines)
 
@@ -1118,6 +1538,16 @@ def _parse_date(value: str, flag: str) -> date:
         raise SystemExit(f"{flag}: invalid date {value!r}: {exc}") from exc
 
 
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a whole number, got {value!r}") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Mode equivalence, base against head, of pipe-segment's "
@@ -1129,7 +1559,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             f"An entry is a mode, run on the head, or mode{SIDE_SEPARATOR}{SIDE_BASE} to run "
             f"on --base-image. Every variant is compared with the first selected, by default "
             f"{MODE_BF}{SIDE_SEPARATOR}{SIDE_BASE} (see --compare). {MODE_CHUNKS} cuts the "
-            f"window as --chunks says."
+            f"window as --chunks says. {MODE_PARALLEL} (opt-in) runs the slices of --slices "
+            f"at the same time, into one table; it is compared with the first selected only "
+            f"and judged against the step's orchestration declaration."
         ),
     )
     p.add_argument("--compare", choices=COMPARE_CHOICES, default=COMPARE_REFERENCE,
@@ -1146,6 +1578,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--chunks", default=DEFAULT_CHUNKS,
                    help=f"How {MODE_CHUNKS} cuts the window: {dit_slices.SPEC_HELP} Default "
                         f"{DEFAULT_CHUNKS}, the range the VMS v5 daily DAG passes per call.")
+    p.add_argument("--slices", default=None,
+                   help=f"With {MODE_PARALLEL} only: how the window is cut into slices that "
+                        f"run at the same time. {dit_slices.SPEC_HELP} At least two, covering "
+                        f"the window exactly once. Default {DEFAULT_SLICES}: the output table "
+                        f"is partitioned by month, and slices that share a month delete and "
+                        f"append in one partition at once (the plan warns).")
+    p.add_argument("--max-concurrent-slices", type=_positive_int, default=None, metavar="N",
+                   help=f"With {MODE_PARALLEL} only: how many slices of a variant run at once. "
+                        f"Default: all, at most {DEFAULT_MAX_CONCURRENT_SLICES}. At most "
+                        f"{MAX_SLICES_IN_FLIGHT}: each slice starts with a DELETE, and BigQuery "
+                        f"runs {DML_RUNNING_PER_TABLE} DML statements at once per table and "
+                        f"queues {DML_QUEUED_PER_TABLE} more. A cap makes later slices wait, "
+                        f"which weakens the test.")
     p.add_argument("--window-days", type=int, default=None, metavar="N",
                    help=f"Passed to every call of both sides as --window-days, and used for the "
                         f"pin's lookback. Default: not passed; pipe-segment's default, "
@@ -1195,9 +1640,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--skip-comparisons", action="store_true",
                    help="Only run the calls: no checks of the tables, no comparison.")
     p.add_argument("--parallel", action="store_true",
-                   help="Run the variants in parallel threads; the calls of one variant "
-                        "always run in order. When one fails, the others still finish before "
-                        "the error is raised, and nothing is compared.")
+                   help=f"Run the variants in parallel threads; the calls of one variant run "
+                        f"in order (those of {MODE_PARALLEL} at the same time). When one fails, "
+                        f"the others still finish before the error is raised, and nothing is "
+                        f"compared. A failed slice of {MODE_PARALLEL} is not such a failure: "
+                        f"the run goes on and judges it.")
     p.add_argument("--dry-run", action="store_true",
                    help="Report the images, the pin estimate (a BigQuery dry run), every call "
                         "and the comparisons, and stop. Creates nothing.")
@@ -1239,6 +1686,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         args.chunks = dit_slices.parse_spec(args.chunks)
     except ValueError as exc:
         raise SystemExit(f"--chunks: {exc}") from exc
+    args.parallel_slices = validate_parallel(
+        args.variants, slices=args.slices, max_concurrent=args.max_concurrent_slices,
+        window=args.date_range,
+    )
+    # A SliceSpec from here on (the default when --slices is not given), so
+    # that every plan reads it; validate_parallel refused it without 6_parallel.
+    args.slices = dit_slices.parse_spec(args.slices) if args.slices else DEFAULT_SLICES_SPEC
     if args.window_days is not None and args.window_days < 1:
         raise SystemExit(f"--window-days must be >= 1; got {args.window_days}")
     if args.reuse_pin is not None:
@@ -1284,26 +1738,58 @@ def log_plan(
     args: argparse.Namespace, suffix: str, *, source: str, head_image: str,
     show_argv: bool = False,
 ) -> None:
-    """Log every variant's table, image and calls, and the comparisons."""
+    """Log every variant's table, image and calls, the comparisons, and the
+    plan's warnings."""
     plans = _plans(args)
-    pairs = dit_workflow.comparison_pairs(args.variants, args.compare)
+    pairs = comparison_plan(args.variants, args.compare)
     logger.info("plan: %d variant(s), %d call(s), %d comparison(s); every call reads %s",
                 len(plans), sum(map(len, plans.values())), len(pairs), source)
     for variant, jobs in plans.items():
         image = args.base_image if variant.side == SIDE_BASE else head_image
-        logger.info("variant %s: %d call(s); image %s; table %s",
-                    variant.label, len(jobs), image, output_table(args, suffix, variant))
+        in_flight = slices_in_flight(len(jobs), args.max_concurrent_slices)
+        how = (f"{len(jobs)} slice(s), {in_flight} at once" if variant.parallel
+               else f"{len(jobs)} call(s)")
+        logger.info("variant %s: %s; image %s; table %s",
+                    variant.label, how, image, output_table(args, suffix, variant))
         for job in jobs:
             logger.info("  %s", describe_job(args, job, suffix=suffix))
             if show_argv:
                 logger.info("    %s %s", CLI_ENTRYPOINT,
                             " ".join(job_argv(args, job, suffix=suffix, source=source)))
+    for line in describe_parallel(args):
+        logger.info("%s", line)
+    for warning in parallel_warnings(args.parallel_slices, args.max_concurrent_slices):
+        logger.warning("%s", warning)
     if not pairs:
         logger.info("only one variant selected (%s): no pair to compare.",
                     args.variants[0].label)
         return
     logger.info("reference: %s; %s pair(s) compared exactly on %s",
                 args.variants[0].label, len(pairs), ", ".join(COMPARE_KEYS))
+
+
+def describe_parallel(args: argparse.Namespace) -> list[str]:
+    """``6_parallel``'s slices, how many run at once, and how it is judged,
+    as plan lines. Pure. Empty without a ``6_parallel`` variant."""
+    parallel = [variant for variant in args.variants if variant.parallel]
+    if not parallel:
+        return []
+    step = declaration()
+    in_flight = slices_in_flight(len(args.parallel_slices), args.max_concurrent_slices)
+    return [
+        f"{MODE_PARALLEL} slices ({args.slices.text}): "
+        f"{dit_slices.describe(args.parallel_slices)}",
+        f"{MODE_PARALLEL}: {in_flight} of {len(args.parallel_slices)} slice(s) at once per "
+        f"variant ({'--max-concurrent-slices' if args.max_concurrent_slices else 'default'}; "
+        f"at most {MAX_SLICES_IN_FLIGHT}, the DML statements BigQuery runs or queues per "
+        f"table), so up to {in_flight} DELETEs outstanding on each {MODE_PARALLEL} table",
+        *(
+            f"compare {args.variants[0].label} vs {variant.label} exactly on "
+            f"{', '.join(COMPARE_KEYS)}, judged against the declaration: {STEP} parallel "
+            f"slices {step.parallel_slices} ({step.status}, {step.source or 'no source'})"
+            for variant in parallel
+        ),
+    ]
 
 
 def _log_configuration(args: argparse.Namespace) -> None:
@@ -1316,6 +1802,10 @@ def _log_configuration(args: argparse.Namespace) -> None:
     logger.info("source: %s", args.source_table)
     if _has_side(args, SIDE_BASE):
         logger.info("base image: %s", args.base_image)
+    if args.parallel_slices:
+        logger.info("%s: slices=%s (%d), max_concurrent_slices=%s", MODE_PARALLEL,
+                    args.slices.text, len(args.parallel_slices),
+                    args.max_concurrent_slices or f"default ({DEFAULT_MAX_CONCURRENT_SLICES})")
 
 
 def _dry_run(args: argparse.Namespace, repo_dir: str) -> int:
@@ -1396,6 +1886,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.skip_pipelines:
         tables = {variant: output_table(args, suffix, variant) for variant in args.variants}
+        failures: Mapping[Variant, ParallelSlicesFailed] = {}
     else:
         require_empty_outputs(args, suffix)
         args.base_image_digest = (
@@ -1403,11 +1894,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         source = _pin(args)
         log_plan(args, suffix, source=source, head_image=head_image)
-        tables = run_all(args, suffix=suffix, source=source)
+        results = run_all(args, suffix=suffix, source=source)
+        tables, failures = results.tables, results.slice_failures
 
+    # A 6_parallel variant whose slices failed is judged now, without a
+    # comparison: its table holds part of the window. Also with
+    # --skip-comparisons.
+    failed_judgements = {
+        variant: judge_parallel(variant, failure=failure, compare_rc=None)
+        for variant, failure in failures.items()
+    }
+    failed_rc = max((j.exit_code for j in failed_judgements.values()), default=0)
     if args.skip_comparisons:
-        return 0
-    problems = output_problems(tables)
+        return failed_rc
+    compared = {variant: table for variant, table in tables.items() if variant not in failures}
+    problems = output_problems(compared)
     if problems:
         logger.error("the tables cannot be compared:\n  %s", "\n  ".join(problems))
         return 1
@@ -1415,9 +1916,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.info("only one variant (%s): its table %s holds rows and unique keys; no pair "
                     "to compare.", args.variants[0].label, tables[args.variants[0]])
         return 0
-    verdicts = compare_all(args, tables)
-    print(summarize(verdicts), file=sys.stderr)
-    return int(any(rc != 0 for rc in verdicts.values()))
+    verdicts = compare_all(args, tables, failed=failures)
+    reference = args.variants[0]
+    judgements = {
+        **failed_judgements,
+        **{variant: judge_parallel(variant, failure=None, compare_rc=verdicts[(reference, variant)])
+           for variant in args.variants if variant.parallel and variant not in failures},
+    }
+    print(summarize(verdicts, judgements, failures), file=sys.stderr)
+    # A 6_parallel variant's comparison counts through its judgement: with a
+    # step declared forbidden, a difference is the declared behaviour.
+    sequential_rc = int(any(rc != 0 for (_, b), rc in verdicts.items() if not b.parallel))
+    parallel_rc = max((j.exit_code for j in judgements.values()), default=0)
+    return sequential_rc or parallel_rc
 
 
 if __name__ == "__main__":
