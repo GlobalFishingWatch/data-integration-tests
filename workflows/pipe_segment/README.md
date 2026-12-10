@@ -204,9 +204,10 @@ days are independent at the data level. The step's declaration is `unknown`
   Both sides may run it: `6_parallel` runs the head, `6_parallel@base`
   production's v6.1.1 image.
 - `--max-concurrent-slices N` caps how many run at once. Default: all, at
-  most 15, the size the 15-month run measured (a default the owner can
-  change). More than 15 warns, more than 22 is refused (below). A cap makes
-  the other slices wait, which weakens the test.
+  most 15: the most slices at once a run has shown without a BigQuery limit
+  error (the 15-month run below). That is a measured floor, not a safe edge;
+  the owner can change the default. More than 15 warns, more than 22 is
+  refused (below). A cap makes the other slices wait, which weakens the test.
 - It is compared with the reference only, `1_bf@base` by default, exactly, on
   `seg_id, ssvid, day`. `--compare all-pairs` applies to the other variants.
   The reference must run its calls in order, so `--modes` with `6_parallel`
@@ -250,10 +251,10 @@ the documentation of [quotas](https://docs.cloud.google.com/bigquery/quotas) and
 | Limit | Value | What the workflow does |
 |---|---|---|
 | Mutating DML (`UPDATE`, `DELETE`, `MERGE`) running at once per table | 2 | |
-| Mutating DML queued per table | 20; more fail: "Too many DML statements outstanding against table ..., limit is 20" | Refuses more than 22 slices at once per variant (`MAX_SLICES_IN_FLIGHT`). Default 15, the size measured: they fit in the queue even before any runs. Variants side by side (`--parallel`) write different tables, so they do not add up. |
+| Mutating DML queued per table | 20; more fail: "Too many DML statements outstanding against table ..., limit is 20" | Refuses more than 22 slices at once per variant (`MAX_SLICES_IN_FLIGHT`). Default 15, the most a run has shown without a limit error: they fit in the queue even before any runs. Variants side by side (`--parallel`) write different tables, so they do not add up. |
 | Concurrent mutating DML on the same partition | they conflict; BigQuery reruns a conflicting statement up to three times | Warns in the plan when two slices touch the same calendar month. Month slices touch none. |
 | DML statements per table (quotas page) | 25 per 10 seconds | 22 DELETEs at most at once: under it. |
-| Table updates per partitioned table (query jobs that append, DML, metadata) | 50 per 10 seconds; the error ("too many partitioned table update operations") is transient | Warns when more than 15 slices run at once, the most a run has shown within the rate: `4aed1654` ran 15 month slices of v6.1.1 (which appends one day per query, one query after the other; 457 day queries in all) on one table with no rate-limit error. The BigQuery client restarts a query job that fails with `rateLimitExceeded` (read in google-cloud-bigquery 3.41.0; pipe-segment pins 3.40.1, not read). |
+| Table updates per partitioned table (query jobs that append, DML, metadata) | 50 per 10 seconds; the error ("too many partitioned table update operations") is transient | Warns when more than 15 slices run at once, the most a run has shown without a rate-limit error: `4aed1654` ran 15 month slices of v6.1.1 (which appends one day per query, one query after the other; 457 day queries in all) on one table, at roughly 25 table updates per 10 seconds on average, half the limit. A measured floor, not a safe edge: a faster image or a denser window could exceed the limit at 15 or fewer slices, with no warning. A warning only. The BigQuery client restarts a query job that fails with `rateLimitExceeded` (read in google-cloud-bigquery 3.41.0; pipe-segment pins 3.40.1, not read). |
 | Partition modifications per column-partitioned table (quotas page) | 30,000 per day; DML statements do not count toward it | One append per day of the window at most: 457 for the 15 months. |
 
 What the 15-month run showed, with 15 month slices on one table (Cloud Build
@@ -261,7 +262,10 @@ What the 15-month run showed, with 15 month slices on one table (Cloud Build
 statements outstanding", no rate-limit error. gfw-common's metadata update
 found the table changed 20 times ("Table changed while updating its metadata,
 retrying": 18 in `6_parallel`, 2 in `6_parallel@base`) and recovered each
-time, so its 412 retry (about 120 seconds) held with 15 slices.
+time within its roughly 120-second budget, so its 412 retry held with 15
+slices. Above 15, up to the 22 the code allows, that margin is not measured:
+the metadata-update retry, not the DML queue, may be what limits more slices
+at once.
 
 Still open: whether a `DELETE` that matches no row (the tables start empty)
 counts as a mutation of its partition, and so can conflict. Month slices never

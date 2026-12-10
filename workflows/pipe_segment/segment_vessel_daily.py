@@ -109,8 +109,9 @@ slices could load at the same time. The step's declaration says ``unknown``
 
 * One call per slice, every slice into the variant's one table; ``6_parallel@base``
   runs production's image. ``--max-concurrent-slices`` caps how many run at
-  once; default: all, at most ``DEFAULT_MAX_CONCURRENT_SLICES`` (15, the size
-  Cloud Build 4aed1654 measured).
+  once; default: all, at most ``DEFAULT_MAX_CONCURRENT_SLICES`` (15: the
+  most slices at once a run has shown without a BigQuery limit error, Cloud
+  Build 4aed1654; a measured floor, not a safe edge).
 * It is compared with the reference only (``--compare`` decides the pairs of
   the other variants), which must run its calls in order: a selection of
   ``6_parallel`` variants alone is refused. The outcome (identical, different,
@@ -140,9 +141,16 @@ read 2026-12-10):
   mutation of its partition is not documented, and still open: the run of
   month slices could not show it;
 * 50 table updates per 10 seconds per partitioned table (appends, DML,
-  metadata): the plan warns when more than ``APPEND_RATE_SAFE_SLICES`` (15)
-  slices run at once, the most a run has shown within the rate (Cloud Build
-  4aed1654: 15 month slices of v6.1.1, 457 day queries, no rate-limit error);
+  metadata): the plan warns when more than ``APPEND_RATE_MEASURED_SLICES``
+  (15) slices run at once. 15 is the most a run has shown without a
+  rate-limit error (Cloud Build 4aed1654: 15 month slices of v6.1.1, 457 day
+  queries, roughly 25 table updates per 10 seconds on average), a measured
+  floor, not a safe edge: a faster image or a denser window could exceed the
+  limit at 15 or fewer slices, with no warning. A warning only;
+* at 15 slices gfw-common's metadata update found the table changed 20 times
+  and its 412 retry (about 120 seconds) recovered each time. Above 15, up to
+  the 22 allowed, that margin is not measured: the metadata-update retry,
+  not the DML queue, may be what limits more slices at once;
 * 25 DML statements per 10 seconds per table, and 30,000 partition
   modifications per day per column-partitioned table, to which DML does not
   count (both on the quotas page): a run stays far below both.
@@ -432,17 +440,23 @@ DML_QUEUED_PER_TABLE = 20
 #: add up. Also under BigQuery's 25 DML statements per 10 seconds per table
 #: (.../bigquery/quotas, "Maximum rate of DML statements for each table").
 MAX_SLICES_IN_FLIGHT = DML_RUNNING_PER_TABLE + DML_QUEUED_PER_TABLE
-#: The run that measured 15 slices at once on one table: Cloud Build 4aed1654
+#: The run that put 15 slices at once on one table: Cloud Build 4aed1654
 #: (run 727a0df3fb4e, 2026-12-10), the staging datalake's 15 months in month
 #: slices on both sides, 457 v6.1.1 day queries in the base's slices. No DML
-#: conflict, no "Too many DML statements outstanding", no rate-limit error;
+#: conflict, no "Too many DML statements outstanding", no rate-limit error, at
+#: roughly 25 table updates per 10 seconds on average (half the limit below);
 #: gfw-common's metadata update retried a 412 20 times and recovered each time.
+#: For the docs and tests; the --help and the warning point to the README's
+#: run history instead.
 MEASURED_RUN = "4aed1654"
+#: The most slices at once a run has shown without a BigQuery limit error: a
+#: measured floor, not a safe edge. A faster image or a denser window could
+#: exceed a limit with fewer slices.
 MEASURED_SLICES_IN_FLIGHT = 15
 #: --max-concurrent-slices when not given: all slices, at most 15, the size
-#: measured (owner may change it). Month slices over the 15-month default
-#: window of the staging datalake are 15. 15 DELETEs fit in the DML queue even
-#: before any has started running.
+#: one run showed (owner may change it). Month slices over the 15-month
+#: default window of the staging datalake are 15. 15 DELETEs fit in the DML
+#: queue even before any has started running.
 DEFAULT_MAX_CONCURRENT_SLICES = MEASURED_SLICES_IN_FLIGHT
 
 #: BigQuery allows 50 table updates per 10 seconds per partitioned table:
@@ -450,10 +464,12 @@ DEFAULT_MAX_CONCURRENT_SLICES = MEASURED_SLICES_IN_FLIGHT
 #: (.../bigquery/quotas, "Maximum rate of table metadata update operations per
 #: partitioned table", read 2026-12-10). The error is transient.
 TABLE_UPDATES_PER_10_SECONDS = 50
-#: Slices at once above which the plan warns about that rate: the most a run
-#: has shown to stay within it (MEASURED_RUN). v6.1.1 appends one day per
-#: query, one query after the other; the PR head one query per call.
-APPEND_RATE_SAFE_SLICES = MEASURED_SLICES_IN_FLIGHT
+#: The plan warns when more slices than this run at once: more than a run has
+#: shown without a rate-limit error. Not a bound: at this many or fewer the
+#: rate can still be exceeded (a faster image, a denser window), with no
+#: warning. v6.1.1 appends one day per query, one query after the other; the
+#: PR head one query per call.
+APPEND_RATE_MEASURED_SLICES = MEASURED_SLICES_IN_FLIGHT
 
 #: The modes that read --tail-days.
 MODES_WITH_TAIL = (MODE_BFD, MODE_BFTRUNCATE)
@@ -787,18 +803,20 @@ def parallel_warnings(slices: Sequence[Slice], max_concurrent: int | None) -> li
             f"update\"). Slices of whole months (--slices {DEFAULT_SLICES}) share none."
         )
     in_flight = slices_in_flight(len(slices), max_concurrent)
-    if in_flight > APPEND_RATE_SAFE_SLICES:
+    if in_flight > APPEND_RATE_MEASURED_SLICES:
         warnings.append(
             f"{MODE_PARALLEL}: {in_flight} slices at once on each {MODE_PARALLEL} table, more "
-            f"than the {APPEND_RATE_SAFE_SLICES} a run has shown to stay within BigQuery's "
-            f"{TABLE_UPDATES_PER_10_SECONDS} table updates per 10 seconds per partitioned table "
-            f"(Cloud Build {MEASURED_RUN}: {MEASURED_SLICES_IN_FLIGHT} month slices of "
-            f"pipe-segment v6.1.1, which appends one day per query, no rate-limit error). "
-            f"Beyond it the appends may exceed the rate (\"Exceeded rate limits: too many "
-            f"partitioned table update operations\"). The error is transient, and the BigQuery "
-            f"client restarts a query job that fails with it (read in google-cloud-bigquery "
-            f"3.41.0, not run); a slice that still fails is a failed outcome. "
-            f"--max-concurrent-slices {APPEND_RATE_SAFE_SLICES} stays at the size measured."
+            f"than the {APPEND_RATE_MEASURED_SLICES} that one run has shown without a BigQuery "
+            f"rate-limit error (workflows/pipe_segment/README.md, run history; pipe-segment "
+            f"v6.1.1 appends one day per query). That is a measured floor, not a safe edge. "
+            f"More slices may exceed BigQuery's {TABLE_UPDATES_PER_10_SECONDS} table updates "
+            f"per 10 seconds per partitioned table (\"Exceeded rate limits: too many partitioned "
+            f"table update operations\"), and the margin of the metadata update's retry when "
+            f"the table changed is not measured above {APPEND_RATE_MEASURED_SLICES}. The "
+            f"rate-limit error is transient, and the BigQuery client restarts a query job that "
+            f"fails with it (read in google-cloud-bigquery 3.41.0, not run); a slice that "
+            f"still fails is a failed outcome. --max-concurrent-slices "
+            f"{APPEND_RATE_MEASURED_SLICES} stays at the size measured."
         )
     return warnings
 
@@ -1640,9 +1658,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         f"append in one partition at once (the plan warns).")
     p.add_argument("--max-concurrent-slices", type=_positive_int, default=None, metavar="N",
                    help=f"With {MODE_PARALLEL} only: how many slices of a variant run at once. "
-                        f"Default: all, at most {DEFAULT_MAX_CONCURRENT_SLICES}, the size Cloud "
-                        f"Build {MEASURED_RUN} ran without a BigQuery limit error; more warns "
-                        f"(the append rate). At most {MAX_SLICES_IN_FLIGHT}: each slice starts "
+                        f"Default: all, at most {DEFAULT_MAX_CONCURRENT_SLICES}: the most a run "
+                        f"has shown without a BigQuery limit error (workflows/pipe_segment/"
+                        f"README.md, run history), a measured floor, not a safe edge; more "
+                        f"warns. At most {MAX_SLICES_IN_FLIGHT}: each slice starts "
                         f"with a DELETE, and BigQuery runs {DML_RUNNING_PER_TABLE} DML "
                         f"statements at once per table and queues {DML_QUEUED_PER_TABLE} more. "
                         f"A cap makes later slices wait, which weakens the test.")

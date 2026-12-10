@@ -1215,10 +1215,25 @@ def test_more_slices_at_once_than_the_measured_15_warn_about_the_append_rate() -
     assert rate_warnings(None) == [] and rate_warnings(15) == []
     (warning,) = rate_warnings(16)
     assert "16 slices at once" in warning
-    assert "more than the 15 a run has shown" in warning and "Cloud Build 4aed1654" in warning
+    assert "more than the 15 that one run has shown without a BigQuery rate-limit error" in (
+        warning)
+    assert "a measured floor, not a safe edge" in warning
     assert "50 table updates per 10 seconds per partitioned table" in warning
     assert "--max-concurrent-slices 15" in warning
-    assert (mod.APPEND_RATE_SAFE_SLICES, mod.MEASURED_RUN) == (15, "4aed1654")
+    assert (mod.APPEND_RATE_MEASURED_SLICES, mod.MEASURED_RUN) == (15, "4aed1654")
+
+
+def test_user_facing_text_points_to_the_run_history_not_a_build_id(capsys) -> None:
+    args = _args(*WITH_PAR, "--slices", "day", window=FIFTEEN_MONTHS)
+    warnings = " ".join(mod.parallel_warnings(args.parallel_slices, 16))
+    with pytest.raises(SystemExit):
+        mod.parse_args(["--help"])
+    help_text = capsys.readouterr().out
+
+    for text in (warnings, help_text):
+        assert mod.MEASURED_RUN not in text
+        assert "workflows/pipe_segment/README.md, run history" in " ".join(text.split())
+        assert "safe edge" in text
 
 
 def test_a_slice_is_named_in_the_plan_and_in_its_output() -> None:
