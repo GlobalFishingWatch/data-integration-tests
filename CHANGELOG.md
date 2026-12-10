@@ -9,7 +9,13 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 ### 2026-12-10: figures of the orchestration modes
 
 #### Added
-- **[`docs/orchestration-modes.md`](docs/orchestration-modes.md)**: every orchestration mode (`1_bf`, `2_bfd`, `3_bftruncate`, `7_bfdrerun`, `4_daily`, `8_chunks`, `6_parallel`, pipe-gaps' `4_mutate_recover` and outage recovery) drawn on one ten-day window, with a worked example per mode, what one job reads and writes for six kinds of step, which modes matter for which step, and how the workflows differ. The README shows the overview figure. The SVG figures (light and dark) are written by `docs/img/orchestration-modes/generate.py`; `tests/test_orchestration_mode_figures.py` checks that they are up to date, that the plans they draw equal the workflows' own, and that the worked examples list the same days. Docs and tests only: no workflow changed.
+- **[`docs/orchestration-modes.md`](docs/orchestration-modes.md)**: every orchestration mode (`1_bf`, `2_bfd`, `3_bftruncate`, `7_bfdrerun`, `4_daily`, `8_chunks`, `6_parallel`, pipe-gaps' `4_mutate_recover` and outage recovery) drawn on one ten-day window, with a worked example per mode, what one job reads and writes for six kinds of step, which modes matter for which step, and how the workflows differ. The README shows the overview figure. The SVG figures (light and dark) are written by `docs/img/orchestration-modes/generate.py`. Docs and tests only: no workflow changed.
+- **`tests/test_orchestration_mode_figures.py`** keeps the page and its figures in step with the workflows:
+  - the committed SVGs equal the generator's output, and the plans they draw equal the workflows' own;
+  - the page's tables are checked against the code: the worked examples' days, the job counts, the reads-and-writes rows against the figure, the declarations against `workflows/*/orchestration.py`, and each workflow's default tail, default and opt-in modes, reference and pairs compared against its own `parse_args`;
+  - every other default the page quotes carries a hidden fact marker, checked for its value and for the quoted words;
+  - the page's hidden markers fail loudly: a table without a marker, a marker that does not parse, a marker without its table, a duplicated marker or a malformed table fails the test, shown by tests on mangled copies of the page;
+  - no figure text is smaller than 14 px, so at least 12 px in a 776 px README column.
 
 ### 2026-12-10: encounters defaults to the staging datalake; `pipe_segment/ais.py` runs its variants side by side
 
