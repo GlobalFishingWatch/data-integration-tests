@@ -30,7 +30,17 @@ requires, and no two variants share a table. By the rough estimate below
 5.4 hours side by side and about 21 one after the other, close to Cloud
 Build's 24-hour limit. The cost: up to one Dataflow job per variant at once,
 each up to ``--max-num-workers`` workers, so up to (variants x cap) workers at
-once, 16 for the default run.
+once, 16 for the default run (64 vCPU on e2-standard-4). Each line a
+variant's container writes starts with the variant's label.
+
+The first failure stops the run: every variant checks the run's stop request
+(``dit.runstate``) before each job, the failed variant sets it, and the others
+submit no job after their current one. Then every variant's outcome is
+reported (``raise_on_failures``: each failure and each stopped variant), the
+run exits non-zero, and nothing is compared. ``dit run``'s SIGTERM handler
+sets the same request before it cancels the run's Dataflow jobs, so a variant
+between two jobs submits no new one (best effort: one that checked just before
+may still submit).
 
 Modes (``--modes``):
 
@@ -284,6 +294,7 @@ from dit import adjust
 from dit import bq as dit_bq
 from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
+from dit import runstate
 from dit import slices as dit_slices
 from dit import workflow as dit_workflow
 from dit.job_names import make_job_name
@@ -688,6 +699,37 @@ def peak_dataflow_workers(args: argparse.Namespace, plans: dict[Variant, tuple[J
     return args.max_num_workers * (on_dataflow if args.parallel else 1)
 
 
+#: vCPUs in a Compute Engine machine type name: the number after a predefined
+#: family's class (``e2-standard-4``, ``n2-highmem-8``) or a custom type's
+#: first number (``e2-custom-4-10496``).
+_MACHINE_VCPUS_RE = re.compile(
+    r"^[a-z0-9]+-(?:standard|highmem|highcpu|custom)-(\d+)(?:-\d+)?$"
+)
+
+
+def machine_vcpus(machine_type: str | None) -> int | None:
+    """vCPUs of ``machine_type`` read from its name, or ``None`` when the name
+    does not say (no machine type, or another naming scheme). Pure."""
+    match = _MACHINE_VCPUS_RE.match(machine_type or "")
+    return int(match.group(1)) if match else None
+
+
+def describe_peak_workers(
+    args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]],
+) -> str:
+    """The plan log's line on the Dataflow workers at once, with their vCPUs
+    when the segment step's machine type names them. Pure."""
+    peak = peak_dataflow_workers(args, plans)
+    how = "one job per variant side by side" if args.parallel else "one job at a time"
+    line = (f"Dataflow workers at once: up to {peak} ({how}, each job capped at "
+            f"{args.max_num_workers})")
+    machine = args.worker_sizings[STEP].machine_type
+    vcpus = machine_vcpus(machine)
+    if peak and vcpus:
+        line += f"; {machine}: up to {peak * vcpus} vCPU"
+    return line
+
+
 def plan_warnings(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]]) -> list[str]:
     """Warnings about the size of the plan: a variant with more than
     ``LARGE_VARIANT_JOBS`` jobs, and a rough duration that could approach
@@ -880,6 +922,9 @@ def _docker_run_kwargs(args: argparse.Namespace, variant: Variant) -> dict:
     takes the project from the environment (see
     ``identity_match_key._run_pipe_subcommand``). ``DIT_BQ_TEMP_DATASET``: the
     overlay patch stages every query read in that existing dataset.
+    ``output_prefix``: every line the container writes carries the variant's
+    label, since the variants run side by side by default and their output
+    would otherwise interleave unlabelled.
     """
     return {
         "container_env": {
@@ -891,6 +936,7 @@ def _docker_run_kwargs(args: argparse.Namespace, variant: Variant) -> dict:
         "service": imk.COMPOSE_SERVICE,
         "build_from_source": args.build_from_source,
         "project_name": _compose_project_name(args.experiment_id, variant),
+        "output_prefix": f"[{variant.label}] ",
     }
 
 
@@ -911,14 +957,22 @@ def _compose_project_name(experiment_id: str, variant: Variant) -> str:
     return re.sub(r"[^a-z0-9_-]", "-", raw.lower())
 
 
+class VariantStopped(Exception):
+    """A variant submitted no further job: a stop was requested
+    (``dit.runstate.request_stop``) by another variant's failure or by
+    ``dit run``'s SIGTERM handler."""
+
+
 def run_variant(
     args: argparse.Namespace, variant: Variant, *, suffix: str, pinned: imk._PinnedSources,
 ) -> None:
     """Run ``variant``'s jobs one after the other. Each job reads what the
     jobs before it wrote, so the first failure ends the variant
-    (``SystemExit``). The variant's three tables are one record: they expire
-    together once its last job is done, or failed
-    (``dit.workflow.outputs_expire``)."""
+    (``SystemExit``). Before each job it checks the run's stop request
+    (``dit.runstate.stop_requested``) and, when one is set, submits nothing
+    more (``VariantStopped``). The variant's three tables are one record: they
+    expire together once its last job is done, or failed, or the variant
+    stopped (``dit.workflow.outputs_expire``)."""
     start, end = args.date_range
     image_tag, _ = variant_images(args, variant)
     with dit_workflow.outputs_expire(
@@ -926,6 +980,13 @@ def run_variant(
         days=getattr(args, "output_expiration_days", None), label=variant.label,
     ):
         for job in plan_jobs(variant, start, end, args.tail_days):
+            reason = runstate.stop_requested()
+            if reason is not None:
+                raise VariantStopped(
+                    f"{variant.label} stopped before job {job.iteration}/{job.total} "
+                    f"[{job.start}, {job.end}] ({reason}); its tables hold the days "
+                    f"written so far."
+                )
             logger.info("%s", describe_job(args, job, suffix=suffix))
             rc = dit_docker.run(
                 image_tag,
@@ -938,6 +999,87 @@ def run_variant(
                     f"{job.iteration}/{job.total} [{job.start}, {job.end}]. The variant's "
                     f"later jobs were not run; its tables hold the days written so far."
                 )
+
+
+OUTCOME_PASSED = "passed"
+OUTCOME_FAILED = "failed"
+OUTCOME_STOPPED = "stopped"
+
+
+@dataclasses.dataclass(frozen=True)
+class VariantOutcome:
+    """How one variant's jobs ended: ``passed``; ``failed``, with the error;
+    or ``stopped``, when it submitted no further job after a stop request."""
+
+    variant: Variant
+    status: str
+    detail: str = ""
+
+
+def _run_one(run, variant: Variant) -> VariantOutcome:
+    """Run one variant (in a worker thread) and return how it ended.
+
+    Its failure asks the run's other variants to stop
+    (``dit.runstate.request_stop``) before this thread takes any further
+    variant, so the others submit no job after their current one and a
+    queued variant submits none at all. Signals are delivered to the main
+    thread only, so catching ``SystemExit`` here never swallows ``dit run``'s
+    SIGTERM exit."""
+    try:
+        run(variant)
+    except VariantStopped as exc:
+        logger.warning("variant %s: %s", variant.label, exc)
+        return VariantOutcome(variant, OUTCOME_STOPPED, str(exc))
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - every outcome is reported
+        runstate.request_stop(f"variant {variant.label} failed")
+        detail = str(exc) or type(exc).__name__
+        logger.error("variant %s failed; the other variants submit no further job. %s",
+                     variant.label, detail)
+        return VariantOutcome(variant, OUTCOME_FAILED, detail)
+    logger.info("variant %s: every job done", variant.label)
+    return VariantOutcome(variant, OUTCOME_PASSED)
+
+
+def run_variants(args: argparse.Namespace, run) -> list[VariantOutcome]:
+    """Run every selected variant through ``run`` (``run_variant`` bound to
+    the run's suffix and pin) and return their outcomes in variant order.
+
+    Side by side (``--parallel``, the default) every variant gets a thread;
+    with ``--no-parallel`` one thread takes them in order. Either way the
+    variants run in worker threads, so the main thread only waits: a SIGTERM
+    (``dit run``'s handler, which requests the stop and then exits) ends the
+    wait, and leaving the pool waits for the variants, which submit nothing
+    more. The first failure stops the others after their current job
+    (``_run_one``). A stop request left from before is cleared first."""
+    runstate.clear_stop()
+    workers = len(args.variants) if args.parallel else 1
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(_run_one, run, variant) for variant in args.variants]
+        outcomes = {
+            outcome.variant: outcome
+            for outcome in (f.result() for f in concurrent.futures.as_completed(futures))
+        }
+    return [outcomes[variant] for variant in args.variants]
+
+
+def raise_on_failures(outcomes: Sequence[VariantOutcome]) -> None:
+    """Log every variant's outcome and raise ``SystemExit`` naming every
+    failure and every stopped variant, when there is any; nothing is
+    compared then. Returns when every variant passed."""
+    bad = [o for o in outcomes if o.status != OUTCOME_PASSED]
+    if not bad:
+        return
+    lines = [
+        f"  {o.status.upper()} {o.variant.label}" + (f": {o.detail}" if o.detail else "")
+        for o in outcomes
+    ]
+    failed = sum(o.status == OUTCOME_FAILED for o in outcomes)
+    stopped = sum(o.status == OUTCOME_STOPPED for o in outcomes)
+    head = (f"{failed} variant(s) failed and {stopped} stopped before their next job; "
+            f"nothing was compared. Every variant:")
+    for line in [head, *lines]:
+        logger.error("%s", line)
+    raise SystemExit("\n".join([head, *lines]))
 
 
 #: Those of ``fqns`` that exist and hold rows; free metadata reads
@@ -1355,7 +1497,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                     "segment task at 50.",
     )
     add_worker_sizing_args(p, defaults=STEP_WORKER_SIZING)
-    add_direct_runner_max_days_arg(p)
+    add_direct_runner_max_days_arg(
+        p,
+        help_detail="With the variants side by side (the default), several DirectRunner "
+                    "jobs may run at once on the machine that runs this workflow (in Cloud "
+                    "Build, the build machine); their memory there is untested.",
+    )
     p.add_argument("--suffix", default=None,
                    help="Output-table suffix; generated from the experiment id, the "
                         "pipe-segment commit and a random part when omitted. A run refuses "
@@ -1369,14 +1516,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                    help="Skip the comparison phase; only run the jobs.")
     p.add_argument("--parallel", action=argparse.BooleanOptionalAction,
                    default=DEFAULT_PARALLEL,
-                   help="Run the variants side by side, one thread each (the default since "
-                        "2026-12-10); --no-parallel runs them one after the other. The jobs "
-                        "of one variant always run one after the other. Side by side, up to "
-                        "one Dataflow job per variant runs at once, each up to "
-                        "--max-num-workers workers. When one variant fails, the others' jobs "
-                        "still run to completion before the error is raised, and nothing is "
-                        "compared. On the default window the default run takes about 5.4 h "
-                        "side by side and about 21 h one after the other (a rough estimate).")
+                   help="Run the variants side by side, one thread each (the default); "
+                        "--no-parallel runs them one after the other. The jobs of one "
+                        "variant always run one after the other. Side by side, up to one "
+                        "Dataflow job per variant runs at once, each up to --max-num-workers "
+                        "workers, and each line a container writes starts with its variant's "
+                        "label. When one variant fails, the others finish their current job "
+                        "and submit no further one; every variant's outcome is reported, the "
+                        "run exits non-zero and nothing is compared. On the default window "
+                        "the default run takes about 5.4 h side by side and about 21 h one "
+                        "after the other (a rough estimate).")
     p.add_argument("--dry-run", action="store_true",
                    help="Report the pin estimate (a BigQuery dry run, checked against "
                         "--pin-max-gb), the planned jobs and the comparisons, and stop. "
@@ -1460,12 +1609,7 @@ def log_plan(args: argparse.Namespace, suffix: str) -> None:
         "datalake run, linear in days; ESTIMATE_* in workflows/pipe_segment/ais.py)",
         estimate_plan_hours(args, plans), describe_concurrency(args),
     )
-    logger.info(
-        "Dataflow workers at once: up to %d (%s, each job capped at %d)",
-        peak_dataflow_workers(args, plans),
-        "one job per variant side by side" if args.parallel else "one job at a time",
-        args.max_num_workers,
-    )
+    logger.info("%s", describe_peak_workers(args, plans))
     for warning in plan_warnings(args, plans):
         logger.warning("plan size: %s", warning)
     if args.direct_runner_max_days is not None:
@@ -1586,14 +1730,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         require_empty_outputs(args, suffix)
         pinned = imk._pin(args)
         run = functools.partial(run_variant, args, suffix=suffix, pinned=pinned)
-        if args.parallel:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(args.variants)) as pool:
-                futures = [pool.submit(run, variant) for variant in args.variants]
-                for future in concurrent.futures.as_completed(futures):
-                    future.result()  # re-raise
-        else:
-            for variant in args.variants:
-                run(variant)
+        raise_on_failures(run_variants(args, run))
 
     if args.skip_comparisons or len(args.variants) < 2:
         return 0

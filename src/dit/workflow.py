@@ -585,9 +585,12 @@ def _positive_days(value: str) -> int:
     return _int_at_least(value, name="--direct-runner-max-days", minimum=1)
 
 
-def add_direct_runner_max_days_arg(parser: argparse.ArgumentParser) -> None:
+def add_direct_runner_max_days_arg(
+    parser: argparse.ArgumentParser, *, help_detail: str = "",
+) -> None:
     """Add ``--direct-runner-max-days`` (default ``None``: every job on the
-    run's ``--runner``)."""
+    run's ``--runner``). ``help_detail`` is appended to the help (default:
+    nothing, the help unchanged)."""
     parser.add_argument(
         "--direct-runner-max-days", type=_positive_days, default=None, metavar="N",
         help="With --runner dataflow: run every job that covers N days or fewer on "
@@ -597,7 +600,7 @@ def add_direct_runner_max_days_arg(parser: argparse.ArgumentParser) -> None:
              "minutes a job) dwarf the work. DirectRunner runs the same code in one "
              "process; DIT does not check that both runners give the same output, but "
              "the run's comparison does whenever such a job is compared with a longer "
-             "one on Dataflow. Default: off.",
+             "one on Dataflow. Default: off." + (f" {help_detail}" if help_detail else ""),
     )
 
 

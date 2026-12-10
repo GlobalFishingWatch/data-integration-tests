@@ -21,6 +21,18 @@ def _no_worker_cap_ceiling(monkeypatch):
     monkeypatch.delenv(MAX_NUM_WORKERS_CEILING_ENV, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_stop_request():
+    """A run's stop request (``dit.runstate.request_stop``) is process-global:
+    a test whose variant fails, or that simulates SIGTERM, would leave it set
+    for every later test. Clear it around each test."""
+    from dit import runstate
+
+    runstate.clear_stop()
+    yield
+    runstate.clear_stop()
+
+
 #: The last-modified time every source has in the tests (``dit.cohorts``).
 FAKE_SOURCE_VERSION = "2026-12-06T07:00:00+00:00"
 

@@ -101,8 +101,11 @@ def run(
     entrypoint: str | None = None,      # overrides image's default ENTRYPOINT
     volumes: Sequence[str] = (),        # -v mount specs (e.g. "gcp:/root/.config")
     service: str = "dev",               # compose service on the build_from_source path
+    output_prefix: str | None = None,   # label every output line (2026-12-10); None: inherited
 ) -> int:
 ```
+
+`output_prefix` (2026-12-10, additive): when set, the container's stdout and stderr are merged and every line goes to the caller's stderr with the prefix in front, so containers run side by side can be told apart (`pipe_segment/ais.py` passes `[<variant>] `). `None` keeps the inherited output, byte-identical for every other caller.
 
 Source: `pipe-gaps/tests/integration/mode_equivalence.py` lines 257–281 (`_run_docker`). Each invocation gets a unique compose project name to avoid network races. `entrypoint` lets workflows override the image's default (pipe-gaps passes `entrypoint="pipe-gaps"` because its dev image has no baked-in entrypoint; pipe-events passes `entrypoint="pipe"` to reach its Python CLI behind the image's `scripts/run` ENTRYPOINT).
 

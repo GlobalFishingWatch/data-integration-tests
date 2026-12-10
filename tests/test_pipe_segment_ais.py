@@ -25,6 +25,7 @@ import contextlib
 import itertools
 import re
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -399,6 +400,31 @@ def test_peak_dataflow_workers_is_the_cap_times_the_variants_side_by_side() -> N
     assert mod.peak_dataflow_workers(docker, mod._plans(docker)) == 0
 
 
+@pytest.mark.parametrize(("machine", "vcpus"), [
+    ("e2-standard-4", 4), ("e2-highmem-4", 4), ("n2-highcpu-16", 16),
+    ("e2-custom-4-10496", 4), ("e2-medium", None), ("", None), (None, None),
+])
+def test_machine_vcpus_reads_the_machine_types_name(machine, vcpus) -> None:
+    assert mod.machine_vcpus(machine) == vcpus
+
+
+def test_the_peak_workers_line_states_their_vcpus() -> None:
+    """e2-standard-4 (production's segment task): the default run's 16 workers
+    are 64 vCPU; the PR #227 test with the base, six variants, 24 workers and
+    96 vCPU."""
+    args = mod.parse_args([])
+    assert mod.describe_peak_workers(args, mod._plans(args)) == (
+        "Dataflow workers at once: up to 16 (one job per variant side by side, each job "
+        "capped at 4); e2-standard-4: up to 64 vCPU")
+    pr227 = mod.parse_args(["--modes", f"1_bf:full-history@base,{PR227_MODES}",
+                            "--base-image", V503, *NEWER_IMAGES])
+    assert mod.describe_peak_workers(pr227, mod._plans(pr227)).endswith(
+        "up to 24 (one job per variant side by side, each job capped at 4); "
+        "e2-standard-4: up to 96 vCPU")
+    odd = mod.parse_args(["--worker-machine-type", "e2-medium"])
+    assert mod.describe_peak_workers(odd, mod._plans(odd)).endswith("each job capped at 4)")
+
+
 def test_the_2020_cohorts_plans_raise_no_size_warning() -> None:
     for cli in ([], ["--modes", PR227_MODES, *NEWER_IMAGES]):
         args = mod.parse_args([*_COHORT_2020, *cli])
@@ -416,7 +442,7 @@ def test_the_plan_log_states_the_window_the_jobs_per_variant_and_the_warnings(ca
     assert "rough duration of the jobs: about" in log
     assert "with the variants side by side (the default)" in log
     assert ("Dataflow workers at once: up to 8 (one job per variant side by side, each job "
-            "capped at 4)") in log
+            "capped at 4); e2-standard-4: up to 32 vCPU") in log
     assert "plan size: variant 4_daily:incremental has 457 jobs" in log
 
 
@@ -427,7 +453,8 @@ def test_the_plan_log_of_a_sequential_run_says_so(caplog) -> None:
         mod.log_plan(args, "exp_abc1234_aabbcc")
     log = "\n".join(r.getMessage() for r in caplog.records)
     assert "about 20.8 h with the variants one after the other (--no-parallel)" in log
-    assert "Dataflow workers at once: up to 4 (one job at a time, each job capped at 4)" in log
+    assert ("Dataflow workers at once: up to 4 (one job at a time, each job capped at 4); "
+            "e2-standard-4: up to 16 vCPU") in log
     assert "plan size: the plan's rough duration" in log
 
 
@@ -974,6 +1001,9 @@ def test_main_runs_each_variants_jobs_in_order_with_the_overlays_variables() -> 
     # The compose project names the experiment and the variant.
     assert [kwargs["project_name"] for _, _, kwargs in b.docker] == (
         ["dit-pipe-segment-exp-2_bfd_inc"] * 4 + ["dit-pipe-segment-exp-3_bftruncate_inc"] * 4)
+    # Every line a container writes carries its variant's label.
+    assert [kwargs["output_prefix"] for _, _, kwargs in b.docker] == (
+        ["[2_bfd:incremental] "] * 4 + ["[3_bftruncate:incremental] "] * 4)
     # The run's tables carry the generated suffix and the run id reaches the labels.
     assert _one(b.docker[0][1], "--out_segments_table") == (
         f"{GE}.segments_exp_abc1234_f00d00_2_bfd_inc")
@@ -1061,6 +1091,105 @@ def test_a_failed_job_ends_the_variant_and_the_run() -> None:
     assert "2_bfd:incremental job 3/4" in str(rc) and "later jobs were not run" in str(rc)
     # Jobs 1 to 3 of the first variant; nothing after, and no comparison.
     assert b.calls.count("docker") == 3 and "compare" not in b.calls
+    # One after the other, the next variant submits nothing, and says so.
+    assert "1 variant(s) failed and 1 stopped" in str(rc)
+    assert "FAILED 2_bfd:incremental" in str(rc)
+    assert "STOPPED 3_bftruncate:incremental: 3_bftruncate:incremental stopped before " \
+           "job 1/4" in str(rc)
+
+
+def _labelled(argv) -> str:
+    labels = _labels(argv)
+    return f"{labels['dit_mode']}:{labels['dit_iteration']}"
+
+
+def _wait_for_stop(seconds: float = 30.0) -> None:
+    deadline = time.monotonic() + seconds
+    while mod.runstate.stop_requested() is None:
+        assert time.monotonic() < deadline, "no stop was requested"
+        time.sleep(0.005)
+
+
+def test_a_failure_side_by_side_stops_the_others_before_their_next_job() -> None:
+    """1_bf:full-history fails while 2_bfd's first job runs: 2_bfd finishes
+    that job and submits none of its other three. Both outcomes are reported,
+    the run exits non-zero, nothing is compared."""
+    started = threading.Barrier(2, timeout=30)
+
+    def docker_rc(argv):
+        if _labels(argv)["dit_iteration"] == "1":
+            started.wait()  # both first jobs are running before either ends
+        if _labels(argv)["dit_mode"] == "1_bf":
+            return 1
+        _wait_for_stop()  # 2_bfd's job 1 is still running when the stop comes
+        return 0
+
+    rc, b = _main("--modes", "1_bf:full-history,2_bfd", sequential=False, docker_rc=docker_rc)
+
+    assert isinstance(rc, SystemExit)
+    assert sorted(_labelled(argv) for _, argv, _ in b.docker) == ["1_bf:1", "2_bfd:1"]
+    assert "compare" not in b.calls
+    assert "1 variant(s) failed and 1 stopped" in str(rc)
+    assert "FAILED 1_bf:full-history: segment failed (rc=1)" in str(rc)
+    assert "STOPPED 2_bfd:incremental: 2_bfd:incremental stopped before job 2/4" in str(rc)
+    assert "variant 1_bf:full-history failed" in str(rc)
+
+
+def test_every_failure_is_reported_not_only_the_first() -> None:
+    gate = threading.Barrier(2, timeout=30)
+
+    def docker_rc(argv):
+        gate.wait()  # both variants' first jobs are running at once, then both fail
+        return 2
+
+    rc, b = _main("--modes", "1_bf:full-history,2_bfd", sequential=False, docker_rc=docker_rc)
+
+    assert isinstance(rc, SystemExit)
+    assert len(b.docker) == 2 and "compare" not in b.calls
+    assert "2 variant(s) failed and 0 stopped" in str(rc)
+    assert "FAILED 1_bf:full-history: segment failed (rc=2)" in str(rc)
+    assert "FAILED 2_bfd:incremental: segment failed (rc=2)" in str(rc)
+
+
+def test_a_stop_on_cancel_stops_a_variant_between_two_jobs() -> None:
+    """dit run's SIGTERM handler requests the stop before it lists the run's
+    jobs (tests/test_cli_sigterm.py). A variant whose job is running when it
+    comes finishes that job and submits no further one."""
+    def docker_rc(argv):
+        if _labelled(argv) == "2_bfd:1":
+            mod.runstate.request_stop("SIGTERM: the run is being cancelled")
+        return 0
+
+    rc, b = _main("--modes", "2_bfd", sequential=False, docker_rc=docker_rc)
+
+    assert isinstance(rc, SystemExit)
+    assert [_labelled(argv) for _, argv, _ in b.docker] == ["2_bfd:1"]
+    assert "0 variant(s) failed and 1 stopped" in str(rc)
+    assert "stopped before job 2/4 [2020-01-08, 2020-01-08] (SIGTERM" in str(rc)
+
+
+@pytest.mark.parametrize("sequential", [True, False], ids=["--no-parallel", "default"])
+def test_the_variants_run_in_worker_threads_either_way(sequential) -> None:
+    """The main thread only waits, so the SystemExit a SIGTERM raises there is
+    never taken for a variant's failure."""
+    threads: set[str] = set()
+
+    def docker_rc(argv):
+        threads.add(threading.current_thread().name)
+        return 0
+
+    rc, _ = _main("--modes", "1_bf:full-history,2_bfd", sequential=sequential,
+                  docker_rc=docker_rc)
+    assert rc == 0
+    assert threads and threading.main_thread().name not in threads
+    if sequential:
+        assert len(threads) == 1  # one worker takes the variants in order
+
+
+def test_a_stop_left_from_before_is_cleared_when_the_variants_start() -> None:
+    mod.runstate.request_stop("left over")
+    rc, b = _main("--modes", "1_bf:full-history,2_bfd")
+    assert rc == 0 and len(b.docker) == 5
 
 
 def test_main_compares_every_pair_on_the_three_tables_discriminating_first() -> None:
@@ -1163,7 +1292,7 @@ def test_the_variants_run_side_by_side_by_default() -> None:
     pool starts every variant at once. Sequential, a variant's jobs all come
     before the next variant's."""
     started: list[str] = []
-    gate = threading.Barrier(2, timeout=5)
+    gate = threading.Barrier(2, timeout=30)
 
     def docker_rc(argv):
         labels = _labels(argv)

@@ -118,8 +118,17 @@ names the default). Why: on the default window the default run is estimated
 at about 5.4 hours side by side and about 21 one after the other, close to
 Cloud Build's 24-hour limit. The cost: up to one Dataflow job per variant at
 once, each capped at `--max-num-workers` (4 by default), so up to 16 workers
-at once for the default run instead of 4. When one variant fails, the others
-run to completion before the error is raised, and nothing is compared.
+at once for the default run instead of 4 (64 vCPU on production's
+e2-standard-4 instead of 16; the plan log states both). Each line a variant's
+container writes starts with its label (`[2_bfd:incremental] ...`).
+
+When one variant fails, the others finish their current job and submit no
+further one: every variant checks the run's stop request (`dit.runstate`)
+before each job, and the failure sets it. Then every variant's outcome is
+logged and in the error (each failure, each stopped variant), the run exits
+non-zero and nothing is compared. A cancelled build sets the same request
+(`dit run`'s SIGTERM handler, before it cancels the run's Dataflow jobs), so
+a variant between two jobs submits no new one; best effort.
 
 ## A2. What the workflow guarantees and refuses
 
@@ -184,7 +193,8 @@ jobs on Dataflow.
 - `--dry-run` says which runner each job uses.
 - Refused with `--runner docker`, where it would change nothing.
 - Not tested: memory on the build machine when the variants, side by side
-  (the default since 2026-12-10), run many local jobs at once.
+  (the default since 2026-12-10), run several local jobs at once (the flag's
+  help says so too).
 - The choice per job is made by the shared helper
   `dit.workflow.runner_for_days`.
 
@@ -218,7 +228,7 @@ dit run "$DIT/workflows/pipe_segment/ais.py" --experiment-id seg-smoke \
 staging datalake over 2025-05-01 to 2026-07-31 (a 26.9 GB copy, about 135 GB
 read in all; not run on that window yet), with the four variants side by side:
 by a rough estimate the jobs take about 5.4 hours so, up to 16 Dataflow
-workers at once, and about 21 hours with `--no-parallel`, close to Cloud
+workers (64 vCPU) at once, and about 21 hours with `--no-parallel`, close to Cloud
 Build's 24-hour timeout (README § "Sources and sizes"; the plan log states the
 estimate and the workers, and warns). It ran as `2e57a93b` on January 2020 of
 the 2020 cohort (now `--cohort staging-2020`), and as `fd41ed7b` on June 2026
