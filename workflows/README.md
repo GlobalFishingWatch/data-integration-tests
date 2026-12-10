@@ -230,3 +230,13 @@ refusals (`check_base_side`) and the image check for `--incremental`, whose
 rules differ: pipe-segment reads a version from the tag, pipe-anchorages has no
 release with the flag yet and reads the commit. A third consumer would decide the
 shape of a `dit.variants`.
+
+### Note (2026-12-10): encounters' image guard and slices
+
+`encounters/ais.py` defaults to DIT's overlay image now, and copies port visits'
+image guard (`check_images`, `_images_executed`, `_default_images_executed`): the
+third copy. Its rule adds a second refusal (reviewed code at another commit than
+the release in the image), so the three copies differ in what they check, not
+only in their messages. Its slices are a pure `mode_slices` too, the shape of
+port visits', not `dit.slices`: three shapes in a dozen lines. Neither is
+extracted here.

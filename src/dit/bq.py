@@ -1017,6 +1017,20 @@ def require_empty_tables(
         )
 
 
+def dry_run_bytes(sql: str, *, project: str = DEFAULT_PROJECT) -> int:
+    """Bytes ``sql`` would process, from a BigQuery dry run. Free; creates
+    nothing; runs with the caller's identity, so it also checks that the
+    tables can be read. Raises what BigQuery raises (an unreadable or missing
+    table, a bad query). Billed from ``project``.
+
+    Added 2026-12-10 for the dry run of ``workflows/encounters/ais.py``.
+    """
+    job = bigquery.Client(project=project).query(
+        sql, job_config=bigquery.QueryJobConfig(dry_run=True, use_query_cache=False),
+    )
+    return int(job.total_bytes_processed or 0)
+
+
 # --------------------------------------------------------------------------
 # Source pinning by time-travel view
 # --------------------------------------------------------------------------
