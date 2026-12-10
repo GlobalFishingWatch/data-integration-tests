@@ -308,15 +308,17 @@ from dit.workflow import (
     add_experiment_id_arg,
     add_max_num_workers_arg,
     add_output_expiration_arg,
+    add_vcpu_budget_arg,
     add_worker_sizing_args,
     log_production_sizing_hint,
+    log_vcpu_budget,
     log_worker_caps,
     log_worker_sizings,
     max_num_workers_options,
     outputs_expire,
     resolve_run_context,
     resolve_worker_sizing,
-    worker_cap,
+    worker_cap_within_budget,
     worker_sizing_from_args,
     worker_sizing_options,
 )
@@ -748,6 +750,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                     f"ceiling env var; an explicit value replaces both. The four SQL "
                     f"steps are not Dataflow jobs and take no cap.",
     )
+    add_vcpu_budget_arg(
+        p,
+        help_detail="Here it only lowers a Beam step's default cap when its job would "
+                    "exceed it: the bindings and their steps run one at a time, and a job "
+                    "at the default cap uses up to 200 vCPU (50 workers of 4 vCPU).",
+    )
     add_worker_sizing_args(
         p, defaults=STEP_WORKER_SIZING,
         help_detail="An explicit value replaces that field in both Beam steps. The four "
@@ -787,18 +795,26 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         raise SystemExit(f"--pin-expiration-days must be >= 1; got {args.pin_expiration_days}")
     if args.runner == "dataflow":
         _verify_job_names(args.experiment_id, args.bindings)
-    # Per step: flag > ceiling env var > step default (resolve_max_num_workers).
-    # args.max_num_workers stays the raw flag value.
-    args.worker_caps = {
-        step: worker_cap(args.max_num_workers, default=default)
-        for step, default in STEP_MAX_NUM_WORKERS.items()
-    }
     # Per step and field: flag > production's step sizing (resolve_worker_sizing).
     args.cli_worker_sizing = worker_sizing_from_args(args)
     args.worker_sizings = {
         step: resolve_worker_sizing(args.cli_worker_sizing, default)
         for step, default in STEP_WORKER_SIZING.items()
     }
+    # Per step: flag > min(step default, ceiling env var, the vCPU budget's
+    # per-job cap) (dit.workflow.worker_cap_within_budget; the budget only
+    # lowers a cap). The bindings and their steps run one at a time, so a
+    # Dataflow run holds one job at once. args.max_num_workers and
+    # args.vcpu_budget stay the raw flag values.
+    jobs_at_once = 1 if args.runner == "dataflow" else 0
+    args.vcpu_budget_plans = {
+        step: worker_cap_within_budget(
+            args.max_num_workers, default=default, vcpu_budget=args.vcpu_budget,
+            jobs_at_once=jobs_at_once, machine_types=[args.worker_sizings[step].machine_type],
+        )
+        for step, default in STEP_MAX_NUM_WORKERS.items()
+    }
+    args.worker_caps = {step: plan.cap for step, plan in args.vcpu_budget_plans.items()}
     return args
 
 
@@ -2325,6 +2341,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.info("pipeline_dir:  %s", args.pipeline_dir)
     logger.info("dest_dataset:  %s", args.dest_dataset)
     log_worker_caps(args.worker_caps)
+    if getattr(args, "vcpu_budget_plans", None):
+        log_vcpu_budget(args.vcpu_budget_plans)
     log_worker_sizings(args.worker_sizings)
     if args.runner == "dataflow":
         log_production_sizing_hint(

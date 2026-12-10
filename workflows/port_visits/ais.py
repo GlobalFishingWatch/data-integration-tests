@@ -34,8 +34,12 @@ end):
   slice succeeded, and with ``status='failed'`` when a slice failed
   (``ParallelSlicesFailed``), so ``make dit-cancel RUN_ID=<run id>`` drops a
   partly filled table too. The parallel jobs together may use ``slices in
-  flight x --max-num-workers`` workers; above 100 the run is refused unless
-  ``--allow-many-workers`` (:func:`check_total_workers`).
+  flight x --max-num-workers`` workers. The run's vCPU budget
+  (``--vcpu-budget``, default 400) bounds them: without an explicit
+  ``--max-num-workers`` it lowers each slice's cap so the slices fit in it,
+  and ``--allow-many-workers`` lifts it, with a warning when the slices then
+  exceed it (owner decisions, 2026-12-10; the refusal above 100 workers that
+  stood here before is retired).
 
 * ``_7_bfdrerun`` (opt-in): ``_2_bfd``, then the tail days rerun one by one,
   in order, through the end. The rerun test of the incremental visits axis
@@ -230,6 +234,8 @@ from dit.dataflow_paths import dataflow_staging_location, dataflow_temp_location
 from dit.job_names import make_job_name
 from dit.runners import docker as dit_docker
 from dit.workflow import (
+    CAP_FROM_BUDGET,
+    CAP_FROM_CLI,
     COMPARE_ALL_PAIRS,
     COMPARE_CHOICES,
     COMPARE_REFERENCE,
@@ -241,8 +247,10 @@ from dit.workflow import (
     add_max_num_workers_arg,
     add_modes_arg,
     add_no_cache_arg,
+    add_vcpu_budget_arg,
     add_worker_sizing_args,
     log_production_sizing_hint,
+    log_vcpu_budget,
     log_worker_caps,
     long_job_memory_hint,
     log_worker_sizings,
@@ -251,6 +259,7 @@ from dit.workflow import (
     resolve_run_context,
     resolve_worker_sizing,
     worker_cap,
+    worker_cap_within_budget,
     worker_sizing_from_args,
     worker_sizing_options,
 )
@@ -1185,10 +1194,10 @@ def validate_parallel(
     return planned
 
 
-#: Most Dataflow workers the parallel slices may ask for together without
-#: ``--allow-many-workers`` (owner-proposed threshold, 2026-11-25; adjustable).
-#: ``world-fishing-827`` shares its regional Dataflow quota with production.
-PARALLEL_MAX_TOTAL_WORKERS = 100
+#: The flag that lifts the vCPU budget for ``6_parallel`` (owner decision,
+#: 2026-12-10). It used to lift a refusal above 100 workers in flight, which
+#: the budget replaced.
+ALLOW_MANY_WORKERS_FLAG = "--allow-many-workers"
 
 
 def slices_in_flight(slices: Sequence[dit_slices.Slice], max_concurrent: Optional[int]) -> int:
@@ -1196,34 +1205,54 @@ def slices_in_flight(slices: Sequence[dit_slices.Slice], max_concurrent: Optiona
     return min(len(slices), max_concurrent or len(slices))
 
 
-def describe_parallel_workers(in_flight: int, max_num_workers: int) -> str:
-    """The parallel slices' worker bound, as one line for the plan. Pure."""
+def describe_parallel_workers(
+    in_flight: int,
+    max_num_workers: int,
+    *,
+    lowered_from: int | None = None,
+    vcpu_budget: int | None = None,
+    budget_allows: int | None = None,
+) -> str:
+    """The parallel slices' workers at once, as one line for the plan. Pure.
+
+    ``lowered_from`` is the cap before the vCPU budget lowered it (``None``:
+    the budget did not); the line then says so, and that
+    ``--allow-many-workers`` lifts the budget. ``budget_allows`` is the
+    per-job cap the budget would allow when ``--allow-many-workers`` lifted
+    it; the line names it when it is below the cap."""
     total = in_flight * max_num_workers
-    return (
-        f"workers: {in_flight} slice(s) in flight x --max-num-workers {max_num_workers} = "
-        f"up to {total} at once (refused above {PARALLEL_MAX_TOTAL_WORKERS} without "
-        f"--allow-many-workers)"
-    )
+    if lowered_from is not None and lowered_from != max_num_workers:
+        per_slice = (
+            f"{max_num_workers} worker(s) per slice (the vCPU budget of {vcpu_budget} lowered "
+            f"the cap from {lowered_from}; {ALLOW_MANY_WORKERS_FLAG} lifts the budget)"
+        )
+    else:
+        per_slice = f"--max-num-workers {max_num_workers}"
+    line = f"workers: {in_flight} slice(s) in flight x {per_slice} = up to {total} at once"
+    if budget_allows is not None and budget_allows < max_num_workers:
+        line += (
+            f" ({ALLOW_MANY_WORKERS_FLAG} lifts the vCPU budget of {vcpu_budget}, which would "
+            f"allow {budget_allows} per slice)"
+        )
+    return line
 
 
-def check_total_workers(*, in_flight: int, max_num_workers: int, allow: bool) -> None:
-    """Refuse a ``6_parallel`` run whose slices together may ask for more than
-    ``PARALLEL_MAX_TOTAL_WORKERS`` Dataflow workers, unless ``allow``. Pure.
-
-    Each slice is its own job with ``--max-num-workers``, so the bound is
-    their product. Other modes run with ``--parallel`` add one job each on top.
-    """
-    total = in_flight * max_num_workers
-    if total <= PARALLEL_MAX_TOTAL_WORKERS or allow:
-        return
-    raise SystemExit(
-        f"{MODE_PARALLEL}: {in_flight} slice(s) in flight x --max-num-workers "
-        f"{max_num_workers} = up to {total} Dataflow workers at once, above "
-        f"{PARALLEL_MAX_TOTAL_WORKERS}. world-fishing-827 shares its regional Dataflow quota "
-        f"with production, so a run this wide could slow production's jobs. Lower "
-        f"--max-concurrent-slices or --max-num-workers, or pass --allow-many-workers if "
-        f"you mean it."
-    )
+def budget_keywords(args: argparse.Namespace) -> dict:
+    """``describe_parallel_workers``' keywords for ``args``: the cap before the
+    vCPU budget and the budget, when the budget set the cap; the budget and
+    the cap it would allow, when ``--allow-many-workers`` lifted it and the
+    cap is not explicit; else none."""
+    cap = getattr(args, "worker_cap", None)
+    if cap is None:
+        return {}
+    if cap.source == CAP_FROM_BUDGET:
+        return {"lowered_from": getattr(args, "pre_budget_max_num_workers", None),
+                "vcpu_budget": args.vcpu_budget}
+    plan = getattr(args, "vcpu_budget_plan", None)
+    if (plan is not None and plan.lifted_by and plan.budget_cap is not None
+            and cap.source != CAP_FROM_CLI):
+        return {"vcpu_budget": plan.budget, "budget_allows": plan.budget_cap}
+    return {}
 
 
 def _last_step(args: argparse.Namespace) -> str:
@@ -2260,6 +2289,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help_detail="The default is sized for the 2020 staging cohort; e.g. 16 for one "
                     "month of production AIS, 100 for production's full-history step.",
     )
+    add_vcpu_budget_arg(
+        p,
+        help_detail=f"Here it only lowers the default cap when the run's jobs at once "
+                    f"would exceed it: a job at the default cap uses up to 16 vCPU (4 "
+                    f"workers of 4 vCPU), so only a run with more than 25 jobs at once is "
+                    f"lowered, which takes {MODE_PARALLEL}'s slices. "
+                    f"{ALLOW_MANY_WORKERS_FLAG} lifts it.",
+    )
     add_worker_sizing_args(p, defaults=STEP_WORKER_SIZING)
     p.add_argument("--image-tag", default=DEFAULT_IMAGE_TAG,
                    help=f"Submitter image: builds and submits the Beam graph. Default: DIT's "
@@ -2320,11 +2357,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help=f"With {MODE_PARALLEL} only: how many slices run at a time. Default: all "
                         f"of them, which is what the test is about; a cap makes later slices "
                         f"wait for earlier ones.")
-    p.add_argument("--allow-many-workers", action="store_true",
-                   help=f"With {MODE_PARALLEL} only: allow the slices in flight together to ask "
-                        f"for more than {PARALLEL_MAX_TOTAL_WORKERS} Dataflow workers (slices in "
-                        f"flight x --max-num-workers). Refused without it: world-fishing-827 "
-                        f"shares its regional Dataflow quota with production.")
+    p.add_argument(ALLOW_MANY_WORKERS_FLAG, action="store_true",
+                   help=f"With {MODE_PARALLEL} only: lift the run's vCPU budget (--vcpu-budget, "
+                        f"default {dit_workflow.DEFAULT_VCPU_BUDGET}). Without it, and without "
+                        f"an explicit --max-num-workers, the budget lowers each slice's cap so "
+                        f"the slices in flight fit in it (e.g. 31 slices of 4 vCPU per worker: "
+                        f"3 workers each; 40: 2). With it, each slice keeps the cap, and a run "
+                        f"whose slices then exceed the budget logs a warning naming the workers "
+                        f"and vCPUs in flight: world-fishing-827 shares its regional CPU quota "
+                        f"with production.")
     p.add_argument("--dry-run", action="store_true",
                    help="Print the configuration and every variant's jobs, then stop. Nothing "
                         "is resolved, pinned, built, submitted or compared; the pipeline commit "
@@ -2457,23 +2498,52 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         raise SystemExit(f"--pin-max-gb must be > 0; got {args.pin_max_gb}")
     if args.pin_expiration_days < 1:
         raise SystemExit(f"--pin-expiration-days must be >= 1; got {args.pin_expiration_days}")
-    # Flag > ceiling env var > default; see dit.workflow.resolve_max_num_workers.
-    args.worker_cap = worker_cap(args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS)
-    args.max_num_workers = args.worker_cap.workers
-    if args.parallel_slices:
-        check_total_workers(
-            in_flight=slices_in_flight(args.parallel_slices, args.max_concurrent_slices),
-            max_num_workers=args.max_num_workers, allow=args.allow_many_workers,
-        )
-    elif args.allow_many_workers:
-        raise SystemExit(f"--allow-many-workers needs {MODE_PARALLEL} in --modes")
+    if args.allow_many_workers and not args.parallel_slices:
+        raise SystemExit(f"{ALLOW_MANY_WORKERS_FLAG} needs {MODE_PARALLEL} in --modes")
+    # The cap before the vCPU budget (flag > ceiling env var > default; see
+    # dit.workflow.resolve_max_num_workers): the plan log names it when the
+    # budget lowers the cap (describe_parallel_workers).
+    args.pre_budget_max_num_workers = worker_cap(
+        args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS).workers
     # Per step and field: flag > production's sizing (resolve_worker_sizing).
     args.cli_worker_sizing = worker_sizing_from_args(args)
     args.worker_sizings = {
         step: resolve_worker_sizing(args.cli_worker_sizing, default)
         for step, default in STEP_WORKER_SIZING.items()
     }
+    # Flag > min(default, ceiling env var, the vCPU budget's per-job cap); see
+    # dit.workflow.worker_cap_within_budget. The budget only lowers the cap,
+    # and --allow-many-workers lifts it (then flag > min(default, ceiling)).
+    args.vcpu_budget_plan = worker_cap_within_budget(
+        args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS,
+        vcpu_budget=args.vcpu_budget, jobs_at_once=dataflow_jobs_at_once(args),
+        machine_types=[s.machine_type for s in args.worker_sizings.values()],
+        lifted_by=ALLOW_MANY_WORKERS_FLAG if args.allow_many_workers else None,
+    )
+    args.vcpu_budget = args.vcpu_budget_plan.budget
+    args.worker_cap = args.vcpu_budget_plan.cap
+    args.max_num_workers = args.worker_cap.workers
     return args
+
+
+def dataflow_jobs_at_once(args: argparse.Namespace) -> int:
+    """The most Dataflow jobs a run holds at once, for the vCPU budget. Pure.
+
+    ``6_parallel`` holds its slices in flight; any other variant one job (its
+    steps and slices run in turn, ``--thin-once`` before the variants). With
+    ``--parallel`` the variants add up, else the largest counts. None on the
+    docker runner or with ``--skip-pipelines``."""
+    if args.runner != "dataflow" or args.skip_pipelines:
+        return 0
+    in_flight = (
+        slices_in_flight(args.parallel_slices, args.max_concurrent_slices)
+        if args.parallel_slices else 0
+    )
+    per_variant = [
+        in_flight if variant.plain and variant.mode == MODE_PARALLEL else 1
+        for variant in args.variants
+    ]
+    return sum(per_variant) if args.parallel else max(per_variant, default=1)
 
 
 def variant_images(args: argparse.Namespace, variant: Variant) -> tuple[str, str]:
@@ -2884,7 +2954,7 @@ def describe_plan(args: argparse.Namespace) -> list[str]:
             f"slices ({args.slices or DEFAULT_SLICES}): {dit_slices.describe(args.parallel_slices)}",
             describe_parallel_workers(
                 slices_in_flight(args.parallel_slices, args.max_concurrent_slices),
-                args.max_num_workers,
+                args.max_num_workers, **budget_keywords(args),
             ),
         ]
     return lines
@@ -2906,6 +2976,9 @@ def _dry_run(args: argparse.Namespace) -> int:
                 logger.info("%s: %s", flag, image)
     for line in describe_plan(args):
         logger.info("%s", line)
+    # The budget line, and its warning when the run may exceed it (e.g. with
+    # --allow-many-workers), as the run itself logs them.
+    log_vcpu_budget({"every job": args.vcpu_budget_plan})
     return 0
 
 
@@ -3018,6 +3091,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.base_image:
         logger.info("base image:      %s", args.base_image)
     log_worker_caps({"every job": args.worker_cap})
+    if getattr(args, "vcpu_budget_plan", None) is not None:
+        log_vcpu_budget({"every job": args.vcpu_budget_plan})
     # --thin-once runs step 1 too (once, on step 1's sizing).
     steps_run = [*([STEP_THIN] if args.thin_once else []), *args.steps]
     selected_sizings = {step: args.worker_sizings[step] for step in steps_run}
@@ -3045,7 +3120,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     dit_slices.describe(args.parallel_slices))
         logger.info("%s %s", MODE_PARALLEL, describe_parallel_workers(
             slices_in_flight(args.parallel_slices, args.max_concurrent_slices),
-            args.max_num_workers,
+            args.max_num_workers, **budget_keywords(args),
         ))
     parallel_failure: Optional[ParallelSlicesFailed] = None
 

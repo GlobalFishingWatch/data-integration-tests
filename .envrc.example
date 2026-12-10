@@ -39,6 +39,16 @@
 # Unset by default.
 # export DIT_MAX_NUM_WORKERS_CEILING="8"
 
+# The vCPU budget of a run: the most vCPUs one run's Dataflow jobs may use at
+# once, all jobs together (worker cap x jobs at once x vCPUs per worker).
+# Used when --vcpu-budget is not given; default 400. pipe-segment's mode
+# equivalence derives its cap from it; every other workflow takes it as a
+# ceiling only. An explicit --max-num-workers N still wins. Read on the laptop
+# only: a `make dit-cloud` build does not see it (pass --vcpu-budget in ARGS).
+# Production's daily DAGs use up to about 1,650 of the project's 1,780 vCPU
+# around 03:00 to 05:00 UTC: avoid large runs then.
+# export DIT_VCPU_BUDGET="400"
+
 # (pipe-gaps workflow only) Pre-existing BQ dataset used as Beam's temp
 # dataset for ReadFromBigQuery (avoids needing bigquery.datasets.create).
 # Default: ${PROJECT}.${DIT_DEST_DATASET}.

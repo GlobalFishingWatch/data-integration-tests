@@ -392,8 +392,10 @@ required.
   where the 2020 cohort has `shard_date`, and v5.1.0 reads neither. The read and
   the days-count query dry-run (2026-12-09).
 - Every day from 2012-01-01 to 2026-12-07 has messages; the default window's 457
-  days have 275,336 to 781,571 each, and June 2026 573,712 to about 700,000, all
-  from kpler (no receiver). Do not let a window reach the current day: the
+  days have 275,336 to 781,571 each (192,421,113 in all, 421,054 a day on
+  average), and June 2026 573,712 to 729,096 (average 652,785; partition
+  metadata, `INFORMATION_SCHEMA.PARTITIONS`, read 2026-12-10), all from kpler
+  (no receiver). Do not let a window reach the current day: the
   table gets a new day daily.
 - Cost (dry runs): the copy of the default window is 26.88 GB, and a default run
   reads it four times in full-window jobs, about 135 GB in all. The run of
@@ -406,27 +408,92 @@ required.
 - **Jobs and duration on the default window** (457 days). The default modes are
   10 jobs: `1_bf:full-history` 1, `1_bf:incremental` 1, `2_bfd:incremental` 4,
   `3_bftruncate:incremental` 4; four of them cover the whole window (or all but
-  three days). `4_daily` is one job per day, 457 per variant. No run on this
-  window yet. A rough estimate from the June 2026 run (`fd41ed7b`: a one-day job
-  about 8 minutes, a 30-day job about 25, so about 6 minutes per job plus 0.65
-  per day, assumed linear): a full-window job about 5 hours; the default run
-  about 5.4 hours with the variants side by side and about 21 hours one after
-  the other, close to Cloud Build's 24-hour timeout; `4_daily` alone about 51
-  hours. So since 2026-12-10 the variants run side by side by default (owner
-  decision; `--no-parallel` runs them one after the other, and `--parallel`
-  still names the default). The plan log (and `--dry-run`) states the window,
-  the jobs per variant, this estimate and the Dataflow workers at once, and
-  warns when a variant has more than 100 jobs or the estimate reaches 12 hours,
-  naming `--start`/`--end` and `--modes` (and, with `--no-parallel`, dropping
-  it).
-- **Dataflow workers at once.** Side by side, up to one job per variant runs
-  at a time, each capped at `--max-num-workers` (4 by default) as before. So
-  the default run's four variants may hold up to 16 workers at once (64 vCPU
-  on production's e2-standard-4), where one after the other they held 4 (16
-  vCPU); the PR #227 test with the base, six variants, up to 24 (96 vCPU).
-  Every job's own cap is unchanged; lower it, or pass `--no-parallel`, to hold
-  fewer at once. A variant whose jobs all run on DirectRunner
-  (`--direct-runner-max-days`) holds none. The plan log states both figures.
+  three days). `4_daily` is one job per day, 457 per variant. The variants run
+  side by side by default (owner decision, 2026-12-10; `--no-parallel` runs
+  them one after the other, and `--parallel` still names the default), and
+  each job's cap comes from the vCPU budget (next item): 25 workers per job by
+  default.
+  - **Measured** (2026-12-10, both builds 9 of 9 IDENTICAL; run history
+    below): with 25 workers per job (`e0f88d27`, the derived default passed
+    explicitly) the build took **1 h 25 min**, a backfill job 44.9 to 51.7
+    minutes and a one-day job 7.7 to 10.5; with 6 (`71f1a1fb`) the build took
+    2 h 43 min, a backfill job 129.2 to 134.3 minutes and a one-day job 7.7 to
+    8.7. A backfill job sped up 2.6 to 2.9 times for 4.2 times the vCPUs: part
+    of the per-day cost does not scale (the BigQuery export at the start, the
+    load jobs at the end, the shuffle). One-day jobs take about 8 minutes at
+    either size: worker start-up and shutdown.
+  - **The estimate** (`ESTIMATE_*` in `ais.py`), fitted to those 20 Dataflow
+    jobs: 8 minutes per job, plus per day 0.034 minutes that do not scale and
+    0.355 minutes at 16 vCPU that scale with 16 / the job's vCPUs, counted at
+    most at 100 vCPU (`ESTIMATE_MAX_VCPUS`, the largest size measured; a larger
+    job is estimated as if at 100, so a large explicit cap cannot silence the
+    timeout warning). It gives a backfill job about 132 minutes at 24 vCPU and
+    50 at 100, and the two builds' jobs 2.6 h and 1.2 h; a build adds about 7
+    to 11 minutes of set-up, pin, gaps between a variant's jobs and the nine
+    comparisons (each build's time minus its longest variant's jobs). For the
+    default run: about **1.2 hours** of jobs side by side (1 h 25 min measured
+    for the build), about 4.1 one after the other (100 workers per job,
+    estimated as if at 100 vCPU), and `4_daily` alone about 62 hours, since
+    its 457 jobs are mostly worker start and stop. The PR #227 test with the
+    base on staging-2020's January (six variants, 16 workers per job, 45 jobs)
+    is estimated at about 4.2 hours, mostly `4_daily`'s 31 jobs; the thin 2020
+    cohort makes the per-day part high, the per-job part does not depend on it.
+  - **Where it holds.** One window and one cohort. The per-day cost tracks the
+    messages a day: the June 2026 run (`fd41ed7b`, 16 vCPU), on days of about
+    570,000 to 730,000 messages (average about 650,000), took about 0.65
+    minutes per day, against 0.39 at 16 vCPU here (421,054 a day on average);
+    June's average day is 1.55 times the window's (1.36 to 1.73 by its lowest
+    and highest day; partition metadata, read 2026-12-10). So the estimate is low
+    for denser input (production's normalized messages are about 14 times
+    denser per day; not run) and high for thinner. Linear in days is assumed
+    between the one-day and the 457-day jobs. The fit rests on two vCPU sizes
+    (24 and 100 per job) and two job lengths (1 and 454 to 457 days): an
+    estimate below 24 vCPU (e.g. a cap of 4, about 3.5 hours side by side and
+    about 13 with `--no-parallel`) and DirectRunner's per-day cost assume the
+    scaled part grows as 1 / vCPU, and neither is measured.
+  - The plan log (and `--dry-run`) states the window, the jobs per variant,
+    this estimate and the Dataflow workers at once, and warns when a variant
+    has more than 100 jobs, the estimate reaches 12 hours (naming
+    `--start`/`--end` and `--modes`, and, with `--no-parallel`, dropping it),
+    or an explicit `--max-num-workers` takes the run over the vCPU budget.
+  - History: at the fixed cap of 4 of before 2026-12-10, the estimate of that
+    day (6 minutes per job plus 0.65 per day, from the June 2026 run) gave
+    about 5.4 hours side by side and about 21 one after the other, close to
+    Cloud Build's 24-hour timeout, which is why the variants now run side by
+    side.
+- **Dataflow workers at once: the vCPU budget** (owner decision, 2026-12-10).
+  Each job's cap is the run's vCPU budget (`--vcpu-budget`, else
+  `DIT_VCPU_BUDGET`, else 400) divided by the variants that hold a Dataflow
+  job at once and by the vCPUs per worker
+  (`dit.workflow.worker_cap_from_budget`; [`docs/framework.md`](../../docs/framework.md)
+  § 8). The default run: 400 // (4 variants x 4 vCPU on e2-standard-4) = **25
+  workers per job**, 100 workers and 400 vCPU at once; `--no-parallel`, one
+  job at a time with 100; the PR #227 test with the base, six variants, 16
+  per job (96 workers, 384 vCPU). A variant whose jobs all run on DirectRunner
+  (`--direct-runner-max-days`) does not count. `--max-num-workers` still wins
+  (a run that then exceeds the budget warns), and `DIT_MAX_NUM_WORKERS_CEILING`
+  still lowers the cap. Until 2026-12-10 the cap was a fixed 4, sized for the
+  2020 cohort (142 vessels, about 75,000 messages a day); the datalake has 500
+  vessels and about 421,000 messages a day on the default window's average, and
+  in `71f1a1fb` (6 workers per job) the autoscaler went to the cap at once,
+  every worker at 98 to 100 % CPU for hours. Memory stayed at about 3 to 4 of
+  16 GiB per worker at 6 and at 25 workers. While both runs and production ran
+  (13:40 UTC), the project's us-central1 CPU quota peaked at 1,212 of 1,780. A
+  cap is a ceiling: Dataflow's
+  autoscaler decides how many workers a job starts, so the 2020 cohort's small
+  jobs are not expected to use 25. The AIS DAG caps its segment task at 50;
+  `--no-parallel`'s 100 is above that, kept by the owner's decision of
+  2026-12-10. Production's daily DAGs use up to about
+  1,650 of the project's 1,780 vCPU around 03:00 to 05:00 UTC: do not start a
+  default run then. Disks are not the limit: four jobs of 25 workers with 50 GB
+  disks are about 5 TB, against 25 TB in use of a 150 TB limit (us-central1
+  persistent disk, 2026-12-10 13:45 UTC; at most 39.7 TB over the 7 days
+  before; Cloud Monitoring); the budget counts CPUs only. A machine type whose
+  name states no vCPU count (e.g. `e2-medium`) is refused unless
+  `--max-num-workers` is given, or no job runs on Dataflow (`--runner docker`,
+  or every job on DirectRunner), where no cap is derived and the plan warns.
+  The plan log states the workers, their vCPUs and the budget; the run log has
+  a `vCPU budget:` line.
 - **A failure stops the run.** Every variant checks the run's stop request
   (`dit.runstate`) before each job. The first variant to fail sets it, so the
   others finish their current job and submit no further one (a failed
@@ -460,6 +527,8 @@ service account. Results checked with `table-check`. Then the runs of
 | 2026-11-24/25 | `56af531e` | Production input, 2012-12-01 to 2012-12-10, v5.0.3 (`@base`) against v5.1.0: 4 variants, 10 jobs, production machine type, worker cap 4, about 1 h 50 min | `segments` and `fragments` (1,031,761 rows) IDENTICAL. `messages_segmented` reported 2 differences, both on one `msgid` that two vessels share, with the same two rows in both versions: a pairing bug in `table-check` with duplicated keys |
 | 2026-11-25 | `de4e5831` | Compare-only rerun of `56af531e` (`--skip-pipelines`) with `table-check` v0.3.1, which fixed that bug | All 9 comparisons IDENTICAL |
 | 2026-12-09 | `fd41ed7b` | `--cohort staging-datalake`, default modes, pipe-segment v5.1.0 (default overlay image), run `0e45670146e4`, DIT 7618c66; June 2026 (the window then, not today's default); 4 variants, 10 jobs, sequential, about 2 h 30 min. Outputs expire after 30 days. The run that decided the switch of the default (2026-12-10) | 9 of 9 IDENTICAL. Rows per variant: `segments` 14,511, `messages_segmented` 18,572,846, `fragments` 14,511. A 30-day job took about 25 minutes, a one-day job about 8 |
+| 2026-12-10 | `71f1a1fb` | The default window (2025-05-01 to 2026-07-31), default modes, the four variants side by side, pipe-segment v5.1.0 (4ddde03), run `62cb140831f1`, experiment `dl15-seg`, DIT 37a3e33, `--parallel --max-num-workers 6`, e2-standard-4; build 11:24 to 14:07 UTC, 2 h 43 min. Outputs expire 2027-01-09 | 9 of 9 IDENTICAL. Rows per variant: `messages_segmented` 182,907,423, `segments` 315,115, `fragments` 315,115. Backfill jobs 129.2 (`1_bf:full-history`), 134.3 (`1_bf`), 131.6 (`2_bfd`, 454 days), 131.0 (`3_bftruncate`) minutes; one-day jobs 7.7 to 8.7. Workers CPU-bound at 98 to 100 % throughout, memory about 3 to 4 of 16 GiB |
+| 2026-12-10 | `e0f88d27` | The same with `--max-num-workers 25` (the derived default of the vCPU budget, passed explicitly before it was merged; side by side by default), run `03a4eba80898`, experiment `dl15-seg25`, DIT 2e08b12; build 13:11 to 14:36 UTC, 1 h 25 min. Outputs expire 2027-01-09 | 9 of 9 IDENTICAL, the same row counts. Backfill jobs 44.9, 50.9, 51.7, 50.4 minutes (2.6 to 2.9 times faster for 4.2 times the vCPUs); one-day jobs 7.7 to 10.5. Memory about 3 to 4 of 16 GiB per worker. The project's us-central1 CPU quota peaked at 1,212 of 1,780 while both runs and production ran (13:40 UTC) |
 
 `segment_vessel_daily.py` (pipe-segment PR #257 head 9a1ca86 against production's
 v6.1.1, 2024-12-25 to 2025-01-14, `ditbox:py313`, `BEAM_VERSION=2.78.0`,
@@ -523,10 +592,13 @@ columns of `segments` and `fragments` are compared as multisets by
 - **`--direct-runner-max-days`:** memory on the build machine with many
   DirectRunner jobs at once (the variants side by side, the default since
   2026-12-10) is not tested.
-- **No run on the default window yet**, side by side or not. The estimate of
-  5.4 hours and the peak of 16 workers come from the plan, not from a run;
-  the stop on failure and on SIGTERM, and the labelled output, are tested
-  with every cloud call mocked, not in a run.
+- **The duration estimate rests on one window and one cohort** (`71f1a1fb`
+  and `e0f88d27`, 6 and 25 workers per job). Its per-day cost depends on the
+  messages a day, so it is low for denser input; production's normalized
+  messages have not been run on this window. More than 100 vCPU per job is
+  not measured (`--no-parallel`'s 100 workers are estimated as if at 25). The
+  stop on failure and on SIGTERM, and the labelled output, are tested with
+  every cloud call mocked, not in a run.
 
 ## Files here
 

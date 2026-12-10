@@ -25,13 +25,34 @@ other.
 Since 2026-12-10 the variants run side by side by default, one thread each
 (``--no-parallel`` runs them one after the other). Only the variants: the jobs
 of one variant still run in order, as the segmenter's state from day to day
-requires, and no two variants share a table. By the rough estimate below
-(``estimate_plan_hours``), the default run on the default window takes about
-5.4 hours side by side and about 21 one after the other, close to Cloud
-Build's 24-hour limit. The cost: up to one Dataflow job per variant at once,
-each up to ``--max-num-workers`` workers, so up to (variants x cap) workers at
-once, 16 for the default run (64 vCPU on e2-standard-4). Each line a
-variant's container writes starts with the variant's label.
+requires, and no two variants share a table. Each line a variant's container
+writes starts with the variant's label.
+
+Workers: the vCPU budget (since 2026-12-10)
+-------------------------------------------
+Each job's worker cap comes from the run's vCPU budget (``--vcpu-budget``,
+else ``DIT_VCPU_BUDGET``, else 400; ``dit.workflow`` section a3b): the
+budget divided by the variants that hold a Dataflow job at once and by the
+vCPUs per worker of the machine type. The default run's four variants side by
+side on e2-standard-4 get 25 workers per job (100 workers, 400 vCPU at
+once); ``--no-parallel`` gives one job at a time 100. ``--max-num-workers``
+still wins, and ``DIT_MAX_NUM_WORKERS_CEILING`` still lowers the cap; a run
+whose explicit cap exceeds the budget logs a plan warning. The cap it
+replaces, a fixed 4, was sized for the 2020 cohort. On the staging datalake's
+default window (500 vessels, about 421,000 messages a day on average) two
+runs of 2026-12-10 measured it, both 9 of 9 IDENTICAL: with 6 workers per job
+(Cloud Build 71f1a1fb) every worker was CPU-bound at 98 to 100 %, a backfill
+job took about 131 minutes and the build 2 h 43 min; with 25 (e0f88d27, the
+derived default) a backfill job took about 50 minutes and the build 1 h 25
+min; memory stayed at about 3 to 4 of 16 GiB per worker at both sizes. By the
+rough estimate below (``estimate_plan_hours``, fitted to those two runs,
+counting at most 100 vCPU per job), the default run's jobs take about 1.2
+hours side by side and about 4.1 one after the other; a build adds about 10
+minutes. A cap is a ceiling: Dataflow's autoscaler decides how many workers a
+job starts. With a machine type whose name states no vCPU count, the run is
+refused unless ``--max-num-workers`` is given, or no job runs on Dataflow
+(``--runner docker``, or every job on DirectRunner): then no cap is derived
+and the plan warns.
 
 The first failure stops the run: every variant checks the run's stop request
 (``dit.runstate``) before each job, the failed variant sets it, and the others
@@ -310,7 +331,9 @@ from dit.workflow import (
     add_experiment_id_arg,
     add_max_num_workers_arg,
     add_modes_arg,
+    add_vcpu_budget_arg,
     add_worker_sizing_args,
+    describe_vcpu_budget,
     log_production_sizing_hint,
     log_worker_caps,
     log_worker_sizings,
@@ -318,7 +341,7 @@ from dit.workflow import (
     resolve_run_context,
     resolve_worker_sizing,
     runner_for_days,
-    worker_cap,
+    worker_cap_from_budget,
     worker_sizing_from_args,
 )
 from workflows.pipe_segment import adjustments
@@ -413,18 +436,29 @@ COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
     "source_normalized_table": dit_cohorts.ROLE_NORMALIZED_MESSAGES,
 }
 
-#: Dataflow autoscaling ceiling per job, sized for the staging cohort (142
-#: vessels, about 75,000 messages a day). The AIS DAG caps its segment task
-#: at 50 (``identity_match_key.STEP_MAX_NUM_WORKERS``). The variants run side
-#: by side by default (since 2026-12-10), each with one job at a time up to
-#: this cap: 16 workers at once for the default run's four variants.
-DEFAULT_MAX_NUM_WORKERS = 4
+#: The Dataflow worker cap per job has no fixed default since 2026-12-10
+#: (owner decision): it is derived from the run's vCPU budget
+#: (``--vcpu-budget``, default ``dit.workflow.DEFAULT_VCPU_BUDGET``, 400),
+#: as budget // (variants with a Dataflow job running at once x vCPUs per
+#: worker) (``dit.workflow.worker_cap_from_budget``). The default run's four
+#: variants side by side on e2-standard-4 get 25 workers per job, 100 with
+#: ``--no-parallel``. The fixed default of 4 it replaces was sized for the
+#: staging cohort (142 vessels, about 75,000 messages a day); the staging
+#: datalake has 500 vessels and, over its default window, about 421,000
+#: messages a day on average. A run of 2026-12-10 on it (Cloud Build 71f1a1fb,
+#: 6 workers per job) held every worker at 98 to 100 % CPU, evenly spread; the
+#: same run with 25 (e0f88d27) took 1 h 25 min where it took 2 h 43 min, with
+#: about 3 to 4 of 16 GiB of memory per worker at both sizes. The AIS DAG caps
+#: its segment task at 50 (``identity_match_key.STEP_MAX_NUM_WORKERS``);
+#: ``--no-parallel``'s 100 is above that, kept by the owner's decision of
+#: 2026-12-10.
 
 #: Whether the variants run side by side (``--parallel``, the default since
 #: 2026-12-10) or one after the other (``--no-parallel``). On the staging
-#: datalake's default window the default run takes about 5.4 hours side by side
-#: and about 21 one after the other (``estimate_plan_hours``), close to Cloud
-#: Build's 24-hour limit. The jobs of one variant always run in order.
+#: datalake's default window the default run takes about 1.2 hours side by side
+#: (25 workers per job) and about 4.1 one after the other (100 workers per job,
+#: estimated as if at 100 vCPU) by the rough estimate (``estimate_plan_hours``).
+#: The jobs of one variant always run in order.
 DEFAULT_PARALLEL = True
 
 #: Worker sizing, mirroring production's segment task (owner rule,
@@ -638,17 +672,62 @@ def _plans(args: argparse.Namespace) -> dict[Variant, tuple[Job, ...]]:
 # The size of a plan: job counts, a rough duration, warnings
 # --------------------------------------------------------------------------
 
-#: Rough duration of one job, for the plan's log and warnings only. From the
-#: run of 2026-12-09 on June 2026 of the staging datalake (build fd41ed7b,
-#: about 600,000 messages a day, worker cap 4): a one-day job took about 8
-#: minutes, a 30-day job about 25. So about 6 minutes of worker start and stop
-#: per Dataflow job, plus about 0.65 minutes per day of data. A one-day job on
-#: DirectRunner took about 1.5 minutes (build 967b1030). Assumed linear in days,
-#: which no run has measured beyond 30 days. Production's normalized messages
-#: are about 14 times denser per day, so the estimate is low for them.
-ESTIMATE_DATAFLOW_JOB_MINUTES = 6.0
+#: Rough duration of one Dataflow job, for the plan's log and warnings only:
+#:
+#:     minutes = ESTIMATE_DATAFLOW_JOB_MINUTES + days * (
+#:         ESTIMATE_UNSCALED_MINUTES_PER_DAY
+#:         + ESTIMATE_SCALED_MINUTES_PER_DAY * ESTIMATE_REFERENCE_VCPUS / job vCPUs)
+#:
+#: Fitted (least squares over their 20 Dataflow jobs) to the two runs of
+#: 2026-12-10 on the staging datalake's default window (2025-05-01 to
+#: 2026-07-31, 457 days, 192,421,113 normalized messages: 421,054 a day on
+#: average, by the partition metadata read 2026-12-10), default modes, four
+#: variants side by side, e2-standard-4:
+#: Cloud Build 71f1a1fb with 6 workers per job (24 vCPU) and e0f88d27 with 25
+#: (100 vCPU). Backfill jobs took 129.2 to 134.3 minutes at 24 vCPU and 44.9
+#: to 51.7 at 100; one-day jobs 7.7 to 10.5 at either size. So:
+#:
+#: * about 8 minutes per job do not depend on its days (worker start-up and
+#:   shutdown; the one-day jobs);
+#: * about 0.034 minutes per day do not scale with vCPUs (the BigQuery export
+#:   at the start, the load jobs at the end, the shuffle): a backfill job sped
+#:   up 2.6 to 2.9 times for 4.2 times the vCPUs;
+#: * about 0.355 minutes per day at 16 vCPU scale with 16 / job vCPUs (the
+#:   workers were CPU-bound at 98 to 100 % throughout at 6 workers).
+#:
+#: The per-day cost tracks the number of messages a day: the June 2026 run
+#: (fd41ed7b, cap 4, 16 vCPU), on days of about 570,000 to 730,000 messages
+#: (average about 650,000, 1.55 times this window's average day; partition
+#: metadata of the normalized messages, read 2026-12-10), took about 0.65
+#: minutes per day, against 0.39 here (0.034 + 0.355). So the
+#: estimate is low for denser input (production's normalized messages are
+#: about 14 times denser per day) and high for thinner (the 2020 cohort).
+#:
+#: The fit rests on two vCPU sizes (24 and 100 per job) and two job lengths (1
+#: and 454 to 457 days). Below 24 vCPU (e.g. a cap of 4: about 3.5 h for the
+#: default run side by side, about 13 h with --no-parallel) and for
+#: DirectRunner's per-day cost, the estimate assumes the scaled part grows as
+#: 1 / vCPU; neither is measured.
+ESTIMATE_DATAFLOW_JOB_MINUTES = 8.0
+ESTIMATE_UNSCALED_MINUTES_PER_DAY = 0.034
+ESTIMATE_SCALED_MINUTES_PER_DAY = 0.355
+
+#: The vCPUs ``ESTIMATE_SCALED_MINUTES_PER_DAY`` is stated at: 4 workers of
+#: e2-standard-4. A job's scaled part is that times 16 / its vCPUs.
+ESTIMATE_REFERENCE_VCPUS = 16
+
+#: One DirectRunner job (``--direct-runner-max-days``): about 1.5 minutes of
+#: start and stop (a one-day job of the 2020 cohort, build 967b1030), plus the
+#: per-day cost at the reference 16 vCPU (not measured beyond one day).
 ESTIMATE_DIRECT_JOB_MINUTES = 1.5
-ESTIMATE_MINUTES_PER_DAY = 0.65
+
+#: The most vCPUs per job the scaling counts: 100, the largest size measured
+#: (Cloud Build e0f88d27: 25 workers of e2-standard-4, the default run's). A
+#: job above it (a large explicit cap, or --no-parallel's 100 workers) is
+#: estimated as if at 100 vCPU: no run has measured a speed-up beyond that,
+#: and without a floor a large cap would drive the estimate to the fixed 8
+#: minutes and silence the timeout warning.
+ESTIMATE_MAX_VCPUS = 100
 
 #: Cloud Build's timeout for a DIT run (``cloudbuild-dit.yaml``, 86400 s).
 CLOUD_BUILD_TIMEOUT_HOURS = 24
@@ -659,10 +738,32 @@ TIMEOUT_WARNING_SHARE = 0.5
 LARGE_VARIANT_JOBS = 100
 
 
-def estimate_job_minutes(runner: str, days: int) -> float:
-    """Rough minutes of one job of ``days`` days on ``runner``. Pure."""
-    base = ESTIMATE_DIRECT_JOB_MINUTES if runner == "docker" else ESTIMATE_DATAFLOW_JOB_MINUTES
-    return base + ESTIMATE_MINUTES_PER_DAY * days
+def estimate_job_minutes(runner: str, days: int, job_vcpus: int | None = None) -> float:
+    """Rough minutes of one job of ``days`` days on ``runner``. On Dataflow
+    with ``job_vcpus`` (the job's cap x vCPUs per worker) the scaled per-day
+    part is multiplied by ``ESTIMATE_REFERENCE_VCPUS / min(job_vcpus,
+    ESTIMATE_MAX_VCPUS)``; without it, it is taken at the reference 16 vCPU.
+    On DirectRunner both per-day parts are taken at the reference. Pure."""
+    if runner == "docker":
+        return ESTIMATE_DIRECT_JOB_MINUTES + days * (
+            ESTIMATE_UNSCALED_MINUTES_PER_DAY + ESTIMATE_SCALED_MINUTES_PER_DAY
+        )
+    scale = (
+        ESTIMATE_REFERENCE_VCPUS / min(job_vcpus, ESTIMATE_MAX_VCPUS) if job_vcpus else 1.0
+    )
+    return ESTIMATE_DATAFLOW_JOB_MINUTES + days * (
+        ESTIMATE_UNSCALED_MINUTES_PER_DAY + ESTIMATE_SCALED_MINUTES_PER_DAY * scale
+    )
+
+
+def job_vcpus(args: argparse.Namespace) -> int | None:
+    """vCPUs one Dataflow job may use: its cap x vCPUs per worker, or ``None``
+    when either is unknown. Pure."""
+    plan = getattr(args, "vcpu_budget_plan", None)
+    vcpus = plan.vcpus_per_worker if plan is not None else None
+    if vcpus is None or args.max_num_workers is None:
+        return None
+    return args.max_num_workers * vcpus
 
 
 def estimate_plan_hours(
@@ -670,10 +771,12 @@ def estimate_plan_hours(
 ) -> float:
     """Rough hours of the run's jobs: a variant's jobs run one after the other.
     The variants run side by side by default (then the longest variant counts),
-    one after the other with ``--no-parallel`` (then they add up). Comparisons
-    and the pin are left out. Pure."""
+    one after the other with ``--no-parallel`` (then they add up). Each
+    Dataflow job's per-day part scales with its cap's vCPUs
+    (``estimate_job_minutes``). Comparisons and the pin are left out. Pure."""
+    vcpus = job_vcpus(args)
     per_variant = [
-        sum(estimate_job_minutes(job_runner(args, job), job.days) for job in jobs) / 60
+        sum(estimate_job_minutes(job_runner(args, job), job.days, vcpus) for job in jobs) / 60
         for jobs in plans.values()
     ]
     if not per_variant:
@@ -688,55 +791,70 @@ def describe_concurrency(args: argparse.Namespace) -> str:
     return "with the variants one after the other (--no-parallel)"
 
 
-def peak_dataflow_workers(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]]) -> int:
-    """The most Dataflow workers the run's jobs may hold at once: the worker cap
-    times the variants with a Dataflow job, when the variants run side by side;
-    the cap alone when they run one after the other. A variant whose jobs all
-    run on DirectRunner holds none. Pure."""
+def dataflow_jobs_at_once(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]]) -> int:
+    """The most Dataflow jobs the run holds at once: one per variant with a
+    Dataflow job when the variants run side by side, at most one when they run
+    one after the other. A variant whose jobs all run on DirectRunner holds
+    none. What the vCPU budget is divided by. Pure."""
     on_dataflow = sum(
         any(job_runner(args, job) == dit_workflow.RUNNER_DATAFLOW for job in jobs)
         for jobs in plans.values()
     )
-    if not on_dataflow:
-        return 0
-    return args.max_num_workers * (on_dataflow if args.parallel else 1)
+    return on_dataflow if args.parallel else min(on_dataflow, 1)
 
 
-#: vCPUs in a Compute Engine machine type name: the number after a predefined
-#: family's class (``e2-standard-4``, ``n2-highmem-8``) or a custom type's
-#: first number (``e2-custom-4-10496``).
-_MACHINE_VCPUS_RE = re.compile(
-    r"^[a-z0-9]+-(?:standard|highmem|highcpu|custom)-(\d+)(?:-\d+)?$"
-)
+def peak_dataflow_workers(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]]) -> int:
+    """The most Dataflow workers the run's jobs may hold at once: the worker cap
+    times the Dataflow jobs at once (``dataflow_jobs_at_once``). Pure."""
+    jobs = dataflow_jobs_at_once(args, plans)
+    return args.max_num_workers * jobs if jobs else 0
 
 
-def machine_vcpus(machine_type: str | None) -> int | None:
-    """vCPUs of ``machine_type`` read from its name, or ``None`` when the name
-    does not say (no machine type, or another naming scheme). Pure."""
-    match = _MACHINE_VCPUS_RE.match(machine_type or "")
-    return int(match.group(1)) if match else None
+#: vCPUs per worker read from a machine type's name (``dit.workflow``; moved
+#: there on 2026-12-10 for the vCPU budget). Raises ``ValueError`` for a name
+#: that states none.
+machine_vcpus = dit_workflow.machine_vcpus
 
 
 def describe_peak_workers(
     args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]],
 ) -> str:
     """The plan log's line on the Dataflow workers at once, with their vCPUs
-    when the segment step's machine type names them. Pure."""
+    when the segment step's machine type names them, and the vCPU budget. Pure."""
     peak = peak_dataflow_workers(args, plans)
     how = "one job per variant side by side" if args.parallel else "one job at a time"
+    cap = args.worker_cap
+    shown = "unset" if cap.workers is None else cap.workers
     line = (f"Dataflow workers at once: up to {peak} ({how}, each job capped at "
-            f"{args.max_num_workers})")
+            f"{shown}, {_CAP_ORIGINS.get(cap.source, cap.source)})")
     machine = args.worker_sizings[STEP].machine_type
-    vcpus = machine_vcpus(machine)
+    try:
+        vcpus = machine_vcpus(machine)
+    except ValueError:
+        vcpus = None
     if peak and vcpus:
         line += f"; {machine}: up to {peak * vcpus} vCPU"
+        plan = getattr(args, "vcpu_budget_plan", None)
+        if plan is not None:
+            line += f" of a budget of {plan.budget}"
     return line
+
+
+#: Where a job's cap came from, as the plan log says it.
+_CAP_ORIGINS = {
+    dit_workflow.CAP_FROM_BUDGET: "from the vCPU budget",
+    dit_workflow.CAP_FROM_CLI: "from --max-num-workers",
+    dit_workflow.CAP_FROM_CEILING: f"from ${dit_workflow.MAX_NUM_WORKERS_CEILING_ENV}",
+    dit_workflow.CAP_FROM_DEFAULT: "the default",
+}
 
 
 def plan_warnings(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]]) -> list[str]:
     """Warnings about the size of the plan: a variant with more than
-    ``LARGE_VARIANT_JOBS`` jobs, and a rough duration that could approach
-    Cloud Build's timeout. Each names what narrows the run. Pure."""
+    ``LARGE_VARIANT_JOBS`` jobs, a rough duration that could approach Cloud
+    Build's timeout, and Dataflow jobs that together may exceed the vCPU
+    budget (``dit.workflow.vcpu_budget_warning``). Each names what narrows the
+    run. Pure."""
     start, end = args.date_range
     days = (end - start).days + 1
     warnings = [
@@ -758,6 +876,10 @@ def plan_warnings(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]
             f"the plan's rough duration, about {hours:.0f} h {describe_concurrency(args)}, "
             f"could approach Cloud Build's {CLOUD_BUILD_TIMEOUT_HOURS} h timeout: {fixes}"
         )
+    plan = getattr(args, "vcpu_budget_plan", None)
+    budget_warning = dit_workflow.vcpu_budget_warning(plan) if plan is not None else None
+    if budget_warning is not None:
+        warnings.append(budget_warning)
     return warnings
 
 
@@ -1516,9 +1638,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         "DIT_DATAFLOW_SA.")
     add_dataset_args(p)
     add_max_num_workers_arg(
-        p, default=DEFAULT_MAX_NUM_WORKERS,
-        help_detail="The default is sized for the staging cohort; the AIS DAG caps its "
-                    "segment task at 50.",
+        p, default=None,
+        default_text=(
+            "Default: derived from --vcpu-budget, as the budget divided by the variants "
+            "with a Dataflow job running at once and by the vCPUs per worker (25 for the "
+            "default run's four variants side by side on e2-standard-4, 100 with "
+            "--no-parallel), lowered (never raised) to $DIT_MAX_NUM_WORKERS_CEILING when "
+            "that is set."
+        ),
+        help_detail="The AIS DAG caps its segment task at 50; --no-parallel's 100 is above "
+                    "that, by the owner's decision (2026-12-10).",
+    )
+    add_vcpu_budget_arg(
+        p,
+        help_detail="Here it sets each job's worker cap when --max-num-workers is not given.",
     )
     add_worker_sizing_args(p, defaults=STEP_WORKER_SIZING)
     add_direct_runner_max_days_arg(
@@ -1544,12 +1677,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         "--no-parallel runs them one after the other. The jobs of one "
                         "variant always run one after the other. Side by side, up to one "
                         "Dataflow job per variant runs at once, each up to --max-num-workers "
-                        "workers, and each line a container writes starts with its variant's "
-                        "label. When one variant fails, the others finish their current job "
-                        "and submit no further one; every variant's outcome is reported, the "
-                        "run exits non-zero and nothing is compared. On the default window "
-                        "the default run takes about 5.4 h side by side and about 21 h one "
-                        "after the other (a rough estimate).")
+                        "workers (by default the vCPU budget shared among them), and each "
+                        "line a container writes starts with its variant's label. When one "
+                        "variant fails, the others finish their current job and submit no "
+                        "further one; every variant's outcome is reported, the run exits "
+                        "non-zero and nothing is compared. On the default window the default "
+                        "run takes about 1.2 h side by side and about 4.1 h one after the "
+                        "other (a rough estimate, with the caps the default budget gives).")
     p.add_argument("--dry-run", action="store_true",
                    help="Report the pin estimate (a BigQuery dry run, checked against "
                         "--pin-max-gb), the planned jobs and the comparisons, and stop. "
@@ -1593,20 +1727,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         raise SystemExit("--dry-run plans the jobs; it has nothing to do with --skip-pipelines.")
     # Every plan must chain, and every job name must fit, before anything runs.
     try:
-        for jobs in _plans(args).values():
+        plans = _plans(args)
+        for jobs in plans.values():
             for job in jobs:
                 _job_name(args.experiment_id, job)
     except ValueError as exc:
         raise SystemExit(f"error: {exc}") from exc
-    # Flag > ceiling env var > default; see dit.workflow.resolve_max_num_workers.
-    args.worker_cap = worker_cap(args.max_num_workers, default=DEFAULT_MAX_NUM_WORKERS)
-    args.max_num_workers = args.worker_cap.workers
     # Per field: flag > production's sizing (resolve_worker_sizing).
     args.cli_worker_sizing = worker_sizing_from_args(args)
     args.worker_sizings = {
         step: resolve_worker_sizing(args.cli_worker_sizing, default)
         for step, default in STEP_WORKER_SIZING.items()
     }
+    # Flag > min(the budget's per-job cap, ceiling env var); see
+    # dit.workflow.worker_cap_from_budget. The budget is shared by the
+    # variants that hold a Dataflow job at once.
+    args.vcpu_budget_plan = worker_cap_from_budget(
+        args.max_num_workers, vcpu_budget=args.vcpu_budget,
+        jobs_at_once=dataflow_jobs_at_once(args, plans),
+        machine_type=args.worker_sizings[STEP].machine_type,
+    )
+    args.vcpu_budget = args.vcpu_budget_plan.budget
+    args.worker_cap = args.vcpu_budget_plan.cap
+    args.max_num_workers = args.worker_cap.workers
     return args
 
 
@@ -1629,8 +1772,10 @@ def log_plan(args: argparse.Namespace, suffix: str) -> None:
     logger.info("jobs per variant: %s",
                 ", ".join(f"{v.label} {len(jobs)}" for v, jobs in plans.items()))
     logger.info(
-        "rough duration of the jobs: about %.1f h %s (an estimate from the June 2026 "
-        "datalake run, linear in days; ESTIMATE_* in workflows/pipe_segment/ais.py)",
+        "rough duration of the jobs: about %.1f h %s (fitted to the two runs of "
+        "2026-12-10 on the datalake's 15-month window, linear in days and dense input "
+        "costing more per day; a build adds about 10 minutes of set-up, pin and "
+        "comparisons; ESTIMATE_* in workflows/pipe_segment/ais.py)",
         estimate_plan_hours(args, plans), describe_concurrency(args),
     )
     logger.info("%s", describe_peak_workers(args, plans))
@@ -1676,6 +1821,8 @@ def _log_configuration(args: argparse.Namespace) -> None:
         for flag, image in _images_executed(args, side):
             logger.info("%s: %s", flag, image)
     log_worker_caps({"every job": args.worker_cap})
+    # The budget's warning, when there is one, is a plan warning (log_plan).
+    logger.info("%s", describe_vcpu_budget(args.vcpu_budget_plan))
     log_worker_sizings(args.worker_sizings)
     if args.runner == "dataflow":
         log_production_sizing_hint(

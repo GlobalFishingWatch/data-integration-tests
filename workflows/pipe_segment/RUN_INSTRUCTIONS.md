@@ -114,13 +114,31 @@ Each variant gets a thread, and the variants' jobs run at the same time; the
 jobs of one variant still run in order, since each job continues the
 segments its predecessor wrote, and no two variants share a table.
 `--no-parallel` runs the variants one after the other (`--parallel` still
-names the default). Why: on the default window the default run is estimated
-at about 5.4 hours side by side and about 21 one after the other, close to
-Cloud Build's 24-hour limit. The cost: up to one Dataflow job per variant at
-once, each capped at `--max-num-workers` (4 by default), so up to 16 workers
-at once for the default run instead of 4 (64 vCPU on production's
-e2-standard-4 instead of 16; the plan log states both). Each line a variant's
-container writes starts with its label (`[2_bfd:incremental] ...`).
+names the default). Each line a variant's container writes starts with its
+label (`[2_bfd:incremental] ...`). Why side by side: at the fixed cap of 4 of
+before 2026-12-10, the default run on the default window was estimated at
+about 5.4 hours side by side and about 21 one after the other, close to Cloud
+Build's 24-hour limit (history; the current estimate is below).
+
+**Workers come from the vCPU budget** (since 2026-12-10; owner decision).
+Each job's cap is the run's vCPU budget (`--vcpu-budget`, else
+`DIT_VCPU_BUDGET`, else 400) divided by the variants that hold a Dataflow job
+at once and by the vCPUs per worker: for the default run 400 // (4 x 4 on
+e2-standard-4) = 25 workers per job, 100 workers and 400 vCPU at once; with
+`--no-parallel` one job at a time with 100 (above the 50 the AIS DAG gives its
+segment task; kept by the owner's decision of 2026-12-10). Measured on the default window
+(2026-12-10): 1 h 25 min for the build with 25 workers per job (`e0f88d27`),
+2 h 43 min with 6 (`71f1a1fb`), both 9 of 9 IDENTICAL. The rough estimate,
+fitted to those two runs and counting at most 100 vCPU per job, gives the
+default run's jobs about 1.2 hours side by side and 4.1 one after the other; a
+build adds about 10 minutes. `--max-num-workers` still wins (pass
+`--max-num-workers 4` for the old behaviour), and a run whose explicit cap
+takes it over the budget logs a plan warning. A machine type whose name states
+no vCPU count is refused unless `--max-num-workers` is given or no job runs
+on Dataflow. The plan log states the workers, their vCPUs and the budget. Do not
+start a default run around 03:00 to 05:00 UTC, when production's daily DAGs
+use most of the project's CPU quota ([`docs/framework.md`](../../docs/framework.md)
+§ 8).
 
 When one variant fails, the others finish their current job and submit no
 further one: every variant checks the run's stop request (`dit.runstate`)
@@ -226,13 +244,20 @@ dit run "$DIT/workflows/pipe_segment/ais.py" --experiment-id seg-smoke \
 
 **The default run**: 10 Dataflow jobs, 9 comparisons. Since 2026-12-10 on the
 staging datalake over 2025-05-01 to 2026-07-31 (a 26.9 GB copy, about 135 GB
-read in all; not run on that window yet), with the four variants side by side:
-by a rough estimate the jobs take about 5.4 hours so, up to 16 Dataflow
-workers (64 vCPU) at once, and about 21 hours with `--no-parallel`, close to Cloud
-Build's 24-hour timeout (README § "Sources and sizes"; the plan log states the
-estimate and the workers, and warns). It ran as `2e57a93b` on January 2020 of
-the 2020 cohort (now `--cohort staging-2020`), and as `fd41ed7b` on June 2026
-of the datalake, one variant after the other.
+read in all), with the four variants side by side, each job capped at 25
+workers by the vCPU budget, up to 100 Dataflow workers (400 vCPU) at once. It
+ran on that window as `e0f88d27` (25 workers per job passed explicitly):
+**1 h 25 min**, 9 of 9 IDENTICAL; and as `71f1a1fb` with 6 workers per job:
+2 h 43 min, the same results. The estimate, fitted to those two runs, gives the
+jobs about 1.2 hours side by side and about 4.1 hours with `--no-parallel`
+(100 workers per job, estimated as if at 25); a build adds about 10 minutes
+(README § "Sources and sizes"; the plan log states the estimate, the workers
+and the budget, and warns). History: at the fixed cap of 4 of before
+2026-12-10 the estimate of that day was about 5.4 hours side by side and 21
+one after the other. Earlier runs: `2e57a93b` on January 2020 of the 2020
+cohort (now `--cohort staging-2020`), and `fd41ed7b` on June 2026 of the
+datalake, one variant after the other, both at a cap of 4. Avoid starting it
+around 03:00 to 05:00 UTC (production's daily peak).
 
 ```bash
 make dit-cloud PIPELINE=pipe-segment REF=v5.1.0 \
@@ -273,7 +298,8 @@ whether v5.0.3's own daily runs equal its one-job run.
 
 **Production input** (ran as `56af531e`): ten days of December 2012, v5.0.3
 against v5.1.0, production machine type (the default sizing), worker cap 4
-(the default). About 1 h 50 min.
+(the default then; since 2026-12-10 the cap comes from the vCPU budget, so
+pass `--max-num-workers 4` to repeat that run as it was). About 1 h 50 min.
 
 ```bash
 make dit-cloud PIPELINE=pipe-segment REF=v5.1.0 \

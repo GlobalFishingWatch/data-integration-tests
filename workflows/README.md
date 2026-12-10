@@ -67,7 +67,7 @@ Two AIS staging cohorts are named source sets in `dit.cohorts` (README § "Sourc
 | `encounters/ais.py` | the same | fits v4.4.0: every column read, dry runs pass | warning on change (no run cache) | **staging-datalake** since 2026-12-10 (`c6deaf47`, over 2025-05-01 to 2026-07-31: every comparison IDENTICAL); spatial measures stay a flag |
 | `encounters/vms.py` | | VMS is its own target | | no `--cohort` |
 | `pipe_events/fishing.py`, `cross_version_fishing.py` | `research_messages`, `segs_activity`, `segment_vessel` fit v4.2.17 | `product_vessel_info_summary` is missing; the 2020 cohort's covers 132 of 500 vessels; no identity tables | | no `--cohort`; **not possible yet**: port to v9.0.0 first |
-| `pipe_segment/ais.py` | `vessel_transmissions_normalized_v1.messages` | fits v5.1.0: it keeps 20 named fields, all present | pinned by copy | **staging-datalake** since 2026-12-10 (`fd41ed7b`: 9 of 9 IDENTICAL) |
+| `pipe_segment/ais.py` | `vessel_transmissions_normalized_v1.messages` | fits v5.1.0: it keeps 20 named fields, all present | pinned by copy | **staging-datalake** since 2026-12-10 (`fd41ed7b`, June 2026: 9 of 9 IDENTICAL; the 15-month default window, `71f1a1fb` and `e0f88d27`: 9 of 9 IDENTICAL each) |
 | `pipe_segment/identity_match_key.py` | the same | fits | pinned by copy | staging-2020: not run on the datalake, and its `--dry-run` fails in Cloud Build (`c18ffe8f`, `e76e42c0`; see its page); source only, `--date-range` stays required |
 | `pipe_segment/segment_vessel_daily.py` | `segments_v1.segment_identity_daily` | v6.1.1 | pinned by copy | no `--cohort`: the datalake's table is its default input; its own window, 2024-12-25 to 2025-01-14 |
 
