@@ -155,9 +155,13 @@ A mode is a trigger pattern: one way of orchestrating the pipeline over a date w
 | `1_bf` | One backfill job over the whole window. The reference. |
 | `2_bfd` | A backfill up to the tail, then one daily job per tail day. |
 | `3_bftruncate` | A full backfill, then the tail days run again on top of it. |
-| `4_daily` | Every day its own job (pipe-segment; opt-in). |
+| `4_daily` | Every day its own job (pipe-segment: opt-in in `ais.py`, in the default of `segment_vessel_daily.py`). |
 | `4_mutate_recover` | Daily runs on a restricted input, then a recovery (pipe-gaps; opt-in with its own flag). |
 | `6_parallel` | Slices loaded concurrently (port visits step 1; see "Parallel slices"). |
+| `7_bfdrerun` | `2_bfd`, then the tail days again, in order (port visits; opt-in). |
+| `8_chunks` | Consecutive chunks of the window, in order (`segment_vessel_daily.py`). |
+
+Figures, a worked example per mode, and which modes matter for which kind of step: [`orchestration-modes.md`](orchestration-modes.md).
 
 - `--modes` selects a subset. The selection is returned in the workflow's declared order, whatever order was typed, so two equivalent invocations log the same thing (`dit.workflow.parse_modes`).
 - An unknown mode is an error at argument parsing. A typo that ran nothing would look like a pass.

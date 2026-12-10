@@ -43,6 +43,15 @@ DIT is a small library (`src/dit/`) plus one or two workflow files per pipeline 
 | Production baseline | Does the candidate reproduce what production wrote? Production's inputs and output are read through time-travel views. | Information, as above |
 | Parallel slices | May this step load several date slices at once? | Judged against the step's declaration |
 
+### Orchestration modes
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/orchestration-modes/overview-dark.svg">
+  <img alt="The seven main modes over the days D1 to D10, one row per job: 1_bf one backfill; 2_bfd a backfill then three daily jobs; 3_bftruncate a full backfill then the last three days again; 7_bfdrerun 2_bfd then the last three days again; 4_daily ten one-day jobs; 8_chunks three chunks in order; 6_parallel the same three slices at once." src="docs/img/orchestration-modes/overview-light.svg">
+</picture>
+
+A mode equivalence run loads the same window in several of these ways and compares the tables. Each mode targets a class of bug: state handed from one job to the next (`2_bfd`, `4_daily`), reruns of days already written (`3_bftruncate`, `7_bfdrerun`), chunk edges (`8_chunks`), slices loaded at once (`6_parallel`), missing or late data (pipe-gaps' outage workflow and `4_mutate_recover`). Worked examples, and which modes matter for which kind of step: [`docs/orchestration-modes.md`](docs/orchestration-modes.md).
+
 ### Where the edges are
 
 | Rule | Meaning |
@@ -75,6 +84,7 @@ Start with the first two.
 |---|---|
 | [`docs/framework.md`](docs/framework.md) | The framework guide: concepts, building blocks, the cloud runtime, how to add a pipeline. |
 | [`docs/architecture.md`](docs/architecture.md) | Diagrams: repos, modules, run flows, Cloud Build, image namespace. |
+| [`docs/orchestration-modes.md`](docs/orchestration-modes.md) | The orchestration modes (`1_bf`, `2_bfd`, ...) in figures and worked examples; which modes matter for which kind of step; how the workflows differ. |
 | [`docs/usage.md`](docs/usage.md) | Install modes, running a workflow, scenarios, snapshot safety, cleanup. |
 | [`docs/composer-drift.md`](docs/composer-drift.md) | The drift check against production's DAGs, in full. |
 | [`docs/conventions.md`](docs/conventions.md) | Rules: the prod-infra boundary, image naming, Dataflow knobs, credentials in Cloud Build. |

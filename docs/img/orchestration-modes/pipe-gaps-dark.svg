@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="588" viewBox="0 0 880 588" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="title">How pipe-gaps runs the daily modes (--backfill-days 4, half-open dates)</title>
+<desc id="desc">How pipe-gaps runs the daily modes (--backfill-days 4, half-open dates). Days D1 to D10 run left to right. Each row is one job, in run order from top to bottom; a bar spans the days it processes. 2_bfd: job 1 D1–D7 (backfill); job 2 D5–D8 (daily, D5–D7 written again); job 3 D6–D9 (daily, D6–D8 written again); job 4 D7–D10 (daily, D7–D9 written again). 3_bftruncate: job 1 D1–D10 (backfill); job 2 D5–D8 (daily, D5–D8 written again; D9–D10 missing from the table after this job); job 3 D6–D9 (daily, D6–D9 written again; D10 missing from the table after this job); job 4 D7–D10 (daily, D7–D10 written again). 4_mutate_recover: job 1 D1–D7 (backfill); job 2 D5–D8 (some vessels); job 3 D6–D9 (some vessels); job 4 D7–D10 (some vessels); job 5 D5–D8 (all vessels, D5–D8 written again; D9–D10 missing from the table after this job); job 6 D6–D9 (all vessels, D6–D9 written again; D10 missing from the table after this job); job 7 D7–D10 (all vessels, D7–D10 written again).</desc>
+<defs><pattern id="again" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect x="0" y="0" width="6" height="6" fill="#e76624"/><line x1="1.5" y1="0" x2="1.5" y2="6" stroke="#8a3608" stroke-width="2.5"/></pattern><pattern id="partial" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(-45)"><rect x="0" y="0" width="6" height="6" fill="#00a888"/><line x1="1.5" y1="0" x2="1.5" y2="6" stroke="#00574a" stroke-width="2.5"/></pattern><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="#9c9c9c"/></marker></defs>
+<rect x="0.5" y="0.5" width="879" height="587" rx="6" fill="#0d1117" stroke="#3d444d"/>
+<text x="16" y="30" fill="#efefef" font-size="15" font-weight="bold">How pipe-gaps runs the daily modes (--backfill-days 4, half-open dates)</text>
+<text x="16" y="49" fill="#9c9c9c" font-size="13">Each row is one job, in run order from top to bottom; a bar spans the days it processes.</text>
+<text x="238" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D1</text>
+<text x="282" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D2</text>
+<text x="326" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D3</text>
+<text x="370" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D4</text>
+<text x="414" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D5</text>
+<text x="458" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D6</text>
+<text x="502" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D7</text>
+<text x="546" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D8</text>
+<text x="590" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D9</text>
+<text x="634" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D10</text>
+<line x1="216" y1="80" x2="216" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="260" y1="80" x2="260" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="304" y1="80" x2="304" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="348" y1="80" x2="348" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="392" y1="80" x2="392" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="436" y1="80" x2="436" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="480" y1="80" x2="480" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="524" y1="80" x2="524" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="568" y1="80" x2="568" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="612" y1="80" x2="612" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="656" y1="80" x2="656" y2="518" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="80" x2="864" y2="80" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="200" x2="864" y2="200" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="320" x2="864" y2="320" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="518" x2="864" y2="518" stroke="#262c36" stroke-width="1"/>
+<text x="16" y="99" fill="#efefef" font-size="14" font-weight="bold">2_bfd</text>
+<text x="16" y="115" fill="#9c9c9c" font-size="13">daily jobs reach</text>
+<text x="16" y="131" fill="#9c9c9c" font-size="13">back 4 days</text>
+<rect x="217" y="94" width="306" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="106" fill="#9c9c9c" font-size="13" text-anchor="end">job 1</text>
+<text x="668" y="106" fill="#9c9c9c" font-size="13">[D1, D8) backfill</text>
+<rect x="393" y="120" width="130" height="14" rx="3" fill="url(#again)"/>
+<rect x="525" y="120" width="42" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="132" fill="#9c9c9c" font-size="13" text-anchor="end">job 2</text>
+<text x="668" y="132" fill="#9c9c9c" font-size="13">[D5, D9) daily</text>
+<rect x="437" y="146" width="130" height="14" rx="3" fill="url(#again)"/>
+<rect x="569" y="146" width="42" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="158" fill="#9c9c9c" font-size="13" text-anchor="end">job 3</text>
+<text x="668" y="158" fill="#9c9c9c" font-size="13">[D6, D10) daily</text>
+<rect x="481" y="172" width="130" height="14" rx="3" fill="url(#again)"/>
+<rect x="613" y="172" width="42" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="184" fill="#9c9c9c" font-size="13" text-anchor="end">job 4</text>
+<text x="668" y="184" fill="#9c9c9c" font-size="13">[D7, D11) daily</text>
+<text x="16" y="219" fill="#efefef" font-size="14" font-weight="bold">3_bftruncate</text>
+<text x="16" y="235" fill="#9c9c9c" font-size="13">each job deletes</text>
+<text x="16" y="251" fill="#9c9c9c" font-size="13">to the end</text>
+<rect x="217" y="214" width="438" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="226" fill="#9c9c9c" font-size="13" text-anchor="end">job 1</text>
+<text x="668" y="226" fill="#9c9c9c" font-size="13">[D1, D11) backfill</text>
+<rect x="393" y="240" width="174" height="14" rx="3" fill="url(#again)"/>
+<rect x="569.5" y="240.5" width="41" height="13" rx="3" fill="none" stroke="#9c9c9c" stroke-width="1.25"/><line x1="585" y1="242" x2="595" y2="252" stroke="#9c9c9c" stroke-width="1.2"/><line x1="585" y1="252" x2="595" y2="242" stroke="#9c9c9c" stroke-width="1.2"/>
+<rect x="613.5" y="240.5" width="41" height="13" rx="3" fill="none" stroke="#9c9c9c" stroke-width="1.25"/><line x1="629" y1="242" x2="639" y2="252" stroke="#9c9c9c" stroke-width="1.2"/><line x1="629" y1="252" x2="639" y2="242" stroke="#9c9c9c" stroke-width="1.2"/>
+<text x="208" y="252" fill="#9c9c9c" font-size="13" text-anchor="end">job 2</text>
+<text x="668" y="252" fill="#9c9c9c" font-size="13">[D5, D9) daily</text>
+<rect x="437" y="266" width="174" height="14" rx="3" fill="url(#again)"/>
+<rect x="613.5" y="266.5" width="41" height="13" rx="3" fill="none" stroke="#9c9c9c" stroke-width="1.25"/><line x1="629" y1="268" x2="639" y2="278" stroke="#9c9c9c" stroke-width="1.2"/><line x1="629" y1="278" x2="639" y2="268" stroke="#9c9c9c" stroke-width="1.2"/>
+<text x="208" y="278" fill="#9c9c9c" font-size="13" text-anchor="end">job 3</text>
+<text x="668" y="278" fill="#9c9c9c" font-size="13">[D6, D10) daily</text>
+<rect x="481" y="292" width="174" height="14" rx="3" fill="url(#again)"/>
+<text x="208" y="304" fill="#9c9c9c" font-size="13" text-anchor="end">job 4</text>
+<text x="668" y="304" fill="#9c9c9c" font-size="13">[D7, D11) daily</text>
+<text x="16" y="339" fill="#efefef" font-size="14" font-weight="bold">4_mutate_recover</text>
+<text x="16" y="355" fill="#9c9c9c" font-size="13">some vessels first,</text>
+<text x="16" y="371" fill="#9c9c9c" font-size="13">then all again</text>
+<rect x="217" y="334" width="306" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="346" fill="#9c9c9c" font-size="13" text-anchor="end">job 1</text>
+<text x="668" y="346" fill="#9c9c9c" font-size="13">[D1, D8) backfill</text>
+<rect x="393" y="360" width="174" height="14" rx="3" fill="url(#partial)"/>
+<text x="208" y="372" fill="#9c9c9c" font-size="13" text-anchor="end">job 2</text>
+<text x="668" y="372" fill="#9c9c9c" font-size="13">[D5, D9) some vessels</text>
+<rect x="437" y="386" width="174" height="14" rx="3" fill="url(#partial)"/>
+<text x="208" y="398" fill="#9c9c9c" font-size="13" text-anchor="end">job 3</text>
+<text x="668" y="398" fill="#9c9c9c" font-size="13">[D6, D10) some vessels</text>
+<rect x="481" y="412" width="174" height="14" rx="3" fill="url(#partial)"/>
+<text x="208" y="424" fill="#9c9c9c" font-size="13" text-anchor="end">job 4</text>
+<text x="668" y="424" fill="#9c9c9c" font-size="13">[D7, D11) some vessels</text>
+<rect x="393" y="438" width="174" height="14" rx="3" fill="url(#again)"/>
+<rect x="569.5" y="438.5" width="41" height="13" rx="3" fill="none" stroke="#9c9c9c" stroke-width="1.25"/><line x1="585" y1="440" x2="595" y2="450" stroke="#9c9c9c" stroke-width="1.2"/><line x1="585" y1="450" x2="595" y2="440" stroke="#9c9c9c" stroke-width="1.2"/>
+<rect x="613.5" y="438.5" width="41" height="13" rx="3" fill="none" stroke="#9c9c9c" stroke-width="1.25"/><line x1="629" y1="440" x2="639" y2="450" stroke="#9c9c9c" stroke-width="1.2"/><line x1="629" y1="450" x2="639" y2="440" stroke="#9c9c9c" stroke-width="1.2"/>
+<text x="208" y="450" fill="#9c9c9c" font-size="13" text-anchor="end">job 5</text>
+<text x="668" y="450" fill="#9c9c9c" font-size="13">[D5, D9) all vessels</text>
+<rect x="437" y="464" width="174" height="14" rx="3" fill="url(#again)"/>
+<rect x="613.5" y="464.5" width="41" height="13" rx="3" fill="none" stroke="#9c9c9c" stroke-width="1.25"/><line x1="629" y1="466" x2="639" y2="476" stroke="#9c9c9c" stroke-width="1.2"/><line x1="629" y1="476" x2="639" y2="466" stroke="#9c9c9c" stroke-width="1.2"/>
+<text x="208" y="476" fill="#9c9c9c" font-size="13" text-anchor="end">job 6</text>
+<text x="668" y="476" fill="#9c9c9c" font-size="13">[D6, D10) all vessels</text>
+<rect x="481" y="490" width="174" height="14" rx="3" fill="url(#again)"/>
+<text x="208" y="502" fill="#9c9c9c" font-size="13" text-anchor="end">job 7</text>
+<text x="668" y="502" fill="#9c9c9c" font-size="13">[D7, D11) all vessels</text>
+<rect x="16" y="534" width="18" height="12" rx="3" fill="#338ced"/>
+<text x="40" y="544" fill="#9c9c9c" font-size="13">days written for the first time</text>
+<rect x="277" y="534" width="18" height="12" rx="3" fill="url(#again)"/>
+<text x="301" y="544" fill="#9c9c9c" font-size="13">days written again</text>
+<rect x="447" y="534" width="18" height="12" rx="3" fill="url(#partial)"/>
+<text x="471" y="544" fill="#9c9c9c" font-size="13">reads the messages of some vessels only</text>
+<rect x="16.5" y="556.5" width="17" height="11" rx="3" fill="none" stroke="#9c9c9c" stroke-width="1.25"/><line x1="21" y1="558.5" x2="29" y2="565.5" stroke="#9c9c9c" stroke-width="1.2"/><line x1="21" y1="565.5" x2="29" y2="558.5" stroke="#9c9c9c" stroke-width="1.2"/>
+<text x="40" y="566" fill="#9c9c9c" font-size="13">missing after this job: deleted, not yet written again</text>
+</svg>

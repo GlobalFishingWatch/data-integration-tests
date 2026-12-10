@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="498" viewBox="0 0 880 498" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="title">What one daily job reads and writes, by kind of step (2_bfd, the job for D9)</title>
+<desc id="desc">What one daily job reads and writes, by kind of step (2_bfd, the job for D9). Jobs 1 and 2 wrote D1–D8 before it. Lines: what the job reads. Bars: what it writes. Dashed arrow: what it deletes. D9 is shaded. Per-day step (port visits step 1, create_raw_encounters): reads the input of D9, deletes and writes D9. Look-back step (segment-vessel-daily (a window of 30 days)): reads D9 and the 29 days before; writes D9. Incremental step (segment --incremental, port-visits --incremental): reads D9 and the state of D8; writes D9 and its state. Full-history step (segment without --incremental): reads D9 and every fragment written so far; writes D9. Full rebuild (port visits step 2, merge_encounters): reads from --start; replaces the whole table. pipe-gaps raw-gaps (its daily job [D6, D10), --backfill-days 4): reads D5–D9 and open gaps; deletes from D6 on; writes D6–D9.</desc>
+<defs><pattern id="again" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect x="0" y="0" width="6" height="6" fill="#e76624"/><line x1="1.5" y1="0" x2="1.5" y2="6" stroke="#8a3608" stroke-width="2.5"/></pattern><pattern id="partial" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(-45)"><rect x="0" y="0" width="6" height="6" fill="#00a888"/><line x1="1.5" y1="0" x2="1.5" y2="6" stroke="#00574a" stroke-width="2.5"/></pattern><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="#9c9c9c"/></marker></defs>
+<rect x="0.5" y="0.5" width="879" height="497" rx="6" fill="#0d1117" stroke="#3d444d"/>
+<text x="16" y="30" fill="#efefef" font-size="15" font-weight="bold">What one daily job reads and writes, by kind of step (2_bfd, the job for D9)</text>
+<text x="16" y="49" fill="#9c9c9c" font-size="13">Jobs 1 and 2 wrote D1–D8 before it. Lines: what the job reads. Bars: what it writes. Dashed arrow: what it deletes.</text>
+<rect x="568" y="80" width="38" height="348" fill="#1d2430"/>
+<text x="283" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D1</text>
+<text x="321" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D2</text>
+<text x="359" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D3</text>
+<text x="397" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D4</text>
+<text x="435" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D5</text>
+<text x="473" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D6</text>
+<text x="511" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D7</text>
+<text x="549" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D8</text>
+<text x="587" y="72" fill="#efefef" font-size="13" font-weight="bold" text-anchor="middle">D9</text>
+<text x="625" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D10</text>
+<line x1="264" y1="80" x2="264" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="302" y1="80" x2="302" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="340" y1="80" x2="340" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="378" y1="80" x2="378" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="416" y1="80" x2="416" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="454" y1="80" x2="454" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="492" y1="80" x2="492" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="530" y1="80" x2="530" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="568" y1="80" x2="568" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="606" y1="80" x2="606" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="644" y1="80" x2="644" y2="428" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="80" x2="864" y2="80" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="138" x2="864" y2="138" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="196" x2="864" y2="196" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="254" x2="864" y2="254" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="312" x2="864" y2="312" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="370" x2="864" y2="370" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="428" x2="864" y2="428" stroke="#262c36" stroke-width="1"/>
+<text x="16" y="98" fill="#efefef" font-size="14" font-weight="bold">Per-day step</text>
+<text x="16" y="114" fill="#9c9c9c" font-size="13">port visits step 1,</text>
+<text x="16" y="130" fill="#9c9c9c" font-size="13">create_raw_encounters</text>
+<line x1="573" y1="96" x2="601" y2="96" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round"/>
+<rect x="569" y="103" width="36" height="14" rx="3" fill="#338ced"/>
+<text x="656" y="98" fill="#9c9c9c" font-size="13">reads the input of D9,</text>
+<text x="656" y="114" fill="#9c9c9c" font-size="13">deletes and writes D9</text>
+<text x="16" y="156" fill="#efefef" font-size="14" font-weight="bold">Look-back step</text>
+<text x="16" y="172" fill="#9c9c9c" font-size="13">segment-vessel-daily</text>
+<text x="16" y="188" fill="#9c9c9c" font-size="13">(a window of 30 days)</text>
+<line x1="258" y1="154" x2="601" y2="154" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round" marker-start="url(#arrow)"/>
+<rect x="569" y="161" width="36" height="14" rx="3" fill="#338ced"/>
+<text x="656" y="156" fill="#9c9c9c" font-size="13">reads D9 and the 29 days</text>
+<text x="656" y="172" fill="#9c9c9c" font-size="13">before; writes D9</text>
+<text x="16" y="214" fill="#efefef" font-size="14" font-weight="bold">Incremental step</text>
+<text x="16" y="230" fill="#9c9c9c" font-size="13">segment --incremental,</text>
+<text x="16" y="246" fill="#9c9c9c" font-size="13">port-visits --incremental</text>
+<line x1="573" y1="212" x2="601" y2="212" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M549,200 L555,206 L549,212 L543,206 z" fill="#9c9c9c" stroke="#0d1117" stroke-width="1.5"/>
+<rect x="569" y="219" width="36" height="14" rx="3" fill="#338ced"/>
+<text x="656" y="214" fill="#9c9c9c" font-size="13">reads D9 and the state</text>
+<text x="656" y="230" fill="#9c9c9c" font-size="13">of D8; writes D9 and</text>
+<text x="656" y="246" fill="#9c9c9c" font-size="13">its state</text>
+<text x="16" y="272" fill="#efefef" font-size="14" font-weight="bold">Full-history step</text>
+<text x="16" y="288" fill="#9c9c9c" font-size="13">segment without</text>
+<text x="16" y="304" fill="#9c9c9c" font-size="13">--incremental</text>
+<line x1="269" y1="262" x2="563" y2="262" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="0.1 4.5"/>
+<line x1="573" y1="270" x2="601" y2="270" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round"/>
+<rect x="569" y="277" width="36" height="14" rx="3" fill="#338ced"/>
+<text x="656" y="272" fill="#9c9c9c" font-size="13">reads D9 and every</text>
+<text x="656" y="288" fill="#9c9c9c" font-size="13">fragment written so far;</text>
+<text x="656" y="304" fill="#9c9c9c" font-size="13">writes D9</text>
+<text x="16" y="330" fill="#efefef" font-size="14" font-weight="bold">Full rebuild</text>
+<text x="16" y="346" fill="#9c9c9c" font-size="13">port visits step 2,</text>
+<text x="16" y="362" fill="#9c9c9c" font-size="13">merge_encounters</text>
+<line x1="269" y1="328" x2="601" y2="328" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round"/>
+<rect x="265" y="335" width="302" height="14" rx="3" fill="url(#again)"/>
+<rect x="569" y="335" width="36" height="14" rx="3" fill="#338ced"/>
+<text x="656" y="330" fill="#9c9c9c" font-size="13">reads from --start;</text>
+<text x="656" y="346" fill="#9c9c9c" font-size="13">replaces the whole table</text>
+<text x="16" y="388" fill="#efefef" font-size="14" font-weight="bold">pipe-gaps raw-gaps</text>
+<text x="16" y="404" fill="#9c9c9c" font-size="13">its daily job [D6, D10),</text>
+<text x="16" y="420" fill="#9c9c9c" font-size="13">--backfill-days 4</text>
+<line x1="269" y1="378" x2="449" y2="378" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="0.1 4.5"/>
+<line x1="421" y1="386" x2="601" y2="386" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round"/>
+<rect x="455" y="393" width="112" height="14" rx="3" fill="url(#again)"/>
+<rect x="569" y="393" width="36" height="14" rx="3" fill="#338ced"/>
+<line x1="455" y1="416" x2="642" y2="416" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<text x="656" y="388" fill="#9c9c9c" font-size="13">reads D5–D9 and open gaps;</text>
+<text x="656" y="404" fill="#9c9c9c" font-size="13">deletes from D6 on;</text>
+<text x="656" y="420" fill="#9c9c9c" font-size="13">writes D6–D9</text>
+<line x1="17" y1="450" x2="33" y2="450" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round"/>
+<text x="40" y="454" fill="#9c9c9c" font-size="13">reads input</text>
+<line x1="138" y1="450" x2="154" y2="450" stroke="#9c9c9c" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="0.1 4.5"/>
+<text x="161" y="454" fill="#9c9c9c" font-size="13">reads its own earlier output</text>
+<path d="M386,444 L392,450 L386,456 L380,450 z" fill="#9c9c9c" stroke="#0d1117" stroke-width="1.5"/>
+<text x="401" y="454" fill="#9c9c9c" font-size="13">the state left at the end of a day</text>
+<rect x="16" y="466" width="18" height="12" rx="3" fill="#338ced"/>
+<text x="40" y="476" fill="#9c9c9c" font-size="13">writes for the first time</text>
+<rect x="235" y="466" width="18" height="12" rx="3" fill="url(#again)"/>
+<text x="259" y="476" fill="#9c9c9c" font-size="13">writes again</text>
+<line x1="363" y1="472" x2="379" y2="472" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<text x="387" y="476" fill="#9c9c9c" font-size="13">deletes from here on, no upper bound</text>
+</svg>

@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="652" viewBox="0 0 880 652" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="title">Backfill and daily runs, for a step that carries state</title>
+<desc id="desc">Backfill and daily runs, for a step that carries state. Days D1 to D10 run left to right. Each row is one job, in run order from top to bottom; a bar spans the days it processes. 1_bf: job 1 D1–D10 (backfill). 2_bfd: job 1 D1–D7 (backfill); job 2 D8 (daily); job 3 D9 (daily); job 4 D10 (daily). 3_bftruncate: job 1 D1–D10 (backfill); job 2 D8 (rerun, D8 written again; D9–D10 built on the old version of a day this job rewrote); job 3 D9 (rerun, D9 written again; D10 built on the old version of a day this job rewrote); job 4 D10 (rerun, D10 written again). 7_bfdrerun: job 1 D1–D7 (backfill); job 2 D8 (daily); job 3 D9 (daily); job 4 D10 (daily); job 5 D8 (rerun, D8 written again; D9–D10 built on the old version of a day this job rewrote); job 6 D9 (rerun, D9 written again; D10 built on the old version of a day this job rewrote); job 7 D10 (rerun, D10 written again).</desc>
+<defs><pattern id="again" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect x="0" y="0" width="6" height="6" fill="#f47230"/><line x1="1.5" y1="0" x2="1.5" y2="6" stroke="#a8460f" stroke-width="2.5"/></pattern><pattern id="partial" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(-45)"><rect x="0" y="0" width="6" height="6" fill="#00b894"/><line x1="1.5" y1="0" x2="1.5" y2="6" stroke="#006b55" stroke-width="2.5"/></pattern><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="#666666"/></marker></defs>
+<rect x="0.5" y="0.5" width="879" height="651" rx="6" fill="#ffffff" stroke="#d0d7de"/>
+<text x="16" y="30" fill="#191919" font-size="15" font-weight="bold">Backfill and daily runs, for a step that carries state</text>
+<text x="16" y="49" fill="#666666" font-size="13">Each row is one job, in run order from top to bottom; a bar spans the days it processes.</text>
+<text x="238" y="72" fill="#666666" font-size="13" text-anchor="middle">D1</text>
+<text x="282" y="72" fill="#666666" font-size="13" text-anchor="middle">D2</text>
+<text x="326" y="72" fill="#666666" font-size="13" text-anchor="middle">D3</text>
+<text x="370" y="72" fill="#666666" font-size="13" text-anchor="middle">D4</text>
+<text x="414" y="72" fill="#666666" font-size="13" text-anchor="middle">D5</text>
+<text x="458" y="72" fill="#666666" font-size="13" text-anchor="middle">D6</text>
+<text x="502" y="72" fill="#666666" font-size="13" text-anchor="middle">D7</text>
+<text x="546" y="72" fill="#666666" font-size="13" text-anchor="middle">D8</text>
+<text x="590" y="72" fill="#666666" font-size="13" text-anchor="middle">D9</text>
+<text x="634" y="72" fill="#666666" font-size="13" text-anchor="middle">D10</text>
+<line x1="216" y1="80" x2="216" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="260" y1="80" x2="260" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="304" y1="80" x2="304" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="348" y1="80" x2="348" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="392" y1="80" x2="392" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="436" y1="80" x2="436" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="480" y1="80" x2="480" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="524" y1="80" x2="524" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="568" y1="80" x2="568" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="612" y1="80" x2="612" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="656" y1="80" x2="656" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="16" y1="80" x2="864" y2="80" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="16" y1="144" x2="864" y2="144" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="16" y1="264" x2="864" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="16" y1="384" x2="864" y2="384" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="16" y1="582" x2="864" y2="582" stroke="#e7e7e7" stroke-width="1"/>
+<text x="16" y="99" fill="#191919" font-size="14" font-weight="bold">1_bf</text>
+<text x="16" y="115" fill="#666666" font-size="13">one backfill:</text>
+<text x="16" y="131" fill="#666666" font-size="13">the reference</text>
+<rect x="217" y="94" width="438" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="106" fill="#666666" font-size="13" text-anchor="end">job 1</text>
+<text x="668" y="106" fill="#666666" font-size="13">D1–D10 · backfill</text>
+<text x="16" y="163" fill="#191919" font-size="14" font-weight="bold">2_bfd</text>
+<text x="16" y="179" fill="#666666" font-size="13">backfill, then</text>
+<text x="16" y="195" fill="#666666" font-size="13">daily jobs</text>
+<rect x="217" y="158" width="306" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="170" fill="#666666" font-size="13" text-anchor="end">job 1</text>
+<text x="668" y="170" fill="#666666" font-size="13">D1–D7 · backfill</text>
+<rect x="525" y="184" width="42" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="196" fill="#666666" font-size="13" text-anchor="end">job 2</text>
+<text x="668" y="196" fill="#666666" font-size="13">D8 · daily</text>
+<path d="M502,173 V191 H523" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="569" y="210" width="42" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="222" fill="#666666" font-size="13" text-anchor="end">job 3</text>
+<text x="668" y="222" fill="#666666" font-size="13">D9 · daily</text>
+<path d="M546,199 V217 H567" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="613" y="236" width="42" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="248" fill="#666666" font-size="13" text-anchor="end">job 4</text>
+<text x="668" y="248" fill="#666666" font-size="13">D10 · daily</text>
+<path d="M590,225 V243 H611" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<text x="16" y="283" fill="#191919" font-size="14" font-weight="bold">3_bftruncate</text>
+<text x="16" y="299" fill="#666666" font-size="13">full backfill, then</text>
+<text x="16" y="315" fill="#666666" font-size="13">the tail again</text>
+<rect x="217" y="278" width="438" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="290" fill="#666666" font-size="13" text-anchor="end">job 1</text>
+<text x="668" y="290" fill="#666666" font-size="13">D1–D10 · backfill</text>
+<rect x="525" y="304" width="42" height="14" rx="3" fill="url(#again)"/>
+<rect x="569.5" y="304.5" width="41" height="13" rx="3" fill="none" stroke="#666666" stroke-width="1.25" stroke-dasharray="3 2"/>
+<rect x="613.5" y="304.5" width="41" height="13" rx="3" fill="none" stroke="#666666" stroke-width="1.25" stroke-dasharray="3 2"/>
+<text x="208" y="316" fill="#666666" font-size="13" text-anchor="end">job 2</text>
+<text x="668" y="316" fill="#666666" font-size="13">D8 · rerun</text>
+<path d="M502,293 V311 H523" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="569" y="330" width="42" height="14" rx="3" fill="url(#again)"/>
+<rect x="613.5" y="330.5" width="41" height="13" rx="3" fill="none" stroke="#666666" stroke-width="1.25" stroke-dasharray="3 2"/>
+<text x="208" y="342" fill="#666666" font-size="13" text-anchor="end">job 3</text>
+<text x="668" y="342" fill="#666666" font-size="13">D9 · rerun</text>
+<path d="M546,319 V337 H567" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="613" y="356" width="42" height="14" rx="3" fill="url(#again)"/>
+<text x="208" y="368" fill="#666666" font-size="13" text-anchor="end">job 4</text>
+<text x="668" y="368" fill="#666666" font-size="13">D10 · rerun</text>
+<path d="M590,345 V363 H611" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<text x="16" y="403" fill="#191919" font-size="14" font-weight="bold">7_bfdrerun</text>
+<text x="16" y="419" fill="#666666" font-size="13">2_bfd, then</text>
+<text x="16" y="435" fill="#666666" font-size="13">the tail again</text>
+<rect x="217" y="398" width="306" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="410" fill="#666666" font-size="13" text-anchor="end">job 1</text>
+<text x="668" y="410" fill="#666666" font-size="13">D1–D7 · backfill</text>
+<rect x="525" y="424" width="42" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="436" fill="#666666" font-size="13" text-anchor="end">job 2</text>
+<text x="668" y="436" fill="#666666" font-size="13">D8 · daily</text>
+<path d="M502,413 V431 H523" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="569" y="450" width="42" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="462" fill="#666666" font-size="13" text-anchor="end">job 3</text>
+<text x="668" y="462" fill="#666666" font-size="13">D9 · daily</text>
+<path d="M546,439 V457 H567" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="613" y="476" width="42" height="14" rx="3" fill="#257de0"/>
+<text x="208" y="488" fill="#666666" font-size="13" text-anchor="end">job 4</text>
+<text x="668" y="488" fill="#666666" font-size="13">D10 · daily</text>
+<path d="M590,465 V483 H611" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="525" y="502" width="42" height="14" rx="3" fill="url(#again)"/>
+<rect x="569.5" y="502.5" width="41" height="13" rx="3" fill="none" stroke="#666666" stroke-width="1.25" stroke-dasharray="3 2"/>
+<rect x="613.5" y="502.5" width="41" height="13" rx="3" fill="none" stroke="#666666" stroke-width="1.25" stroke-dasharray="3 2"/>
+<text x="208" y="514" fill="#666666" font-size="13" text-anchor="end">job 5</text>
+<text x="668" y="514" fill="#666666" font-size="13">D8 · rerun</text>
+<path d="M502,413 V509 H523" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="569" y="528" width="42" height="14" rx="3" fill="url(#again)"/>
+<rect x="613.5" y="528.5" width="41" height="13" rx="3" fill="none" stroke="#666666" stroke-width="1.25" stroke-dasharray="3 2"/>
+<text x="208" y="540" fill="#666666" font-size="13" text-anchor="end">job 6</text>
+<text x="668" y="540" fill="#666666" font-size="13">D9 · rerun</text>
+<path d="M546,517 V535 H567" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="613" y="554" width="42" height="14" rx="3" fill="url(#again)"/>
+<text x="208" y="566" fill="#666666" font-size="13" text-anchor="end">job 7</text>
+<text x="668" y="566" fill="#666666" font-size="13">D10 · rerun</text>
+<path d="M590,543 V561 H611" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<rect x="16" y="598" width="18" height="12" rx="3" fill="#257de0"/>
+<text x="40" y="608" fill="#666666" font-size="13">days written for the first time</text>
+<rect x="277" y="598" width="18" height="12" rx="3" fill="url(#again)"/>
+<text x="301" y="608" fill="#666666" font-size="13">days written again</text>
+<path d="M19,620 V628 H33" fill="none" stroke="#666666" stroke-width="1.25" marker-end="url(#arrow)"/>
+<text x="40" y="630" fill="#666666" font-size="13">reads the state the earlier job left for the day before</text>
+<rect x="445.5" y="620.5" width="17" height="11" rx="3" fill="none" stroke="#666666" stroke-width="1.25" stroke-dasharray="3 2"/>
+<text x="469" y="630" fill="#666666" font-size="13">built on the old version of a day this job rewrote</text>
+</svg>

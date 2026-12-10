@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="404" viewBox="0 0 880 404" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="title">pipe-gaps outage recovery: a one-day outage on D8, inclusive dates</title>
+<desc id="desc">pipe-gaps outage recovery: a one-day outage on D8, inclusive dates. Days D1 to D10 run left to right. Each row is one job, in run order from top to bottom; a bar spans the days it processes. default: job 1 D1–D7 (stage); job 2 D9–D10 (stage); job 3 D8–D10 (stage, D9–D10 written again). --synthetic-outage: job 1 D1–D7 (stage); job 2 D7–D10 (stage, D7 written again); job 3 D8–D10 (stage, D8–D10 written again). oracle: job 1 D1–D10 (oracle).</desc>
+<defs><pattern id="again" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect x="0" y="0" width="6" height="6" fill="#e76624"/><line x1="1.5" y1="0" x2="1.5" y2="6" stroke="#8a3608" stroke-width="2.5"/></pattern><pattern id="partial" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(-45)"><rect x="0" y="0" width="6" height="6" fill="#00a888"/><line x1="1.5" y1="0" x2="1.5" y2="6" stroke="#00574a" stroke-width="2.5"/></pattern><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="#9c9c9c"/></marker></defs>
+<rect x="0.5" y="0.5" width="879" height="403" rx="6" fill="#0d1117" stroke="#3d444d"/>
+<text x="16" y="30" fill="#efefef" font-size="15" font-weight="bold">pipe-gaps outage recovery: a one-day outage on D8, inclusive dates</text>
+<text x="16" y="49" fill="#9c9c9c" font-size="13">Each row is one job, in run order from top to bottom; a bar spans the days it processes.</text>
+<text x="238" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D1</text>
+<text x="282" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D2</text>
+<text x="326" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D3</text>
+<text x="370" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D4</text>
+<text x="414" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D5</text>
+<text x="458" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D6</text>
+<text x="502" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D7</text>
+<text x="546" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D8</text>
+<text x="590" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D9</text>
+<text x="634" y="72" fill="#9c9c9c" font-size="13" text-anchor="middle">D10</text>
+<line x1="216" y1="80" x2="216" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="260" y1="80" x2="260" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="304" y1="80" x2="304" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="348" y1="80" x2="348" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="392" y1="80" x2="392" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="436" y1="80" x2="436" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="480" y1="80" x2="480" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="524" y1="80" x2="524" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="568" y1="80" x2="568" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="612" y1="80" x2="612" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="656" y1="80" x2="656" y2="356" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="80" x2="864" y2="80" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="186" x2="864" y2="186" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="292" x2="864" y2="292" stroke="#262c36" stroke-width="1"/>
+<line x1="16" y1="356" x2="864" y2="356" stroke="#262c36" stroke-width="1"/>
+<rect x="524" y="81" width="44" height="104" fill="#1d2430"/>
+<text x="16" y="99" fill="#efefef" font-size="14" font-weight="bold">default</text>
+<text x="16" y="115" fill="#9c9c9c" font-size="13">no job runs D8</text>
+<text x="16" y="131" fill="#9c9c9c" font-size="13">before stage 3</text>
+<rect x="217" y="94" width="306" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="106" fill="#9c9c9c" font-size="13" text-anchor="end">stage 1</text>
+<text x="668" y="106" fill="#9c9c9c" font-size="13">backfill</text>
+<rect x="569" y="120" width="86" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="132" fill="#9c9c9c" font-size="13" text-anchor="end">stage 2</text>
+<text x="668" y="132" fill="#9c9c9c" font-size="13">runs resume</text>
+<rect x="525" y="146" width="42" height="14" rx="3" fill="#338ced"/>
+<rect x="569" y="146" width="86" height="14" rx="3" fill="url(#again)"/>
+<text x="208" y="158" fill="#9c9c9c" font-size="13" text-anchor="end">stage 3</text>
+<text x="668" y="158" fill="#9c9c9c" font-size="13">recovery, to the end</text>
+<text x="546" y="181" fill="#9c9c9c" font-size="12" text-anchor="middle">outage</text>
+<rect x="524" y="187" width="44" height="104" fill="#1d2430"/>
+<text x="16" y="205" fill="#efefef" font-size="14" font-weight="bold">--synthetic-outage</text>
+<text x="16" y="221" fill="#9c9c9c" font-size="13">stage 2 spans D8;</text>
+<text x="16" y="237" fill="#9c9c9c" font-size="13">D8 has no messages</text>
+<rect x="217" y="200" width="306" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="212" fill="#9c9c9c" font-size="13" text-anchor="end">stage 1</text>
+<text x="668" y="212" fill="#9c9c9c" font-size="13">backfill, D8 removed</text>
+<rect x="481" y="226" width="42" height="14" rx="3" fill="url(#again)"/>
+<rect x="525" y="226" width="130" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="238" fill="#9c9c9c" font-size="13" text-anchor="end">stage 2</text>
+<text x="668" y="238" fill="#9c9c9c" font-size="13">runs resume, D8 removed</text>
+<rect x="525" y="252" width="130" height="14" rx="3" fill="url(#again)"/>
+<text x="208" y="264" fill="#9c9c9c" font-size="13" text-anchor="end">stage 3</text>
+<text x="668" y="264" fill="#9c9c9c" font-size="13">recovery, full source</text>
+<text x="546" y="287" fill="#9c9c9c" font-size="12" text-anchor="middle">outage</text>
+<text x="16" y="311" fill="#efefef" font-size="14" font-weight="bold">oracle</text>
+<text x="16" y="327" fill="#9c9c9c" font-size="13">one job,</text>
+<text x="16" y="343" fill="#9c9c9c" font-size="13">its own table</text>
+<rect x="217" y="306" width="438" height="14" rx="3" fill="#338ced"/>
+<text x="208" y="318" fill="#9c9c9c" font-size="13" text-anchor="end">oracle</text>
+<text x="668" y="318" fill="#9c9c9c" font-size="13">clean backfill</text>
+<rect x="16" y="372" width="18" height="12" rx="3" fill="#338ced"/>
+<text x="40" y="382" fill="#9c9c9c" font-size="13">days written for the first time</text>
+<rect x="277" y="372" width="18" height="12" rx="3" fill="url(#again)"/>
+<text x="301" y="382" fill="#9c9c9c" font-size="13">days written again</text>
+<rect x="447" y="370" width="18" height="16" fill="#1d2430" stroke="#262c36"/>
+<text x="471" y="382" fill="#9c9c9c" font-size="13">the outage day</text>
+</svg>
