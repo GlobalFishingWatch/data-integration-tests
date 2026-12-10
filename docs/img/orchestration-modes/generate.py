@@ -193,7 +193,15 @@ def n(value: float) -> str:
     return text[:-2] if text.endswith(".0") else text
 
 
-def text(x: float, y: float, content: str, *, fill: str, size: int = 13, weight: str = "normal",
+#: Text sizes. Every figure is WIDTH (880) px wide; GitHub scales it to the
+#: README column, about 776 px on a laptop, so 14 px text shows at about
+#: 12.3 px there. No text is smaller than LABEL.
+LABEL = 14
+HEADING = 15
+TITLE = 16
+
+
+def text(x: float, y: float, content: str, *, fill: str, size: int = LABEL, weight: str = "normal",
          anchor: str = "start") -> str:
     attrs = f'x="{n(x)}" y="{n(y)}" fill="{fill}" font-size="{size}"'
     if weight != "normal":
@@ -274,8 +282,8 @@ def svg_document(width: int, height: int, title: str, desc: str, body: Sequence[
 
 WIDTH = 880
 PAD = 16
-LEFT = 200          # the column of panel titles and job labels
-DAY_W = 44
+LEFT = 216          # the column of panel titles and job labels
+DAY_W = 42
 GRID_X = PAD + LEFT
 GRID_RIGHT = GRID_X + DAY_W * WINDOW_DAYS
 NOTE_X = GRID_RIGHT + 12
@@ -419,7 +427,7 @@ class Layout:
 COMPACT = Layout(pitch=18, bar_h=12, pad=6, job_labels=False)
 DETAILED = Layout(pitch=26, bar_h=14, pad=8, job_labels=True)
 
-TEXT_LINE = 16      # line height of panel titles and subtitles
+TEXT_LINE = 17      # line height of panel titles and subtitles
 
 
 def _default_note(job: Job) -> str:
@@ -461,9 +469,9 @@ def render_panel(panel: Panel, top: float, layout: Layout, theme: Theme) -> list
         w = DAY_W * (max(panel.band) - min(panel.band) + 1)
         out.append(rect(x, top + 1, w, height - 2, fill=theme.band))
     # Titles.
-    out.append(text(PAD, top + layout.pad + 11, panel.title, fill=theme.ink, size=14,
+    out.append(text(PAD, top + layout.pad + 12, panel.title, fill=theme.ink, size=HEADING,
                     weight="bold"))
-    out += [text(PAD, top + layout.pad + 11 + TEXT_LINE * (i + 1), sub, fill=theme.ink2)
+    out += [text(PAD, top + layout.pad + 12 + TEXT_LINE * (i + 1), sub, fill=theme.ink2)
             for i, sub in enumerate(panel.subtitle)]
     first_row = top + layout.pad + (8 if panel.at_once else 0)
     cells = _job_cells(panel.jobs, panel.after_rerun)
@@ -506,7 +514,7 @@ def render_panel(panel: Panel, top: float, layout: Layout, theme: Theme) -> list
     if panel.band_label:
         out.append(text(day_center(min(panel.band)) if len(panel.band) == 1 else
                         (day_left(min(panel.band)) + day_left(max(panel.band) + 1)) / 2,
-                        top + height - 5, panel.band_label, fill=theme.ink2, size=12,
+                        top + height - 5, panel.band_label, fill=theme.ink2,
                         anchor="middle"))
     return out
 
@@ -562,9 +570,9 @@ def diamond(cx: float, cy: float, theme: Theme) -> str:
             f'L{n(cx - r)},{n(cy)} z" fill="{theme.ink2}" stroke="{theme.bg}" stroke-width="1.5"/>')
 
 
-#: Rough width of one character of 13px system-ui text, for laying out the
-#: legend. Checked by rendering the figures and looking at them.
-CHAR_W = 7.0
+#: Rough width of one character of LABEL-sized system-ui text, for laying out
+#: the legend. Checked by rendering the figures and looking at them.
+CHAR_W = 7.6
 
 
 def render_legend(items: Sequence[LegendItem], top: float, theme: Theme) -> tuple[list[str], float]:
@@ -574,13 +582,13 @@ def render_legend(items: Sequence[LegendItem], top: float, theme: Theme) -> tupl
         marks, x, y = acc
         width = 18 + 6 + len(item.label) * CHAR_W + 20
         if x + width > WIDTH - PAD and x > PAD:
-            x, y = PAD, y + 22
+            x, y = PAD, y + 24
         marks = marks + [legend_swatch(item.key, x, y, theme),
-                         text(x + 24, y + 10, item.label, fill=theme.ink2)]
+                         text(x + 24, y + 11, item.label, fill=theme.ink2)]
         return marks, x + width, y
 
     marks, _, last_y = functools.reduce(place, items, ([], PAD, top))
-    return marks, last_y - top + 22
+    return marks, last_y - top + 24
 
 
 #: The line under every timeline figure's title.
@@ -623,8 +631,8 @@ def describe_panel(panel: Panel) -> str:
 
 def render_timeline(figure: TimelineFigure, theme: Theme) -> str:
     layout = figure.layout
-    title_y = PAD + 14
-    axis_y = title_y + 42
+    title_y = PAD + 15
+    axis_y = title_y + 47
     grid_top = axis_y + 8
     tops = list(functools.reduce(
         lambda acc, p: acc + [acc[-1] + panel_height(p, layout)], figure.panels, [grid_top]))
@@ -638,7 +646,7 @@ def render_timeline(figure: TimelineFigure, theme: Theme) -> str:
         return [text(day_center(d), y, f"D{d}", fill=theme.ink2, anchor="middle")
                 for d in range(1, WINDOW_DAYS + 1)]
 
-    body: list[str] = [text(PAD, title_y, figure.title, fill=theme.ink, size=15, weight="bold"),
+    body: list[str] = [text(PAD, title_y, figure.title, fill=theme.ink, size=TITLE, weight="bold"),
                        text(PAD, title_y + 19, figure.subtitle, fill=theme.ink2)]
     body += axis(axis_y)
     body += [line(day_left(d), grid_top, day_left(d), grid_bottom, stroke=theme.grid)
@@ -820,11 +828,11 @@ TIMELINES = (OVERVIEW, BACKFILL_AND_DAILY, CUTS, PIPE_GAPS, OUTAGE)
 # wrote D1-D7 and D8). For pipe-gaps it is job 3 of its 2_bfd, [D6, D10).
 
 RW_LEFT = 248
-RW_DAY_W = 38
+RW_DAY_W = 36
 RW_GRID_X = PAD + RW_LEFT
 RW_GRID_RIGHT = RW_GRID_X + RW_DAY_W * WINDOW_DAYS
 RW_NOTE_X = RW_GRID_RIGHT + 12
-RW_PITCH = 58
+RW_PITCH = 62
 NEW_DAY = 9
 
 
@@ -886,12 +894,12 @@ RW_LEGEND = (
 )
 
 RW_TITLE = "What one daily job reads and writes, by kind of step (2_bfd, the job for D9)"
-RW_SUBTITLE = ("Jobs 1 and 2 wrote D1–D8 before it. Lines: what the job reads. "
-               "Bars: what it writes. Dashed arrow: what it deletes.")
+RW_SUBTITLE = ("Jobs 1 and 2 wrote D1–D8. Lines: what the job reads. Bars: what it writes. "
+               "Dashed: what it deletes.")
 
 
 def _render_step_row(row: StepRow, top: float, theme: Theme) -> list[str]:
-    out = [text(PAD, top + 18, row.title, fill=theme.ink, size=14, weight="bold")]
+    out = [text(PAD, top + 18, row.title, fill=theme.ink, size=HEADING, weight="bold")]
     out += [text(PAD, top + 18 + TEXT_LINE * (i + 1), ex, fill=theme.ink2)
             for i, ex in enumerate(row.examples)]
     # Two read lanes (its own earlier output above, input below), the bar,
@@ -928,15 +936,15 @@ def describe_step_row(row: StepRow) -> str:
 
 
 def render_reads_and_writes(theme: Theme) -> str:
-    title_y = PAD + 14
-    axis_y = title_y + 42
+    title_y = PAD + 15
+    axis_y = title_y + 47
     grid_top = axis_y + 8
     tops = [grid_top + RW_PITCH * i for i in range(len(STEP_ROWS) + 1)]
     grid_bottom = tops[-1]
     legend_top = grid_bottom + 16
     legend_marks, legend_h = render_legend(RW_LEGEND, legend_top, theme)
     height = int(legend_top + legend_h + PAD - 6)
-    body = [text(PAD, title_y, RW_TITLE, fill=theme.ink, size=15, weight="bold"),
+    body = [text(PAD, title_y, RW_TITLE, fill=theme.ink, size=TITLE, weight="bold"),
             text(PAD, title_y + 19, RW_SUBTITLE, fill=theme.ink2)]
     body.append(rect(rw_left(NEW_DAY), grid_top, RW_DAY_W, grid_bottom - grid_top, fill=theme.band))
     body += [text(rw_center(d), axis_y, f"D{d}", fill=theme.ink if d == NEW_DAY else theme.ink2,
