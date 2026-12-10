@@ -22,11 +22,16 @@ from workflows.port_visits import cross_version_ais as xv
 from workflows.port_visits import orchestration as pv_orchestration
 
 _SUFFIX = "exp01_abc1234_aabbcc"
-_PARALLEL = ["--steps", mod.STEP_THIN, "--modes", f"{mod.MODE_BF},{mod.MODE_PARALLEL}"]
+#: These tests are written on the 2020 cohort's tables and dates (12 months),
+#: the default until 2026-12-10, so every parse and main call names it. The
+#: default cohort (the staging datalake) is covered in tests/test_cohorts.py.
+_COHORT_2020 = ["--cohort", "staging-2020"]
+_PARALLEL = [*_COHORT_2020, "--steps", mod.STEP_THIN, "--modes",
+             f"{mod.MODE_BF},{mod.MODE_PARALLEL}"]
 
 
 def _args(*cli: str):
-    args = mod.parse_args(list(cli))
+    args = mod.parse_args([*_COHORT_2020, *cli])
     args.run_id = "rid01"
     args.commit_sha = "abc1234"
     args.worker_image_tag = "tag"
@@ -48,11 +53,22 @@ def test_the_mode_is_opt_in() -> None:
     assert mod.parse_args([]).parallel_slices == ()
 
 
-def test_default_slices_are_the_12_months_of_the_default_window() -> None:
+def test_default_slices_are_the_12_months_of_the_2020_window() -> None:
     slices = mod.parse_args(_PARALLEL).parallel_slices
     assert len(slices) == 12
     assert slices[0] == (date(2020, 1, 1), date(2020, 1, 31))
     assert slices[-1] == (date(2020, 12, 1), date(2020, 12, 31))
+
+
+def test_default_slices_are_the_15_months_of_the_default_cohorts_window() -> None:
+    """The staging datalake's window, the default since 2026-12-10: 15 slices
+    of 4 workers stay under the bound of 100."""
+    args = mod.parse_args(["--steps", mod.STEP_THIN,
+                           "--modes", f"{mod.MODE_BF},{mod.MODE_PARALLEL}"])
+    assert args.cohort == "staging-datalake"
+    assert len(args.parallel_slices) == 15
+    assert args.parallel_slices[0] == (date(2025, 5, 1), date(2025, 5, 31))
+    assert args.parallel_slices[-1] == (date(2026, 7, 1), date(2026, 7, 31))
 
 
 def test_day_slices_over_january() -> None:
@@ -87,7 +103,7 @@ def test_the_worker_bound_allows(extra: tuple[str, ...]) -> None:
 
 def test_allow_many_workers_without_the_mode_is_refused() -> None:
     with pytest.raises(SystemExit, match="--allow-many-workers needs 6_parallel"):
-        mod.parse_args(["--allow-many-workers"])
+        mod.parse_args([*_COHORT_2020, "--allow-many-workers"])
 
 
 def test_the_plan_states_the_worker_bound() -> None:
@@ -98,21 +114,23 @@ def test_the_plan_states_the_worker_bound() -> None:
 
 def test_step_2_is_refused_with_the_reason() -> None:
     with pytest.raises(SystemExit, match="WRITE_TRUNCATE"):
-        mod.parse_args(["--modes", f"{mod.MODE_BF},{mod.MODE_PARALLEL}"])  # both steps
+        mod.parse_args([*_COHORT_2020, "--modes",
+                        f"{mod.MODE_BF},{mod.MODE_PARALLEL}"])  # both steps
     with pytest.raises(SystemExit, match="WRITE_TRUNCATE"):
-        mod.parse_args(["--steps", mod.STEP_VISITS, "--thinned-message-table", "p.d.t",
+        mod.parse_args([*_COHORT_2020, "--steps", mod.STEP_VISITS,
+                        "--thinned-message-table", "p.d.t",
                         "--modes", f"{mod.MODE_BF},{mod.MODE_PARALLEL}"])
 
 
 def test_needs_1_bf_to_compare_with() -> None:
     with pytest.raises(SystemExit, match="add 1_bf"):
-        mod.parse_args(["--steps", mod.STEP_THIN, "--modes", mod.MODE_PARALLEL])
+        mod.parse_args([*_COHORT_2020, "--steps", mod.STEP_THIN, "--modes", mod.MODE_PARALLEL])
 
 
 @pytest.mark.parametrize("flags", [["--slices", "month"], ["--max-concurrent-slices", "2"]])
 def test_parallel_flags_without_the_mode_are_refused(flags) -> None:
     with pytest.raises(SystemExit, match="need 6_parallel"):
-        mod.parse_args(flags)
+        mod.parse_args([*_COHORT_2020, *flags])
 
 
 @pytest.mark.parametrize("spec,match", [

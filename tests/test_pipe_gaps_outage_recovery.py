@@ -26,6 +26,11 @@ from dit import bq as dit_bq
 from dit.workflow import RunContext
 from workflows.pipe_gaps import outage_recovery as mod
 
+#: These tests are written on the 2020 cohort's tables and dates, the default
+#: until 2026-12-10, so every parse and main call names it. The default cohort
+#: (the staging datalake) is covered in tests/test_cohorts.py.
+_COHORT_2020 = ("--cohort", "staging-2020")
+
 _PINNED_AT = datetime(2026, 11, 19, 10, 15, 0, tzinfo=timezone.utc)
 _STAMP = "20261119t101500z"
 _STEM = "world-fishing-827.pipe_ais_test_202408290000"
@@ -94,7 +99,7 @@ def test_removed_snapshot_flags_are_rejected_with_what_replaces_them(
     argv: list[str], instead: str, capsys: pytest.CaptureFixture[str],
 ) -> None:
     with pytest.raises(SystemExit):
-        mod.parse_args(["--experiment-id", "test", *argv])
+        mod.parse_args([*_COHORT_2020, "--experiment-id", "test", *argv])
 
     message = " ".join(capsys.readouterr().err.split())
     assert f"{argv[0]} was removed with snapshot pinning (PIPELINE-4705)" in message
@@ -102,7 +107,7 @@ def test_removed_snapshot_flags_are_rejected_with_what_replaces_them(
 
 
 def test_removed_flags_leave_no_trace_on_the_namespace() -> None:
-    args = mod.parse_args(["--experiment-id", "test"])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test"])
 
     assert not [name for name in vars(args) if name.startswith("removed_")]
     assert not {"pin_at", "snapshot_dest_project", "snapshot_expiration_days",
@@ -115,13 +120,13 @@ def test_removed_flags_leave_no_trace_on_the_namespace() -> None:
 
 def test_parse_args_rejects_backfill_end_at_or_after_outage_start() -> None:
     with pytest.raises(SystemExit):
-        mod.parse_args([
+        mod.parse_args([*_COHORT_2020,
             "--backfill-end", "2020-12-25",
             "--outage-start", "2020-12-25",
             "--experiment-id", "test",
         ])
     with pytest.raises(SystemExit):
-        mod.parse_args([
+        mod.parse_args([*_COHORT_2020,
             "--backfill-end", "2020-12-30",
             "--outage-start", "2020-12-25",
             "--experiment-id", "test",
@@ -130,7 +135,7 @@ def test_parse_args_rejects_backfill_end_at_or_after_outage_start() -> None:
 
 def test_parse_args_rejects_outage_end_before_outage_start() -> None:
     with pytest.raises(SystemExit):
-        mod.parse_args([
+        mod.parse_args([*_COHORT_2020,
             "--backfill-end", "2020-12-26",
             "--outage-start", "2020-12-27",
             "--outage-end", "2020-12-25",
@@ -140,7 +145,7 @@ def test_parse_args_rejects_outage_end_before_outage_start() -> None:
 
 def test_parse_args_rejects_outage_end_at_or_after_end() -> None:
     with pytest.raises(SystemExit):
-        mod.parse_args([
+        mod.parse_args([*_COHORT_2020,
             "--outage-end", "2020-12-31",
             "--end", "2020-12-31",
             "--experiment-id", "test",
@@ -151,14 +156,14 @@ def test_parse_args_accepts_one_day_outage() -> None:
     # outage_start == outage_end is the minimum bug-reproduction shape:
     # one skipped day. This is the new default shape too -- exactly the
     # repro the workflow ships out of the box.
-    args = mod.parse_args(["--experiment-id", "test"])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test"])
     assert args.outage_start == "2020-12-29"
     assert args.outage_end == "2020-12-29"
 
 
 def test_parse_args_rejects_negative_recovery_buffer_days() -> None:
     with pytest.raises(SystemExit):
-        mod.parse_args([
+        mod.parse_args([*_COHORT_2020,
             "--recovery-buffer-days", "-1",
             "--experiment-id", "test",
         ])
@@ -173,7 +178,7 @@ def test_parse_args_rejects_recovery_buffer_exceeding_history() -> None:
     # start=2020-12-01, outage_start=2020-12-05 -> max buffer = 4.
     # Asking for buffer=5 should fail.
     with pytest.raises(SystemExit):
-        mod.parse_args([
+        mod.parse_args([*_COHORT_2020,
             "--start", "2020-12-01",
             "--backfill-end", "2020-12-03",
             "--outage-start", "2020-12-05",
@@ -188,7 +193,7 @@ def test_parse_args_accepts_recovery_buffer_at_history_boundary() -> None:
     """Boundary case: recovery_buffer_days == (outage_start - start).days
     means Stage 3 starts EXACTLY at --start, which is fine -- the recovery
     is allowed to cover the full modelled history."""
-    args = mod.parse_args([
+    args = mod.parse_args([*_COHORT_2020,
         "--start", "2020-12-01",
         "--backfill-end", "2020-12-03",
         "--outage-start", "2020-12-05",
@@ -201,7 +206,7 @@ def test_parse_args_accepts_recovery_buffer_at_history_boundary() -> None:
 
 
 def test_parse_args_parallel_default_false() -> None:
-    args = mod.parse_args(["--experiment-id", "test"])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test"])
     assert args.parallel is False
 
 
@@ -209,7 +214,7 @@ def test_parse_args_parallel_default_false() -> None:
 def test_parse_args_parallel_set_true(flag: str) -> None:
     # --async is the alias mode_equivalence also accepts; both spellings
     # land on args.parallel.
-    args = mod.parse_args(["--experiment-id", "test", flag])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test", flag])
     assert args.parallel is True
 
 
@@ -231,7 +236,7 @@ def test_canonical_params_independent_of_parallel() -> None:
 
 
 def test_parse_args_pin_flags_default_to_a_new_pin() -> None:
-    args = mod.parse_args(["--experiment-id", "test"])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test"])
 
     assert args.no_pin is False
     assert args.reuse_pin is None
@@ -245,19 +250,20 @@ def test_parse_args_pin_flags_default_to_a_new_pin() -> None:
 
 
 def test_parse_args_no_pin_set_true() -> None:
-    args = mod.parse_args(["--experiment-id", "test", "--no-pin"])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test", "--no-pin"])
     assert args.no_pin is True
 
 
 def test_parse_args_accepts_a_pin_stamp_to_reuse() -> None:
-    args = mod.parse_args(["--experiment-id", "test", "--reuse-pin", _STAMP])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test", "--reuse-pin", _STAMP])
     assert args.reuse_pin == _STAMP
 
 
 def test_parse_args_rejects_an_invalid_reuse_pin(capsys: pytest.CaptureFixture[str]) -> None:
     """An ISO timestamp is not a pin stamp; fail before anything runs."""
     with pytest.raises(SystemExit):
-        mod.parse_args(["--experiment-id", "test", "--reuse-pin", "2026-11-19T10:15:00Z"])
+        mod.parse_args([*_COHORT_2020, "--experiment-id", "test",
+                        "--reuse-pin", "2026-11-19T10:15:00Z"])
 
     assert "--reuse-pin: invalid pin stamp" in capsys.readouterr().err
 
@@ -268,7 +274,7 @@ def test_parse_args_rejects_no_pin_and_reuse_pin_together() -> None:
     ambiguous safety-sensitive combo can't reach the read path. (Copilot
     review on PR #63, for the flags' predecessors.)"""
     with pytest.raises(SystemExit):
-        mod.parse_args([
+        mod.parse_args([*_COHORT_2020,
             "--experiment-id", "test",
             "--no-pin",
             "--reuse-pin", _STAMP,
@@ -278,7 +284,7 @@ def test_parse_args_rejects_no_pin_and_reuse_pin_together() -> None:
 @pytest.mark.parametrize("value", ["0", "-1"])
 def test_parse_args_rejects_a_non_positive_pin_cap(value: str) -> None:
     with pytest.raises(SystemExit):
-        mod.parse_args(["--experiment-id", "test", "--pin-max-gb", value])
+        mod.parse_args([*_COHORT_2020, "--experiment-id", "test", "--pin-max-gb", value])
 
 
 def test_parse_args_recovery_buffer_defaults_to_zero() -> None:
@@ -287,14 +293,14 @@ def test_parse_args_recovery_buffer_defaults_to_zero() -> None:
     wrong gaps starting before the outage, exercising the close-recovery
     path where the MAP-1676 bug class lived. buffer >= 1 sweeps the
     seeds too and masks the class on both fixed and broken code."""
-    args = mod.parse_args(["--experiment-id", "test"])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test"])
     assert args.recovery_buffer_days == 0
 
 
 def test_parse_args_accepts_zero_recovery_buffer_days() -> None:
     # Buffer = 0 means recovery starts exactly at outage_start (no
     # overlap with the last pre-outage day). Allowed.
-    args = mod.parse_args([
+    args = mod.parse_args([*_COHORT_2020,
         "--recovery-buffer-days", "0",
         "--experiment-id", "test",
     ])
@@ -736,12 +742,12 @@ def test_oracle_end_inclusive() -> None:
 
 
 def test_parse_args_synthetic_outage_default_false() -> None:
-    args = mod.parse_args(["--experiment-id", "test"])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test"])
     assert args.synthetic_outage is False
 
 
 def test_parse_args_synthetic_outage_set_true() -> None:
-    args = mod.parse_args(["--experiment-id", "test", "--synthetic-outage"])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "test", "--synthetic-outage"])
     assert args.synthetic_outage is True
 
 
@@ -1007,7 +1013,7 @@ def _main(*argv: str) -> dict[str, Any]:
         # The dry run's offline config check (tests/test_pipe_gaps_raw_gaps.py).
         patch.object(mod, "_check_jobs") as check_jobs,
     ):
-        rc = mod.main(["--experiment-id", "exp01", *argv])
+        rc = mod.main([*_COHORT_2020, "--experiment-id", "exp01", *argv])
     return dict(rc=rc, pin=pin, require=require, derive=derive, run=runs,
                 context=context, compare=compare, check_jobs=check_jobs)
 
@@ -1144,7 +1150,7 @@ def test_main_dry_run_fails_when_a_copy_is_over_the_cap() -> None:
         ),
         pytest.raises(ValueError, match="above the 1.0 GB cap"),
     ):
-        mod.main(["--experiment-id", "exp01", "--dry-run", "--pin-max-gb", "1"])
+        mod.main([*_COHORT_2020, "--experiment-id", "exp01", "--dry-run", "--pin-max-gb", "1"])
 
     context.assert_not_called()
 
@@ -1208,14 +1214,14 @@ def test_default_source_segments_is_staging_cohort() -> None:
 @pytest.mark.parametrize("value", ["0", "-1", "-100"])
 def test_parse_args_rejects_nonpositive_pin_expiration(value: str) -> None:
     with pytest.raises(SystemExit):
-        mod.parse_args([
+        mod.parse_args([*_COHORT_2020,
             "--experiment-id", "test",
             "--pin-expiration-days", value,
         ])
 
 
 def test_parse_args_accepts_positive_pin_expiration() -> None:
-    args = mod.parse_args([
+    args = mod.parse_args([*_COHORT_2020,
         "--experiment-id", "test",
         "--pin-expiration-days", "30",
     ])

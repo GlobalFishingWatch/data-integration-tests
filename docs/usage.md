@@ -54,7 +54,7 @@ dit run workflows/<pipeline>/<workflow>.py [workflow-args...]
 
 Every workflow has `--help`. Seven of the ten have `--dry-run`, which reports what would be pinned and run and creates nothing: the cross-version wrappers, both pipe-gaps workflows, `port_visits/ais.py` and both pipe-segment workflows.
 
-**Example: Beam in a container, submitting to Dataflow.** Mode equivalence for port visits on the staging cohort. Run it from a clean pipe-anchorages checkout of a commit merged into `origin/main`; it then executes DIT's default image.
+**Example: Beam in a container, submitting to Dataflow.** Mode equivalence for port visits on the AIS staging datalake, its default cohort since 2026-12-10 (`--cohort staging-2020` for the 2020 cohort). Run it from a clean pipe-anchorages checkout of a commit merged into `origin/main`; it then executes DIT's default image.
 
 ```bash
 dit run workflows/port_visits/ais.py --runner dataflow --parallel

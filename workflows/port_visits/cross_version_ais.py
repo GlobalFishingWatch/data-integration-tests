@@ -12,12 +12,16 @@ image) with a fix branch::
 
     dit run workflows/port_visits/cross_version_ais.py \\
         --experiment-id pipeline-4690 \\
-        --start 2020-01-01 --end 2020-12-31 \\
         --binding before=v5.0.1 \\
         --binding after=<branch or sha> \\
         --binding-image-tag after=<overlay image of that commit> \\
         --binding-worker-image after=<overlay image of that commit> \\
         --modes 1_bf --runner dataflow
+
+The sources and dates follow ``ais.py``'s ``--cohort`` rule: by default
+the AIS staging datalake's three tables over its window (2025-05-01 to
+2026-07-31, since 2026-12-10); ``--cohort staging-2020`` pins the 2020
+cohort's over 2020, as every run did before.
 
 Both flags are needed for ``after``. ``ais.py`` drives the current
 pipe-anchorages CLI only (the v4 CLI and ``--pipeline-cli`` were removed on
@@ -157,6 +161,7 @@ from workflows.port_visits.ais import (
     MODE_BFDRERUN,
     PIPELINE_CLI_REMOVED,
     SIDE_SEPARATOR,
+    STEM_COHORT,
     STEP_THIN,
     STEP_VISITS,
     VARIANT_FLAGS,
@@ -394,10 +399,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
     # a value the user typed from a default.
     p.add_argument("--start", default=None,
                    help=f"Inclusive start date, forwarded to every binding and used to window the "
-                        f"pinned messages. Default {AIS_DEFAULT_START}.")
+                        f"pinned messages. Default: the cohort's window; {AIS_DEFAULT_START} on "
+                        f"{STEM_COHORT}.")
     p.add_argument("--end", default=None,
                    help=f"Inclusive end date, forwarded to every binding and used to window the "
-                        f"pinned messages. Default {AIS_DEFAULT_END}.")
+                        f"pinned messages. Default: the cohort's window; {AIS_DEFAULT_END} on "
+                        f"{STEM_COHORT}.")
     p.add_argument("--modes", default=None,
                    help=f"Comma-separated mode names whose output tables get diffed pairwise. Default {DEFAULT_MODES}.")
     p.add_argument("--steps", default=None,
@@ -411,8 +418,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
     p.add_argument("--source-dataset-stem", default=None,
                    help=f"Source dataset stem (in world-fishing-827) to pin from; the "
                         f"--source-*-fqn "
-                        f"flags override single tables. Default {DEFAULT_SOURCE_DATASET_STEM}, on "
-                        f"{DEFAULT_COHORT} only; refused with another --cohort.")
+                        f"flags override single tables. Default {DEFAULT_SOURCE_DATASET_STEM}, "
+                        f"with --cohort {STEM_COHORT} only; refused with any other --cohort, "
+                        f"the default {DEFAULT_COHORT} included.")
     p.add_argument("--source-messages-fqn", default=None,
                    help="Source messages_positions table to pin, e.g. a production table in another "
                         "organisation. Default: derived from --source-dataset-stem, or the "

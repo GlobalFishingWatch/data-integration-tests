@@ -139,13 +139,17 @@ Verified live (issue #59 2x2 matrix, 2026-06-10), with
 
 Defaults
 --------
-Following dit's staging-by-default convention (see
-``workflows/pipe_gaps/mode_equivalence.py``, ``README.md`` "Source data
-targets"), the workflow defaults to the ``pipe_ais_test_202408290000``
-staging cohort. A default run copies about 4.4 GB of messages and 4 MB
-of segments (dry runs, 2026-11-19).
+Following dit's staging-by-default convention (``README.md`` "Source
+data targets"), the workflow defaults to the AIS staging datalake
+(``--cohort staging-datalake``, since 2026-12-10): its
+``research_messages`` and ``segs_activity``, over the cohort's window
+(``cohort_stage_dates``: Stage 1 from 2025-05-01 to 2026-07-28, a one-day
+outage on 2026-07-29, the end on 2026-07-31). ``--cohort staging-2020``
+runs the ``pipe_ais_test_202408290000`` cohort over 2020, as every run
+did before; its copies are about 4.4 GB of messages and 4 MB of segments
+(dry runs, 2026-11-19).
 
-The staging cohort is frozen 2020 AIS data; an outage in 2020 means a
+The 2020 cohort is frozen 2020 AIS data; an outage in 2020 means a
 gap in the daily DAG schedule, not new source-side data evolution. To
 exercise prod-VMS, where late arrivals do change the source, pass
 ``--source-messages`` and ``--source-segments``. A copy only reads its
@@ -222,9 +226,9 @@ from workflows.pipe_gaps.raw_gaps import make_config as _make_config
 from workflows.pipe_gaps.raw_gaps import resolve_suffix as _resolve_suffix
 from workflows.pipe_gaps.raw_gaps import run_pipeline as _run_pipeline
 
-# Defaults point at the dit staging cohort. Matches the staging-by-default
-# precedent set by ``workflows/pipe_gaps/mode_equivalence.py``; see also the
-# README's "Source data targets" section for the table inventory. To
+# The 2020 staging cohort's two tables (--cohort staging-2020; the default
+# until 2026-12-10, now the staging datalake's, below). See the README's
+# "Source data targets" section for the table inventory. To
 # exercise the actual prod-VMS bug shape (e.g. the 9cc... case), override
 # explicitly with ``--source-messages gfw-int-vms-v3.pipe_vms_v3_internal.research_messages``
 # and ``--source-segments gfw-int-vms-v3.pipe_vms_v3_internal.segs_activity``.
@@ -240,8 +244,10 @@ DEFAULT_SOURCE_SEGMENTS = (
 # --cohort (dit.cohorts): the same source roles as mode_equivalence.py
 # (research_messages on the staging datalake, the table its DAG and
 # production's give pipe-gaps). Both sources are pinned by copy, so a cohort
-# that is not frozen is fine; --no-pin on one is refused.
-DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+# that is not frozen is fine; --no-pin on one is refused. The datalake is the
+# default since 2026-12-10, after a run on it passed (Cloud Build cbaf5f56,
+# 2026-12-09: recovery against the oracle IDENTICAL).
+DEFAULT_COHORT = dit_cohorts.STAGING_DATALAKE.name
 COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
     "source_messages": {
         dit_cohorts.STAGING_2020.name: dit_cohorts.ROLE_MESSAGES_POSITIONS,
@@ -263,6 +269,11 @@ MODE_OUTAGE_ORACLE = "5_outage_oracle"
 DEFAULT_PIN_EXPIRATION_DAYS = 7
 DEFAULT_PIN_MAX_GB = dit_bq.DEFAULT_PIN_MAX_BYTES / 1e9
 
+# The stage dates on staging-2020. On any other cohort they take the same
+# shape over its window (cohort_stage_dates); on the staging datalake, the
+# default since 2026-12-10, Stage 1 is 2025-05-01 to 2026-07-28, a one-day
+# outage on 2026-07-29 and the end on 2026-07-31.
+#
 # Stage 1 covers the full year [2020-01-01, 2020-12-28] (the
 # condensed-DAG-history backfill). The outage + recovery geometry is
 # tight (Dec 28-31): one-day outage on Dec 29, post-outage continuation
@@ -295,6 +306,16 @@ def cohort_stage_dates(cohort: dit_cohorts.Cohort) -> tuple[str, ...]:
     return tuple(d.isoformat() for d in (
         first, last - timedelta(days=3), outage, outage, last,
     ))
+
+
+def _stage_default_help(dest: str) -> str:
+    """The help text's default of one stage date: on the default cohort, and
+    on staging-2020."""
+    index = _STAGE_DATE_DESTS.index(dest)
+    on_2020 = (DEFAULT_START, DEFAULT_BACKFILL_END, DEFAULT_OUTAGE_START,
+               DEFAULT_OUTAGE_END, DEFAULT_END)[index]
+    on_default = cohort_stage_dates(dit_cohorts.get(DEFAULT_COHORT))[index]
+    return f"Default: {on_default} on {DEFAULT_COHORT}, {on_2020} on staging-2020."
 
 
 # 0 is the DISCRIMINATING setting (verified by the issue #59 2x2 matrix):
@@ -872,8 +893,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument(
         "--start", default=None,
         help=(f"Inclusive start of the initial backfill (Stage 1). "
-              f"Default: {DEFAULT_START}. On another cohort the five stage dates "
-              f"default to the same shape over its window (cohort_stage_dates)."),
+              f"{_stage_default_help('start')} On any cohort but staging-2020 the "
+              f"five stage dates default to the same shape over its window "
+              f"(cohort_stage_dates)."),
     )
     p.add_argument(
         "--backfill-end", default=None,
@@ -884,25 +906,25 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
               f"recovery backfill covers them (Stage 3 starts at "
               f"--outage-start - --recovery-buffer-days). For the canonical "
               f"shape, set --outage-start = this + 1 (adjacent). "
-              f"Default: {DEFAULT_BACKFILL_END}."),
+              f"{_stage_default_help('backfill_end')}"),
     )
     p.add_argument(
         "--outage-start", default=None,
         help=(f"First day of the simulated outage (no daily run for this "
               f"or any subsequent day until --outage-end). "
-              f"Default: {DEFAULT_OUTAGE_START}."),
+              f"{_stage_default_help('outage_start')}"),
     )
     p.add_argument(
         "--outage-end", default=None,
         help=(f"Last day of the simulated outage (inclusive). Set equal "
               f"to --outage-start for a one-day outage. "
-              f"Default: {DEFAULT_OUTAGE_END}."),
+              f"{_stage_default_help('outage_end')}"),
     )
     p.add_argument(
         "--end", default=None,
         help=(f"Inclusive endpoint of the post-outage continuation "
               f"(Stage 2), the recovery backfill (Stage 3), and the "
-              f"oracle. Default: {DEFAULT_END}."),
+              f"oracle. {_stage_default_help('end')}"),
     )
     p.add_argument(
         "--recovery-buffer-days", type=int,
@@ -929,8 +951,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--no-pin", action="store_true",
         help=("Do not pin: every job reads the live --source-messages and "
               "--source-segments. Use ONLY when the sources do not change "
-              "during the run. The staging cohort (`pipe_ais_test_*`, 2020 "
-              "AIS data) is the canonical case. On prod-VMS or any other "
+              "during the run. The 2020 staging cohort (`pipe_ais_test_*`, 2020 "
+              "AIS data; --cohort staging-2020) is the canonical case. On the "
+              "default cohort, prod-VMS or any other "
               "moving source the 3+1 jobs would each read a different state: "
               "refused since 2026-12-09 for any source that is not a frozen "
               "cohort's table or a DIT pin (dit.cohorts.is_frozen_source), "
@@ -1020,10 +1043,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
     cohort = dit_cohorts.get(args.cohort)
     dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
+    # staging-2020 keeps the dates it had before cohorts existed (the same as
+    # its cohort_stage_dates); any other cohort gets the shape over its window.
     stage_defaults = (
         (DEFAULT_START, DEFAULT_BACKFILL_END, DEFAULT_OUTAGE_START, DEFAULT_OUTAGE_END,
          DEFAULT_END)
-        if cohort.name == DEFAULT_COHORT else cohort_stage_dates(cohort)
+        if cohort.name == dit_cohorts.STAGING_2020.name else cohort_stage_dates(cohort)
     )
     for dest, value in zip(_STAGE_DATE_DESTS, stage_defaults):
         if getattr(args, dest) is None:

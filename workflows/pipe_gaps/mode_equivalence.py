@@ -97,11 +97,10 @@ DEFAULT_BQ_TEMP_DATASET = os.environ.get(
 )
 
 # Workflow-specific defaults (no env var; one-off overrides via CLI flag).
-# Pipe-gaps reads two input tables. They happen to live in different halves of
-# the AIS-staging cohort (messages in _internal, segs_activity in _published);
-# rather than parameterise by dataset (which would need separate stems per
-# half), each input is its own fully-qualified flag. Override one or both
-# directly when running against a non-staging cohort.
+# Pipe-gaps reads two input tables, each its own fully-qualified flag. The
+# 2020 cohort's two (`--cohort staging-2020`; the default until 2026-12-10)
+# happen to live in different halves of that cohort (messages in _internal,
+# segs_activity in _published).
 DEFAULT_SOURCE_MESSAGES = (
     f"{PROJECT}.pipe_ais_test_202408290000_internal.messages_positions"
 )
@@ -113,8 +112,10 @@ DEFAULT_SOURCE_SEGMENTS = (
 # staging datalake the messages are research_messages, the table the staging
 # and the production AIS v5 DAGs give pipe-gaps (the gaps tables'
 # descriptions, read 2026-12-09); the 2020 cohort keeps messages_positions.
-# Both fit v0.17.1's messages query (dry runs, 2026-12-09).
-DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+# Both fit v0.17.1's messages query (dry runs, 2026-12-09). The datalake is
+# the default since 2026-12-10, after a run on it passed (Cloud Build
+# 812d79a4, 2026-12-09: three comparisons IDENTICAL).
+DEFAULT_COHORT = dit_cohorts.STAGING_DATALAKE.name
 COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
     "source_messages": {
         dit_cohorts.STAGING_2020.name: dit_cohorts.ROLE_MESSAGES_POSITIONS,
@@ -136,6 +137,8 @@ DEFAULT_WINDOW_PERIOD_D = 2
 DEFAULT_FILTER_GOOD_SEG = True
 DEFAULT_BACKFILL_DAYS_W = 4
 
+# The dates on staging-2020 (the year 2020, half-open). On any other cohort the
+# dates default to the cohort's window (dit.cohorts.fill_dates).
 DEFAULT_START = "2020-01-01"
 DEFAULT_END = "2021-01-01"
 DEFAULT_TAIL_DAYS = 4
@@ -417,8 +420,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
     p.add_argument("--source-messages", default=None,
                    help=f"Fully-qualified BQ table of input AIS messages. Default: the "
-                        f"cohort's (staging-2020: {DEFAULT_SOURCE_MESSAGES}; "
-                        f"staging-datalake: its research_messages)")
+                        f"cohort's (staging-datalake: its research_messages; "
+                        f"staging-2020: {DEFAULT_SOURCE_MESSAGES})")
     p.add_argument("--source-segments", default=None,
                    help=f"Fully-qualified BQ table of segs_activity. Default: the "
                         f"cohort's (staging-2020: {DEFAULT_SOURCE_SEGMENTS})")
@@ -479,7 +482,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     cohort = dit_cohorts.get(args.cohort)
     dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
     dit_cohorts.fill_dates(
-        args, cohort, default_cohort=DEFAULT_COHORT,
+        args, cohort, defaults_cohort=dit_cohorts.STAGING_2020.name,
         defaults=(DEFAULT_START, DEFAULT_END), end_exclusive=True,
     )
     # Validate before any cloud call: a typo'd mode that silently ran

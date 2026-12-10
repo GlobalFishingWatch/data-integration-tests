@@ -35,7 +35,9 @@ Modes (``--modes``):
   a mode of its own, not ``--tail-days`` set to the window, because
   ``--tail-days`` applies to every mode of a run, and the test that needs
   "every day" also needs "backfill, then three days" in the same run. It is
-  not in the default ``--modes``: on the default window it is 31 jobs.
+  not in the default ``--modes``: on the default window (the staging
+  datalake's, 2025-05-01 to 2026-07-31) it is 457 jobs, on staging-2020's
+  January 31.
 
 Segmenters (``--segmenter``, default ``incremental``):
 
@@ -56,8 +58,8 @@ segmenter of ``--segmenter``; a qualified one (``1_bf:full-history``) names
 its own. So ``--segmenter full-history,incremental`` runs the cross product,
 and a list of qualified entries runs exactly the pairs named. One flag holds
 the unit, because the cross product is not always what a test needs: the
-pipe-segment PR #227 test is five of the eight pairs (44 jobs on the default
-window, where the cross product is 80).
+pipe-segment PR #227 test is five of the eight pairs (44 jobs on
+staging-2020's January, where the cross product is 80).
 
 The default ``--modes`` is ``1_bf:full-history,1_bf,2_bfd,3_bftruncate``:
 with the default segmenter, the three incremental shapes and full history in
@@ -126,8 +128,9 @@ From the PR's notes and the code:
   at v5.1.0 clear the range, then the job appends). So ``3_bftruncate``
   reruns the last days in order, through the end of the window.
 * **Every day of the window has messages.** An incremental job fails
-  otherwise (``hooks.py``, ``verify_messages_exist_hook``). The default
-  window's 31 days each hold 66,000 to 90,000 rows in the staging table
+  otherwise (``hooks.py``, ``verify_messages_exist_hook``). Every day of the
+  staging datalake's window has messages (DAY partitions, read 2026-12-10),
+  and staging-2020's January's 31 days each hold 66,000 to 90,000 rows
   (partition metadata, 2026-11-20).
 
 ``--incremental`` needs an image that knows it
@@ -219,19 +222,23 @@ Dates: ``--start`` and ``--end`` are inclusive, like pipe-segment's
 ``--date_range``.
 
 Example (the default: full history in one job against three incremental
-shapes, January 2020, 10 jobs)::
+shapes, on the staging datalake over 2025-05-01 to 2026-07-31, 10 jobs; the
+default cohort until 2026-12-10 was staging-2020, January 2020)::
 
     dit run workflows/pipe_segment/ais.py --experiment-id segment-modes
 
-Example (the pipe-segment PR #227 test, 44 jobs; see RUN_INSTRUCTIONS.md)::
+Example (the pipe-segment PR #227 test, 44 jobs on staging-2020's January;
+``4_daily`` makes it 457 jobs per variant on the datalake's window; see
+RUN_INSTRUCTIONS.md)::
 
-    dit run workflows/pipe_segment/ais.py --experiment-id pr227 \\
+    dit run workflows/pipe_segment/ais.py --experiment-id pr227 --cohort staging-2020 \\
         --modes 1_bf:full-history,2_bfd:full-history,2_bfd,3_bftruncate,4_daily
 
 Example (the same test with the base version as a sixth variant and the
 reference, 45 jobs)::
 
     dit run workflows/pipe_segment/ais.py --experiment-id pr227 \\
+        --cohort staging-2020 \\
         --modes 1_bf:full-history@base,1_bf:full-history,2_bfd:full-history,2_bfd,3_bftruncate,4_daily \\
         --base-image <v5.0.3 overlay>
 
@@ -329,8 +336,9 @@ DEFAULT_SEGMENTER = SEGMENTER_INCREMENTAL
 
 #: What a run without --modes executes: full history in one job, the
 #: reference, and the three cheap shapes with the default segmenter. With the
-#: default segmenter that is four variants and ten jobs on the default window.
-#: ``4_daily`` is one job per day (31 there), so it is opt-in.
+#: default segmenter that is four variants and ten jobs on any window of four
+#: days or more. ``4_daily`` is one job per day (457 on the staging datalake's
+#: window, 31 on staging-2020's January), so it is opt-in.
 DEFAULT_MODES = (
     f"{MODE_BF}:{SEGMENTER_FULL_HISTORY}", MODE_BF, MODE_BFD, MODE_BFTRUNCATE,
 )
@@ -357,9 +365,10 @@ _SEGMENTER_TAGS = {SEGMENTER_FULL_HISTORY: "full", SEGMENTER_INCREMENTAL: "inc"}
 #: the cross-version workflow's declared adjustment.
 INCREMENTAL_SINCE = adjustments.INCREMENTAL_SINCE
 
-#: Staging cohort, January 2020: 363 MB to pin (dry run, 2026-11-20), and each
-#: of its 31 days has rows (66,000 to 90,000; partition metadata, same day).
-#: The cohort's name carries its snapshot date; its data is 2020.
+#: The dates on staging-2020 (any other cohort defaults to its window):
+#: January 2020, 363 MB to pin (dry run, 2026-11-20), and each of its 31 days
+#: has rows (66,000 to 90,000; partition metadata, same day). The cohort's
+#: name carries its snapshot date; its data is 2020.
 DEFAULT_START = "2020-01-01"   # inclusive
 DEFAULT_END = "2020-01-31"     # inclusive
 DEFAULT_TAIL_DAYS = 3
@@ -368,9 +377,11 @@ DEFAULT_TAIL_DAYS = 3
 #: table its DAG gives pipe-segment v6.1.1; v5.1.0's read fits them (it keeps
 #: 20 named fields; the datalake has class_b_cs_flag where the 2020 cohort has
 #: shard_date, neither read; dry runs 2026-12-09). Pinned by copy either way.
-#: Its window, June 2026, has 573,712 to about 700,000 messages a day
-#: (partition metadata), so the incremental segmenter finds every day.
-DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+#: Every day of its window has messages (DAY partitions, read 2026-12-10), so
+#: the incremental segmenter finds every day. The default since 2026-12-10,
+#: after a run on it passed (Cloud Build fd41ed7b, 2026-12-09, over June 2026:
+#: nine comparisons IDENTICAL).
+DEFAULT_COHORT = dit_cohorts.STAGING_DATALAKE.name
 COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
     "source_normalized_table": dit_cohorts.ROLE_NORMALIZED_MESSAGES,
 }
@@ -1158,16 +1169,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
     p.add_argument("--start", default=None,
                    help=f"First day of the window, inclusive. Default {DEFAULT_START} on "
-                        f"{DEFAULT_COHORT}, else the cohort's window.")
+                        f"{dit_cohorts.STAGING_2020.name}, else the cohort's window.")
     p.add_argument("--end", default=None,
                    help=f"Last day of the window, inclusive. Default {DEFAULT_END} on "
-                        f"{DEFAULT_COHORT}, else the cohort's window.")
+                        f"{dit_cohorts.STAGING_2020.name}, else the cohort's window.")
     p.add_argument("--tail-days", type=int, default=DEFAULT_TAIL_DAYS,
                    help=f"Days at the end of the window that {MODE_BFD} and "
                         f"{MODE_BFTRUNCATE} run one job each. Default {DEFAULT_TAIL_DAYS}.")
     p.add_argument("--source-normalized-table", default=None,
                    help=f"Normalized AIS messages, pinned by copy over the window. Default: "
                         f"the cohort's ({DEFAULT_COHORT}: "
+                        f"{dit_cohorts.STAGING_DATALAKE.table(dit_cohorts.ROLE_NORMALIZED_MESSAGES)}"
+                        f"; {dit_cohorts.STAGING_2020.name}: "
                         f"{imk.DEFAULT_SRC_NORMALIZED_TABLE}). Must be one "
                         f"table partitioned on `timestamp`: not a view, not date-sharded "
                         f"tables. Every day of the window must have messages.")
@@ -1250,7 +1263,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cohort = dit_cohorts.get(args.cohort)
     dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
     dit_cohorts.fill_dates(
-        args, cohort, default_cohort=DEFAULT_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
+        args, cohort, defaults_cohort=dit_cohorts.STAGING_2020.name,
+        defaults=(DEFAULT_START, DEFAULT_END),
     )
 
     args.variants = parse_variants(args.modes, args.segmenter)

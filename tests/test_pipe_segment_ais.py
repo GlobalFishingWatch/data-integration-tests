@@ -66,10 +66,18 @@ SATELLITE_FLAGS = {
 }
 
 
+#: These tests are written on the 2020 cohort's table and dates, the default
+#: until 2026-12-10, so every parse and main call names it. The default cohort
+#: (the staging datalake) is covered here in test_job_counts_on_the_default_window
+#: and in tests/test_cohorts.py.
+_COHORT_2020 = ["--cohort", "staging-2020"]
+
+
 def _args(*cli: str, window: tuple[str, str] = ("2020-01-01", "2020-01-10")):
     """A parsed namespace over a ten-day window, stamped as ``main`` stamps it."""
     args = mod.parse_args([
-        "--experiment-id", "exp", "--start", window[0], "--end", window[1], *cli,
+        *_COHORT_2020, "--experiment-id", "exp", "--start", window[0], "--end", window[1],
+        *cli,
     ])
     args.run_id, args.commit_sha = "run123", "abc1234"
     return args
@@ -299,11 +307,25 @@ def test_jobs_carry_their_place_in_the_variants_run_order() -> None:
     (("--modes", PR227_MODES), 44),                      # 1 + 4 + 4 + 4 + 31
     (("--modes", ",".join(mod.SELECTABLE_MODES), "--segmenter", f"{FULL},{INC}"), 80),
 ])
-def test_job_counts_on_the_default_window(cli, jobs) -> None:
-    """January 2020, --tail-days 3: what a run submits to Dataflow."""
-    args = mod.parse_args(list(cli))
+def test_job_counts_on_the_2020_window(cli, jobs) -> None:
+    """January 2020 (staging-2020), --tail-days 3: what a run submits to Dataflow."""
+    args = mod.parse_args([*_COHORT_2020, *cli])
 
     assert (args.start, args.end, args.tail_days) == ("2020-01-01", "2020-01-31", 3)
+    assert sum(map(len, mod._plans(args).values())) == jobs
+
+
+@pytest.mark.parametrize(("cli", "jobs"), [
+    ((), 10),                                            # the default: 1 + 1 + 4 + 4
+    (("--modes", "4_daily"), 457),                       # one job per day of the window
+])
+def test_job_counts_on_the_default_window(cli, jobs) -> None:
+    """The staging datalake's window, the default since 2026-12-10: the default
+    modes are still ten jobs; 4_daily is one job per day of 15 months."""
+    args = mod.parse_args(list(cli))
+
+    assert args.cohort == "staging-datalake"
+    assert (args.start, args.end, args.tail_days) == ("2025-05-01", "2026-07-31", 3)
     assert sum(map(len, mod._plans(args).values())) == jobs
 
 
@@ -321,8 +343,9 @@ def test_bad_windows_fail_at_parse_time(cli, message) -> None:
         mod.parse_args(list(cli))
 
 
-def test_the_default_window_is_one_month_of_the_cohorts_data_year() -> None:
-    """The staging cohort's data is 2020; its name carries the snapshot date."""
+def test_the_2020_window_is_one_month_of_the_cohorts_data_year() -> None:
+    """staging-2020's dates (the default until 2026-12-10): the cohort's data
+    is 2020; its name carries the snapshot date."""
     start, end = D(mod.DEFAULT_START), D(mod.DEFAULT_END)
 
     assert (start, end) == (D("2020-01-01"), D("2020-01-31"))
@@ -805,7 +828,7 @@ def _main(*cli: str, **boundaries):
     b = _Boundaries(**boundaries)
     with b.patched():
         try:
-            rc = mod.main(["--experiment-id", "exp", "--start", "2020-01-01",
+            rc = mod.main([*_COHORT_2020, "--experiment-id", "exp", "--start", "2020-01-01",
                            "--end", "2020-01-10", *cli])
         except SystemExit as exc:
             rc = exc

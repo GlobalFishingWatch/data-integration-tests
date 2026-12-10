@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import pytest
 
+from dit import cohorts as dit_cohorts
 from dit import composer, drift
 from dit.workflow import RunContext
 from workflows import composer_drift as runner
@@ -261,7 +262,10 @@ def test_pipe_gaps_tokens_are_the_docker_runners_argv() -> None:
     assert (parsed.value("--start-date"), parsed.value("--end-date")) == (
         "2026-03-07", "2026-03-11",
     )
-    assert parsed.value("--bq-in-messages") == gaps_modes.DEFAULT_SOURCE_MESSAGES
+    # The default cohort's messages (the staging datalake since 2026-12-10), an
+    # accepted difference of the spec.
+    assert parsed.value("--bq-in-messages") == dit_cohorts.STAGING_DATALAKE.table(
+        dit_cohorts.ROLE_RESEARCH_MESSAGES)
     # Production's values, passed explicitly.
     assert parsed.value("--versioned-suffix") == "versioned"
     assert parsed.value("--open-gaps-start-date") == "2012-01-01"
@@ -439,8 +443,9 @@ def test_mode_equivalence_tokens_are_one_job_over_the_runs_dates() -> None:
 
     for parsed in (full, incremental):
         assert parsed.value("--date_range") == "2026-03-01,2026-03-10"
+        # The default cohort's table (the staging datalake since 2026-12-10).
         assert parsed.value("--in_normalized_messages_table") == (
-            segment.DEFAULT_SRC_NORMALIZED_TABLE)
+            dit_cohorts.STAGING_DATALAKE.table(dit_cohorts.ROLE_NORMALIZED_MESSAGES))
         assert parsed.value("--runner") == "dataflow"
         assert not set(segment_drift.SATELLITE_FLAGS) & set(parsed.names())
     # Full history is pipe-segment's own default: no flag selects it.

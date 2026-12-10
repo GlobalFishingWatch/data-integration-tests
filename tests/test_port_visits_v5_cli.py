@@ -21,7 +21,8 @@ from workflows.port_visits import cross_version_ais as xv
 
 
 def _args(*cli: str, runner: str = "dataflow", thinned: str | None = None):
-    argv = ["--runner", runner, *cli]
+    # The expected argvs are the 2020 cohort's (the default until 2026-12-10).
+    argv = ["--cohort", "staging-2020", "--runner", runner, *cli]
     if thinned:
         argv += ["--steps", mod.STEP_VISITS, "--thinned-message-table", thinned]
     args = mod.parse_args(argv)

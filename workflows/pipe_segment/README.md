@@ -108,7 +108,8 @@ Image rules shared by both workflows:
 | Different flags per side | no: both sides get the same flags | yes: declared and ad hoc adjustments |
 | Tables compared | `segments`, `messages_segmented`, `fragments` | up to eight (one per output) |
 | Exit code on a difference | 1 | 0 (differences are information); 1 only if a binding failed |
-| Run so far | yes, five Cloud Build runs (below) | one laptop smoke of `segment`, 2026-06-03, on v5.0.3; never on the overlay images |
+| Run so far | yes, six Cloud Build runs (below), the last on the staging datalake | one laptop smoke of `segment`, 2026-06-03, on v5.0.3; never on the overlay images; its `--dry-run` fails in Cloud Build (§ "Known limits") |
+| Default source | the staging datalake since 2026-12-10 (`--cohort staging-2020` for the 2020 cohort) | the 2020 cohort |
 
 Use `ais.py` to test a change to how `segment` chains days (PR #227 was such a
 change), or to compare two versions on `segment` alone. Use
@@ -125,7 +126,11 @@ Written on 2026-12-09 for pipe-segment PR #257 ("compute all days of
 segment_vessel_daily in a single query", branch
 `PIPELINE-4879-single-query-segment-vessel-daily`, head 9a1ca86), against
 production's release v6.1.1 (81780b9, `origin/main` that day). It works for
-any version with the v6 command line. **It has not run yet.**
+any version with the v6 command line. Run in Cloud Build on the staging input
+(2026-12-09) and on production's input (2026-12-10): 6 of 6 IDENTICAL both
+times (§ "Run history"). It has no `--cohort`: its default input is the
+staging datalake's table, and its own window (2024-12-25 to 2025-01-14) is
+not the cohort's.
 
 ### What it tests
 
@@ -273,32 +278,37 @@ make dit-cloud PROJECTS=/tmp/dit-projects PIPELINE=pipe-segment REQUIRE_CLEAN=1 
     ARGS="--experiment-id pr257 --parallel"
 ```
 
-Until this workflow is merged into DIT's `main`, add
-`DIT_REF=feat/pipe-segment-vessel-daily`. Add `--dry-run` to `ARGS` first to
-see the plan; it creates nothing. The build
+The workflow is on DIT's `main` since 2026-12-09 (7618c66). Add `--dry-run` to
+`ARGS` first to see the plan; it creates nothing. The build
 first builds the PR's image (a nested kaniko build), then runs 54 calls in 7
-variants and 6 comparisons.
+variants and 6 comparisons. Add `--production-input` to read production's
+table instead (pinned by copy too).
 
 **Cost, estimated, not measured.** Default run on the staging datalake: at most
 about 5 GB billed in BigQuery (74 queries and 54 deletes, each reading at most
 the 0.074 GB copy or the small output table, with BigQuery's 10 MB minimum per
 query, plus the checks and `table-check`), so a few US cents; no Dataflow. With
 `--production-input` and the same modes: at most about 250 GB, about 1.6 USD on
-demand; the copy's clustering should lower it. The build itself takes about
-half an hour with `--parallel` (estimated from about 30 s per call).
+demand; the copy's clustering should lower it. Measured build times: about 15
+minutes on the staging input (with the kaniko build), about 12 minutes on
+production's input (§ "Run history").
 
-### Not verified
+### Checked by the runs, and not
 
-- Nothing has run: no call, no pin, no comparison.
-- That `automated-testing@` can read `gfw-int-ais-staging-datalake.segments_v1`
-  (the pin runs as the build's identity), and that it can pull production's
-  image from Cloud Build's nested docker (pipe-gaps' Dataflow workers pulled
-  from that repository in May).
-- That the kaniko build of pipe-segment v6's `prod` stage succeeds.
-- Whether the default window's `LEAD` ties change any result.
-- The handoff's other checks are not built: a range that starts on the table's
-  first day (2012-01-01, empty lookback; possible with `--start`), and the PR's
-  `--dry-run` against an output table that does not exist.
+- Checked (2026-12-09/10): `automated-testing@` reads
+  `gfw-int-ais-staging-datalake.segments_v1` and production's
+  `gfw-int-ais-datalake.segments_v1.segment_identity_daily` (both pinned by copy
+  as the build's identity); production's v6.1.1 image is pulled from Cloud
+  Build's nested docker; the kaniko build of pipe-segment v6's `prod` stage
+  succeeds (build `f031c51d`).
+- **Finding about PR #257** (build `35efe14f`, 2026-12-10, outside the
+  workflow: `pipe-segment segment-vessel-daily --dry-run` with each image, staging
+  input, an output table that does not exist): v6.1.1 succeeds; the PR head
+  fails at the delete with `NotFound` (table not found), so the PR's `--dry-run`
+  needs an existing output table.
+- Not checked separately: whether the default window's `LEAD` ties change any
+  result (the comparisons are exact and IDENTICAL), and a range that starts on
+  the table's first day (2012-01-01, empty lookback; possible with `--start`).
 
 ## No satellite timing offsets in DIT
 
@@ -355,31 +365,41 @@ instead of computing one. Not planned work.
 
 | Source | Used by | Size (estimates from BigQuery dry runs, not billed bytes) | Notes |
 |---|---|---|---|
-| `world-fishing-827.pipe_ais_test_202408290000_internal.normalized_messages` (staging cohort, the default) | both | Estimated: 10.7 MB for one day, 363 MB for January 2020, 3.78 GB for 2020 (dry runs, 2026-11-19/20) | 142 vessels; data is 2020 only, despite the 2024 snapshot date in the name. Partitioned by day on `timestamp`. Each day of January 2020 has 66,000 to 90,000 rows. |
+| `gfw-int-ais-staging-datalake.vessel_transmissions_normalized_v1.messages` (staging datalake; `ais.py`'s default since 2026-12-10) | `ais.py` by default, `identity_match_key.py` with `--cohort staging-datalake` | Estimated: 26.88 GB pinned for the default window, 2025-05-01 to 2026-07-31; 2.59 GB for June 2026 (dry runs, 2026-12-10 and 12-09) | 500 vessels. Partitioned by day on `timestamp`, clustered on `ssvid`. Every day of the window has 275,336 to 781,571 rows. |
+| `world-fishing-827.pipe_ais_test_202408290000_internal.normalized_messages` (2020 staging cohort; `--cohort staging-2020`) | `identity_match_key.py` by default, `ais.py` with `--cohort staging-2020` (its default until 2026-12-10) | Estimated: 10.7 MB for one day, 363 MB for January 2020, 3.78 GB for 2020 (dry runs, 2026-11-19/20) | 142 vessels; data is 2020 only, despite the 2024 snapshot date in the name. Partitioned by day on `timestamp`. Each day of January 2020 has 66,000 to 90,000 rows. |
 | Production's normalized AIS messages (AIS datalake) | `ais.py` run `56af531e`, via `--source-normalized-table` | Estimated: 13.3 GB pinned for the 10 days (dry run, 2026-11-24); measured: 8.2 to 8.6 million messages a day | December 2012, 10 days: 81,357,979 rows in `messages_segmented` per variant. |
 
 `--source-normalized-table` must be one table partitioned on `timestamp`: not a
 view and not date-sharded tables. The incremental segmenter fails on a day
 without messages, so every day of the window must have some.
 
-**The staging datalake (`--cohort staging-datalake`, opt-in since 2026-12-09).**
-Both workflows take it (`dit.cohorts`); an unset `--source-normalized-table`
-then reads `gfw-int-ais-staging-datalake.vessel_transmissions_normalized_v1.messages`,
-the table the staging DAG gives pipe-segment v6.1.1. `ais.py`'s window defaults
-to June 2026; `identity_match_key.py` keeps `--date-range` required.
+**The staging datalake (`--cohort staging-datalake`; `ais.py`'s default since
+2026-12-10).** Both workflows take it (`dit.cohorts`); an unset
+`--source-normalized-table` then reads
+`gfw-int-ais-staging-datalake.vessel_transmissions_normalized_v1.messages`,
+the table the staging DAG gives pipe-segment v6.1.1. `ais.py` defaults to it
+since the owner's decision of 2026-12-10, after its run of 2026-12-09 passed
+(`fd41ed7b`, run history); its window defaults to the cohort's, 2025-05-01 to
+2026-07-31, and `--cohort staging-2020` runs January 2020 of the 2020 cohort as
+before. `identity_match_key.py` keeps the 2020 cohort, and `--date-range`
+required.
 - Schema fit at v5.1.0: `segment` reads `SELECT * EXCEPT (timestamp)` and keeps
   20 named fields (code reading), all present; the datalake has `class_b_cs_flag`
   where the 2020 cohort has `shard_date`, and v5.1.0 reads neither. The read and
   the days-count query dry-run (2026-12-09).
-- Every day from 2012-01-01 to 2026-12-07 has messages; June 2026 has 573,712 to
-  about 700,000 a day, all from kpler (no receiver). Do not let a window reach the
-  current day: the table gets a new day daily.
-- Cost: the copy of June 2026 is 2.59 GB (dry run), about seven times the 2020
-  cohort's January. Both workflows pin by copy, so the table's changes do not
-  reach a run.
-- Why opt-in: no run on it yet. The run that would decide the switch:
-  `ais.py --cohort staging-datalake` with the default modes in Cloud Build
-  (10 Dataflow jobs on the pinned copy).
+- Every day from 2012-01-01 to 2026-12-07 has messages; the default window's 457
+  days have 275,336 to 781,571 each, and June 2026 573,712 to about 700,000, all
+  from kpler (no receiver). Do not let a window reach the current day: the
+  table gets a new day daily.
+- Cost (dry runs): the copy of the default window is 26.88 GB, and a default run
+  reads it four times in full-window jobs, about 135 GB in all. The run of
+  2026-12-09 used June 2026: a 2.59 GB copy, about seven times the 2020 cohort's
+  January. Both workflows pin by copy, so the table's changes do not reach a run.
+- `ais.py` has no run cache, so the switch changes no cache key; it changes what
+  a run without flags reads and over which days. Results from before the switch
+  (January 2020 of the 2020 cohort) are not comparable with the new default's:
+  other vessels, years and lineage.
+- `4_daily` is one job per day: 457 jobs on the default window.
 
 Output tables go to `world-fishing-827.tech_great_expectations` by default
 (`--dest-dataset`). They expire after 30 days (7 when a table of the record is
@@ -389,7 +409,8 @@ days by default.
 ## Run history
 
 All runs of `ais.py`, in Cloud Build, on the overlay images, as the test
-service account. Results checked with `table-check`.
+service account. Results checked with `table-check`. Then the runs of
+`segment_vessel_daily.py` and the attempts of `identity_match_key.py`.
 
 | Date | Build | What ran | Result |
 |---|---|---|---|
@@ -398,9 +419,25 @@ service account. Results checked with `table-check`.
 | 2026-11-24 | `967b1030` | `--direct-runner-max-days 1`: 3 one-day jobs on DirectRunner in the container | IDENTICAL to a Dataflow reference on all three tables |
 | 2026-11-24/25 | `56af531e` | Production input, 2012-12-01 to 2012-12-10, v5.0.3 (`@base`) against v5.1.0: 4 variants, 10 jobs, production machine type, worker cap 4, about 1 h 50 min | `segments` and `fragments` (1,031,761 rows) IDENTICAL. `messages_segmented` reported 2 differences, both on one `msgid` that two vessels share, with the same two rows in both versions: a pairing bug in `table-check` with duplicated keys |
 | 2026-11-25 | `de4e5831` | Compare-only rerun of `56af531e` (`--skip-pipelines`) with `table-check` v0.3.1, which fixed that bug | All 9 comparisons IDENTICAL |
+| 2026-12-09 | `fd41ed7b` | `--cohort staging-datalake`, default modes, pipe-segment v5.1.0 (default overlay image), run `0e45670146e4`, DIT 7618c66; June 2026 (the window then, not today's default); 4 variants, 10 jobs, sequential, about 2 h 30 min. Outputs expire after 30 days. The run that decided the switch of the default (2026-12-10) | 9 of 9 IDENTICAL. Rows per variant: `segments` 14,511, `messages_segmented` 18,572,846, `fragments` 14,511. A 30-day job took about 25 minutes, a one-day job about 8 |
 
-Earlier: one laptop smoke of `identity_match_key.py`'s `segment` step on
-2026-06-03, on v5.0.3.
+`segment_vessel_daily.py` (pipe-segment PR #257 head 9a1ca86 against production's
+v6.1.1, 2024-12-25 to 2025-01-14, `ditbox:py313`, `BEAM_VERSION=2.78.0`,
+`--parallel`, DIT 7618c66; outputs expire after 30 days):
+
+| Date | Build | What ran | Result |
+|---|---|---|---|
+| 2026-12-09 | `b801cf2f` | Staging input (`gfw-int-ais-staging-datalake.segments_v1.segment_identity_daily`, pinned by copy), run `3be16a23757f`; the head's image auto-built in Cloud Build (kaniko build `f031c51d`), production's v6.1.1 image pulled; about 15 minutes | 6 of 6 IDENTICAL against `1_bf@base`, 15,291 rows each, tolerance 0, identity struct fields compared |
+| 2026-12-10 | `0e5b7914` | `--production-input` (`gfw-int-ais-datalake.segments_v1.segment_identity_daily`, pinned by copy), run `52517343fed2`; about 12 minutes | 6 of 6 IDENTICAL, 8,816,151 rows each, tolerance 0 |
+| 2026-12-10 | `35efe14f` | A check outside the workflow: two build steps run `pipe-segment segment-vessel-daily --dry-run` with each image, staging input, an output table that does not exist | v6.1.1 succeeds; the PR head fails at the delete with `NotFound`: its `--dry-run` needs an existing output table (a finding about PR #257) |
+
+`identity_match_key.py`:
+
+| Date | Build | What ran | Result |
+|---|---|---|---|
+| 2026-06-03 | none | laptop smoke of the `segment` step, on v5.0.3 | ran |
+| 2026-12-09 | `c18ffe8f` | `--dry-run --cohort staging-datalake`, bindings `a=v5.1.0` and `b=v5.1.0` (`--allow-same-gpsdio-pin`), DIT 7618c66 | FAILED, not on access: it could not fetch pipe-segment's origin inside the build, treated v5.1.0 (4ddde03) as unreviewed and refused DIT's default overlay image |
+| 2026-12-09 | `e76e42c0` | the same with that overlay image passed for both bindings (`--binding-image`) | FAILED the same way: the image passed is the default image itself, so a binding that seems unreviewed is still refused |
 
 **Durations measured:** a one-day staging job takes about 6 minutes on
 Dataflow (about 2 min starting workers, 1 min of work, 2 min 10 s stopping;
@@ -409,7 +446,8 @@ The production-input run took about 1 h 50 min.
 
 **Costs:** none measured. The figures in `RUN_INSTRUCTIONS.md` are estimates.
 
-**What the runs show.** On the staging cohort and on ten days of production
+**What the runs show.** On the 2020 staging cohort, on June 2026 of the staging
+datalake and on ten days of production
 input, v5.1.0's incremental segmenter writes the same three tables as its full
 history, and v5.1.0 writes the same as v5.0.3 in full history. The array
 columns of `segments` and `fragments` are compared as multisets by
@@ -417,9 +455,19 @@ columns of `segments` and `fragments` are compared as multisets by
 
 ## Known limits and open items
 
-- **`identity_match_key.py` has not run on the overlay images**, and not in
-  Cloud Build at all. Its argv, preflight and refusals are covered by tests
-  with every cloud call mocked.
+- **`identity_match_key.py` has not run on the overlay images.** Its argv,
+  preflight and refusals are covered by tests with every cloud call mocked.
+- **`identity_match_key.py` cannot run in Cloud Build today** (builds
+  `c18ffe8f` and `e76e42c0`, 2026-12-09, `--dry-run`). Inside the build it
+  cannot fetch pipe-segment's origin (the warning "could not fetch origin/main;
+  treating <commit> as unreviewed"), so it treats every binding, even the
+  reviewed tag v5.1.0, as unreviewed, and refuses DIT's default overlay image,
+  also when that image is passed with `--binding-image`. Access was not the
+  problem. Not fixed yet; until it is, the workflow runs from a laptop only,
+  and it keeps the 2020 cohort as its default. (Read from `dit.snapshot`, not
+  tested: `ais.py` passes because the laptop resolves its one commit's review
+  status before the build and hands it over as `DIT_UNREVIEWED`; a binding's
+  ref is judged inside the build.)
 - **No comparison with production's own tables.** A DIT run starts from empty
   tables, applies no satellite offsets, and (in `identity_match_key.py`) sees
   only the run's days in `segment_vessel_daily`'s 30-day window. A

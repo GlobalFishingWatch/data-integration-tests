@@ -6,6 +6,35 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-10: the staging datalake is the default of five workflows; its window is 2025-05-01 to 2026-07-31
+
+Owner decisions of 2026-12-10, after the runs of 2026-12-09 on the datalake passed (below).
+
+#### Changed
+- **Default cohort `staging-datalake`** for `pipe_gaps/mode_equivalence.py`, `pipe_gaps/outage_recovery.py`, `port_visits/ais.py`, `port_visits/cross_version_ais.py` (it follows `ais.py`) and `pipe_segment/ais.py`. A run without flags now reads the AIS staging datalake over its window: pipe-gaps `research_messages` and `segs_activity`; port visits `measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity`; pipe-segment `vessel_transmissions_normalized_v1.messages`.
+- **`--cohort staging-2020` gives each of them the run it had before**: the same tables, dates and cache-key params (tested byte for byte against values computed at origin/main 7618c66).
+- **The datalake's default window is 2025-05-01 to 2026-07-31** (both days included; June 2026 before). It applies to every workflow on `--cohort staging-datalake`, `encounters/ais.py` and `identity_match_key.py` included. `outage_recovery.py`'s stage dates follow it: Stage 1 2025-05-01 to 2026-07-28, a one-day outage on 2026-07-29, the end 2026-07-31. Every table these workflows read has data over the window and pipe-gaps' one-day lookback (partition metadata, 2026-12-10). A default run reads, pins included (dry runs): mode equivalence 33.1 GB, outage recovery 39.3 GB, port visits 31.9 GB, the cross-version copies 39.7 GB plus about 31.9 GB per binding, pipe-segment 134.7 GB. Under 1 USD a run at on-demand prices; a run's Dataflow time on this window is not measured yet.
+- **Cache keys.** A default run's key changed (other sources and dates, and the datalake's versions in the key), so the first default run computes afresh. The full key of a `--cohort staging-2020` run also misses its old rows once, since every workflow file changed and its sha1 is part of the key; its params are unchanged. `pipe_segment/ais.py` has no run cache.
+- **Results from before the switch are not comparable with the new default's**: other vessels (500 against 142), years and lineage; pipe-gaps reads `research_messages` on the datalake, `messages_positions` on the 2020 cohort.
+- **`port_visits/ais.py --source-dataset-stem` now needs `--cohort staging-2020`**: the stem names 2020-cohort datasets, and without the flag it is refused, naming the fix.
+- **`outage_recovery.py --no-pin` now needs `--cohort staging-2020`** (or other frozen sources): it was already refused on the datalake.
+- **`cross_version_ais.py --baseline-production`** now refuses `--cohort staging-2020` instead of `--cohort staging-datalake`; on the default cohort it pins production's three tables only, as before.
+- **`dit.cohorts.fill_dates(..., defaults_cohort=...)`**, renamed from `default_cohort`: the cohort the workflow's own date defaults were chosen for (`staging-2020` for every workflow older than cohorts), which is no longer the default cohort of every workflow. All callers in this repository moved.
+- **Unchanged**: `encounters/ais.py` (its run on the datalake is pending) and `identity_match_key.py` keep `staging-2020`; `encounters/vms.py` (VMS) and the pipe-events workflows have no `--cohort`. Worker caps and machine types are unchanged.
+
+#### Fixed
+- `tests/test_composer_drift_live.py`: the known-drift reasons of the two pipe-segment specs name v6.1.1 (composer PR #3195, 2026-12-05), not v6.1.0.
+
+#### Verified
+- Cloud Build, 2026-12-09, DIT 7618c66, `--cohort staging-datalake`, June 2026 (the window then, not the new default), each output expiring after 30 days:
+  - access checks with `--dry-run`, passed: `outage_recovery.py` (`90183136`) and `cross_version_ais.py` (`c6f37f8f`); `automated-testing@` reads `summarized_positions_v1`, `measures_v1.messages_positions` and `segments_v1.segment_info`; the `pipe_segment/ais.py` run below reads `vessel_transmissions_normalized_v1.messages`;
+  - `pipe_gaps/mode_equivalence.py --runner dataflow --parallel`, pipe-gaps v0.17.1 (`812d79a4`, run `3fc3980cdca7`): 3 of 3 IDENTICAL, 21,704 gaps each;
+  - `port_visits/ais.py --runner dataflow --parallel`, pipe-anchorages v5.0.1 on the default overlay image (`d3904432`, run `f4dfe24ef0dd`): 2 of 2 IDENTICAL, 1,415 visits each;
+  - `pipe_segment/ais.py`, default modes, pipe-segment v5.1.0 (`fd41ed7b`, run `0e45670146e4`): 9 of 9 IDENTICAL (`segments` 14,511; `messages_segmented` 18,572,846; `fragments` 14,511);
+  - `pipe_gaps/outage_recovery.py --synthetic-outage` (`cbaf5f56`, run `76425443eb8e`): recovery against the oracle IDENTICAL, 21,704 gaps.
+- `pipe_segment/segment_vessel_daily.py`, pipe-segment PR #257 head 9a1ca86 against v6.1.1, 2024-12-25 to 2025-01-14, `ditbox:py313`, DIT 7618c66: on the staging input (`b801cf2f`, 2026-12-09, run `3be16a23757f`; the head's image auto-built by kaniko build `f031c51d`, production's image pulled) 6 of 6 IDENTICAL, 15,291 rows each; with `--production-input` (`0e5b7914`, 2026-12-10, run `52517343fed2`) 6 of 6 IDENTICAL, 8,816,151 rows each; tolerance 0 both times. A check outside the workflow (`35efe14f`): the PR's `segment-vessel-daily --dry-run` fails with `NotFound` when the output table does not exist; v6.1.1's does not.
+- `identity_match_key.py --dry-run` in Cloud Build failed twice (`c18ffe8f`, `e76e42c0`), not on access: inside the build it cannot fetch pipe-segment's origin, treats every binding as unreviewed and refuses DIT's default overlay image, also when it is passed with `--binding-image`. A known limit, not fixed here (`workflows/pipe_segment/README.md`).
+
 ### 2026-12-09: pipe-segment's v6 `segment-vessel-daily` step, base against head (PR #257)
 
 #### Added

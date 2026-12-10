@@ -30,12 +30,17 @@ PR184_MODES = (
     "1_bf:full@base,1_bf,1_bf:full-state,1_bf:incremental,2_bfd:incremental,"
     "7_bfdrerun:incremental"
 )
-PR184 = ["--steps", "port_visits", "--thin-once", "--modes", PR184_MODES, *IMAGES]
+#: These tests are written on the 2020 cohort's tables and dates, the default
+#: until 2026-12-10, so every parse and main call names it. The default cohort
+#: (the staging datalake) is covered in tests/test_cohorts.py.
+_COHORT_2020 = ["--cohort", "staging-2020"]
+PR184 = [*_COHORT_2020, "--steps", "port_visits", "--thin-once", "--modes", PR184_MODES,
+         *IMAGES]
 D = date.fromisoformat
 
 
 def _args(*cli: str):
-    args = mod.parse_args(["--experiment-id", "pin01", *cli])
+    args = mod.parse_args([*_COHORT_2020, "--experiment-id", "pin01", *cli])
     args.run_id = "rid01"
     args.commit_sha = "abc1234"
     args.worker_image_tag = mod._worker_image_tag(args.worker_image)
@@ -210,7 +215,7 @@ def test_tags_and_labels() -> None:
 ])
 def test_parse_args_refuses_before_any_cloud_call(cli, message) -> None:
     with pytest.raises(SystemExit, match=message):
-        mod.parse_args(cli)
+        mod.parse_args([*_COHORT_2020, *cli])
 
 
 # --------------------------------------------------------------------------
@@ -238,7 +243,7 @@ def test_3_bftruncate_incremental_is_refused_with_the_reason() -> None:
     rerunning a tail day finds no state of the day before (PR #184 writes a job's
     last day only) and verify_prior_state_hook would refuse the job."""
     with pytest.raises(SystemExit) as exc:
-        mod.parse_args(["--steps", "port_visits", "--thin-once",
+        mod.parse_args([*_COHORT_2020, "--steps", "port_visits", "--thin-once",
                         "--modes", "3_bftruncate:incremental", *IMAGES[:4]])
     message = str(exc.value)
     assert "3_bftruncate:incremental: job 2 [2020-12-29, 2020-12-29] needs the state of " \
@@ -247,10 +252,10 @@ def test_3_bftruncate_incremental_is_refused_with_the_reason() -> None:
     assert message.endswith("pass --modes 1_bf,2_bfd,7_bfdrerun for the incremental rerun test")
     # The hint also comes when --visits incremental meets the default --modes.
     with pytest.raises(SystemExit, match="hint: 3_bftruncate cannot run incrementally"):
-        mod.parse_args(["--steps", "port_visits", "--thin-once", "--visits", "incremental",
-                        *IMAGES[:4]])
+        mod.parse_args([*_COHORT_2020, "--steps", "port_visits", "--thin-once",
+                        "--visits", "incremental", *IMAGES[:4]])
     # 3_bftruncate:full-state recomputes from --start in every job: allowed.
-    mod.parse_args(["--steps", "port_visits", "--thin-once",
+    mod.parse_args([*_COHORT_2020, "--steps", "port_visits", "--thin-once",
                     "--modes", "3_bftruncate:full-state", *IMAGES[:4]])
 
 
@@ -267,7 +272,7 @@ def test_check_state_chain_and_check_chain() -> None:
 def test_plain_variants_keep_their_old_parse_time_checks() -> None:
     """The drift spec parses a one-day window with the default modes; 2_bfd's
     backfill is empty there, which plain variants never checked."""
-    args = mod.parse_args(["--start", "2026-03-05", "--end", "2026-03-05"])
+    args = mod.parse_args([*_COHORT_2020, "--start", "2026-03-05", "--end", "2026-03-05"])
     assert [v.label for v in args.variants] == ["1_bf", "2_bfd", "3_bftruncate"]
 
 
@@ -374,7 +379,8 @@ def test_the_version_rule_waits_for_a_release() -> None:
 
 
 def test_incremental_on_the_default_image_is_refused(tmp_path) -> None:
-    args = mod.parse_args(["--steps", "port_visits", "--thin-once", "--modes", "1_bf:incremental"])
+    args = mod.parse_args([*_COHORT_2020, "--steps", "port_visits", "--thin-once",
+                           "--modes", "1_bf:incremental"])
     with pytest.raises(SystemExit) as exc:
         mod.check_incremental_support(args, str(tmp_path))
     message = str(exc.value)
@@ -383,9 +389,10 @@ def test_incremental_on_the_default_image_is_refused(tmp_path) -> None:
 
 
 def test_incremental_on_the_base_side_is_refused_and_full_is_fine(tmp_path) -> None:
-    ok = mod.parse_args(["--steps", "port_visits", "--thin-once", "--modes", PR184_MODES, *IMAGES])
+    ok = mod.parse_args([*_COHORT_2020, "--steps", "port_visits", "--thin-once",
+                         "--modes", PR184_MODES, *IMAGES])
     mod.check_incremental_support(ok, str(tmp_path))
-    bad = mod.parse_args(["--steps", "port_visits", "--thin-once",
+    bad = mod.parse_args([*_COHORT_2020, "--steps", "port_visits", "--thin-once",
                           "--modes", "1_bf:incremental@base,1_bf", *IMAGES])
     with pytest.raises(SystemExit, match="--base-image"):
         mod.check_incremental_support(bad, str(tmp_path))
@@ -393,7 +400,8 @@ def test_incremental_on_the_base_side_is_refused_and_full_is_fine(tmp_path) -> N
 
 def test_assume_incremental_support_accepts_an_unknown_image(tmp_path, caplog) -> None:
     later = "gcr.io/world-fishing-827/dit/pipe-anchorages:pr184-7654321-temp-dataset-0ba56e19"
-    args = mod.parse_args(["--steps", "port_visits", "--thin-once", "--modes", "1_bf:incremental",
+    args = mod.parse_args([*_COHORT_2020, "--steps", "port_visits", "--thin-once",
+                           "--modes", "1_bf:incremental",
                            "--image-tag", later, "--worker-image", later,
                            "--assume-incremental-support"])
     with caplog.at_level("WARNING", logger=mod.logger.name):
@@ -413,9 +421,9 @@ def test_build_from_source_reads_the_working_trees_command(tmp_path) -> None:
            "--build-from-source", "--runner", "docker"]
     old = _working_tree(tmp_path / "old", "--bq-out-port-visits")
     with pytest.raises(SystemExit, match="declares no --incremental"):
-        mod.check_incremental_support(mod.parse_args(cli), str(old))
+        mod.check_incremental_support(mod.parse_args([*_COHORT_2020, *cli]), str(old))
     new = _working_tree(tmp_path / "new", *mod.INCREMENTAL_FLAGS)
-    mod.check_incremental_support(mod.parse_args(cli), str(new))
+    mod.check_incremental_support(mod.parse_args([*_COHORT_2020, *cli]), str(new))
 
 
 # --------------------------------------------------------------------------
@@ -834,7 +842,7 @@ def _run_main_with_the_real_cache_wrapper(cli: list[str], views: list[str]) -> i
         patch.object(mod.dit_bq, "derived_source_into_experiment", side_effect=derive),
         patch.object(mod.dit_compare, "compare_tables", return_value=0),
     ):
-        return mod.main(cli)
+        return mod.main([*_COHORT_2020, *cli])
 
 
 def test_every_output_of_the_pr_184_run_expires_with_its_record(output_expiry) -> None:

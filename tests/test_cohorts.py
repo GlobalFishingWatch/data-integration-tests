@@ -1,9 +1,13 @@
 """Tests for ``dit.cohorts`` and the ``--cohort`` flag of the workflows that take it.
 
 The cohort records are data read on 2026-12-09; these tests pin their shape and
-the rules the workflows rely on: a run without ``--cohort`` resolves exactly the
-sources, dates and cache keys it did before, and a run with ``--cohort
-staging-datalake`` reads the datalake over its narrow window.
+the rules the workflows rely on. Since 2026-12-10 the staging datalake is the
+default of the pipe-gaps workflows, the port-visits workflows and
+``pipe_segment/ais.py``: a run without ``--cohort`` reads the datalake over its
+window (2025-05-01 to 2026-07-31), and ``--cohort staging-2020`` resolves exactly
+the sources, dates and cache-key params a run without flags did before the
+switch (checked byte for byte against values computed at origin/main 7618c66).
+``encounters/ais.py`` and ``identity_match_key.py`` keep staging-2020.
 """
 from __future__ import annotations
 
@@ -13,7 +17,9 @@ from datetime import date
 
 import pytest
 
+from dit import bq as dit_bq
 from dit import cohorts as c
+from dit.cache import CacheKey, compute_cache_key
 from workflows.encounters import ais as encounters_ais
 from workflows.encounters import vms as encounters_vms
 from workflows.pipe_gaps import mode_equivalence as gaps_modes
@@ -24,7 +30,9 @@ from workflows.port_visits import ais as visits_ais
 from workflows.port_visits import cross_version_ais as visits_xv
 
 DATALAKE = "gfw-int-ais-staging-datalake"
-JUNE = ("2026-06-01", "2026-06-30")
+#: The staging datalake's default window, both days included (owner, 2026-12-10).
+WINDOW = ("2025-05-01", "2026-07-31")
+STAGING_2020 = ["--cohort", "staging-2020"]
 
 
 # --------------------------------------------------------------------------
@@ -51,11 +59,12 @@ def test_staging_2020_is_the_frozen_2020_cohort():
     }
 
 
-def test_staging_datalake_is_not_frozen_and_its_window_is_june_2026():
+def test_staging_datalake_is_not_frozen_and_its_window_is_15_months():
     cohort = c.STAGING_DATALAKE
     assert not cohort.frozen and cohort.vessels == 500
     assert (cohort.first_day, cohort.last_day) == (date(2012, 1, 1), date(2026, 11, 19))
-    assert cohort.window == (date(2026, 6, 1), date(2026, 6, 30))
+    assert cohort.window == (date(2025, 5, 1), date(2026, 7, 31))
+    assert (cohort.window[1] - cohort.window[0]).days + 1 == 457
     assert all(fqn.startswith(DATALAKE + ".") for fqn in cohort.tables.values())
     # No vessel-info or identity tables: pipe-events v4.2.17 cannot use it yet.
     assert not cohort.has(c.ROLE_PRODUCT_VESSEL_INFO_SUMMARY)
@@ -131,22 +140,22 @@ def test_fill_sources_refuses_a_cohort_the_spec_does_not_name():
         c.fill_sources(_ns(m=None), c.STAGING_DATALAKE, {"m": {"staging-2020": "x"}})
 
 
-def test_fill_dates_default_cohort_keeps_the_workflow_defaults():
+def test_fill_dates_on_the_defaults_cohort_keeps_the_workflow_defaults():
     args = _ns(start=None, end=None)
-    c.fill_dates(args, c.STAGING_2020, default_cohort="staging-2020",
+    c.fill_dates(args, c.STAGING_2020, defaults_cohort="staging-2020",
                  defaults=("2020-01-01", "2020-01-31"))
     assert (args.start, args.end) == ("2020-01-01", "2020-01-31")
 
 
 def test_fill_dates_other_cohort_takes_its_window_and_explicit_wins():
     args = _ns(start=None, end=None)
-    c.fill_dates(args, c.STAGING_DATALAKE, default_cohort="staging-2020",
+    c.fill_dates(args, c.STAGING_DATALAKE, defaults_cohort="staging-2020",
                  defaults=("2020-01-01", "2021-01-01"), end_exclusive=True)
-    assert (args.start, args.end) == ("2026-06-01", "2026-07-01")
+    assert (args.start, args.end) == ("2025-05-01", "2026-08-01")
     args = _ns(start="2026-03-01", end=None)
-    c.fill_dates(args, c.STAGING_DATALAKE, default_cohort="staging-2020",
+    c.fill_dates(args, c.STAGING_DATALAKE, defaults_cohort="staging-2020",
                  defaults=("x", "y"))
-    assert (args.start, args.end) == ("2026-03-01", "2026-06-30")
+    assert (args.start, args.end) == ("2026-03-01", "2026-07-31")
 
 
 # --------------------------------------------------------------------------
@@ -209,7 +218,8 @@ def test_a_failed_re_read_never_fails_the_run(monkeypatch, caplog):
 
 
 # --------------------------------------------------------------------------
-# The workflows: no --cohort is the run it was; --cohort staging-datalake
+# The workflows: the default cohort; --cohort staging-2020 is the run a run
+# without flags was before 2026-12-10; --cohort staging-datalake
 # --------------------------------------------------------------------------
 
 def _visits_xv(argv):
@@ -235,7 +245,20 @@ WORKFLOWS = {
     "pipe_segment/ais": (segment_ais.parse_args, ("source_normalized_table",), ("start", "end")),
 }
 
-#: What a run without flags resolved before --cohort existed.
+#: The default cohort of each workflow: the staging datalake since 2026-12-10,
+#: after a passing run on it; encounters/ais.py keeps staging-2020 (its run on
+#: the datalake is pending).
+DEFAULT_COHORTS = {
+    "pipe_gaps/mode_equivalence": "staging-datalake",
+    "pipe_gaps/outage_recovery": "staging-datalake",
+    "port_visits/ais": "staging-datalake",
+    "port_visits/cross_version_ais": "staging-datalake",
+    "encounters/ais": "staging-2020",
+    "pipe_segment/ais": "staging-datalake",
+}
+
+#: What a run without flags resolved before the switch of 2026-12-10 (and
+#: before --cohort existed): what --cohort staging-2020 resolves now.
 BEFORE = {
     "pipe_gaps/mode_equivalence": (
         (gaps_modes.DEFAULT_SOURCE_MESSAGES, gaps_modes.DEFAULT_SOURCE_SEGMENTS),
@@ -254,12 +277,29 @@ BEFORE = {
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
-def test_no_cohort_flag_resolves_what_it_did_before(name):
+def test_staging_2020_resolves_what_a_run_without_flags_did_before(name):
     parse, sources, dates = WORKFLOWS[name]
-    args = parse([])
+    args = parse(STAGING_2020)
     assert args.cohort == "staging-2020"
     assert tuple(getattr(args, s) for s in sources) == BEFORE[name][0]
     assert tuple(str(getattr(args, d)) for d in dates) == BEFORE[name][1]
+
+
+@pytest.mark.parametrize("name", WORKFLOWS)
+def test_no_cohort_flag_reads_the_default_cohort(name):
+    """Switched workflows read the datalake over its window; the others resolve
+    what they did before."""
+    parse, sources, dates = WORKFLOWS[name]
+    args = parse([])
+    assert args.cohort == DEFAULT_COHORTS[name]
+    if args.cohort == "staging-2020":
+        assert tuple(getattr(args, s) for s in sources) == BEFORE[name][0]
+        assert tuple(str(getattr(args, d)) for d in dates) == BEFORE[name][1]
+    else:
+        # The same run as --cohort staging-datalake (the experiment id is random).
+        named = parse(["--cohort", "staging-datalake"])
+        assert {k: v for k, v in vars(args).items() if k != "experiment_id"} == {
+            k: v for k, v in vars(named).items() if k != "experiment_id"}
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
@@ -268,10 +308,10 @@ def test_staging_datalake_reads_the_datalake_over_its_window(name):
     args = parse(["--cohort", "staging-datalake"])
     assert all(getattr(args, s).startswith(DATALAKE + ".") for s in sources)
     start, end = (str(getattr(args, d)) for d in dates)
-    assert start == JUNE[0]
+    assert start == WINDOW[0]
     # mode_equivalence's --end is exclusive; outage_recovery's stages end on
     # the window's last day like the others.
-    assert end == ("2026-07-01" if name == "pipe_gaps/mode_equivalence" else JUNE[1])
+    assert end == ("2026-08-01" if name == "pipe_gaps/mode_equivalence" else WINDOW[1])
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
@@ -298,10 +338,21 @@ def test_the_port_visits_stem_is_refused_with_another_cohort():
                     "--source-dataset-stem", "pipe_ais_test_202408290000"])
 
 
-def test_port_visits_without_cohort_keeps_the_stem():
-    args = visits_ais.parse_args([])
+def test_the_port_visits_stem_needs_staging_2020_now_that_the_datalake_is_the_default():
+    with pytest.raises(SystemExit, match="Pass --cohort staging-2020 with it"):
+        visits_ais.parse_args(["--source-dataset-stem", "pipe_ais_test_202408290000"])
+    with pytest.raises(SystemExit, match="Pass --cohort staging-2020 with it"):
+        _visits_xv(["--source-dataset-stem", "pipe_ais_test_202408290000"])
+    args = visits_ais.parse_args([*STAGING_2020,
+                                  "--source-dataset-stem", "pipe_ais_test_202408290000"])
+    assert visits_ais._messages_table(args) == visits_ais.DEFAULT_SOURCE_MESSAGES_FQN
+
+
+def test_port_visits_on_staging_2020_keeps_the_stem():
+    args = visits_ais.parse_args(STAGING_2020)
     assert args.source_dataset_stem == visits_ais.DEFAULT_SOURCE_DATASET_STEM
     assert visits_ais._messages_table(args) == visits_ais.DEFAULT_SOURCE_MESSAGES_FQN
+    assert visits_ais.parse_args([]).source_dataset_stem is None
 
 
 def test_cross_version_pins_the_datalake_tables():
@@ -313,10 +364,27 @@ def test_cross_version_pins_the_datalake_tables():
     )
 
 
+_BASELINE = ["--baseline-production", "ais-v5-datalake", "--production-date", "2026-12-05"]
+
+
 def test_the_production_baseline_refuses_another_cohort():
+    """The default cohort is the staging datalake since 2026-12-10, so naming
+    the 2020 cohort is now the conflict."""
     with pytest.raises(SystemExit, match="drop --cohort"):
-        _visits_xv(["--cohort", "staging-datalake", "--baseline-production",
-                    "ais-v5-datalake", "--production-date", "2026-12-05"])
+        _visits_xv([*STAGING_2020, *_BASELINE])
+
+
+def test_the_production_baseline_on_the_default_cohort_pins_production_only():
+    """The target defines every input it reads: no datalake table is pinned,
+    whatever the default cohort, and the run is production's shape."""
+    args = _visits_xv(_BASELINE)
+    target = visits_xv.PRODUCTION_TARGETS["ais-v5-datalake"]
+    assert args.cohort == "staging-datalake"
+    assert [s.source_table for s in visits_xv._pin_specs(args)] == [
+        target.thinned_table, target.segment_info_table, target.segs_activity_table,
+    ]
+    assert args.steps == ["port_visits"] and args.modes == ["1_bf"]
+    assert (str(args.start), str(args.end)) == (target.history_start.isoformat(), "2026-12-05")
 
 
 def test_outage_recovery_stage_dates_follow_the_window():
@@ -325,23 +393,39 @@ def test_outage_recovery_stage_dates_follow_the_window():
         gaps_outage.DEFAULT_OUTAGE_START, gaps_outage.DEFAULT_OUTAGE_END,
         gaps_outage.DEFAULT_END,
     )
-    args = gaps_outage.parse_args(["--cohort", "staging-datalake"])
-    assert (args.start, args.backfill_end, args.outage_start, args.outage_end, args.end) == (
-        "2026-06-01", "2026-06-27", "2026-06-28", "2026-06-28", "2026-06-30")
+    for argv in ([], ["--cohort", "staging-datalake"]):
+        args = gaps_outage.parse_args(argv)
+        assert (args.start, args.backfill_end, args.outage_start, args.outage_end,
+                args.end) == (
+            "2025-05-01", "2026-07-28", "2026-07-29", "2026-07-29", "2026-07-31")
+
+
+def test_outage_recovery_messages_copy_covers_the_window_and_the_lookback():
+    """The copy of the default run: research_messages from the day before the
+    window (pipe-gaps' one-day lookback) to its last day."""
+    args = gaps_outage.parse_args([])
+    messages, segments = gaps_outage._pin_specs(args)
+    assert messages.source_table == c.STAGING_DATALAKE.table(c.ROLE_RESEARCH_MESSAGES)
+    assert (messages.window.start, messages.window.end) == (date(2025, 4, 30), date(2026, 8, 1))
+    assert segments.source_table == c.STAGING_DATALAKE.table(c.ROLE_SEGS_ACTIVITY)
+    assert segments.window is None
 
 
 def test_outage_recovery_refuses_no_pin_on_a_cohort_that_changes():
     with pytest.raises(SystemExit):
         gaps_outage.parse_args(["--cohort", "staging-datalake", "--no-pin"])
-    assert gaps_outage.parse_args(["--no-pin"]).no_pin
+    # The default cohort changes too, since 2026-12-10.
+    with pytest.raises(SystemExit):
+        gaps_outage.parse_args(["--no-pin"])
+    assert gaps_outage.parse_args([*STAGING_2020, "--no-pin"]).no_pin
 
 
-def test_outage_recovery_refuses_no_pin_on_datalake_sources_under_the_default_cohort(capsys):
+def test_outage_recovery_refuses_no_pin_on_datalake_sources_under_staging_2020(capsys):
     """The check is on the sources, not on --cohort: datalake tables passed by
     flag under staging-2020 must not be read live without a version either."""
     with pytest.raises(SystemExit):
         gaps_outage.parse_args([
-            "--no-pin",
+            *STAGING_2020, "--no-pin",
             "--source-messages", c.STAGING_DATALAKE.table(c.ROLE_RESEARCH_MESSAGES),
             "--source-segments", c.STAGING_DATALAKE.table(c.ROLE_SEGS_ACTIVITY),
         ])
@@ -350,7 +434,8 @@ def test_outage_recovery_refuses_no_pin_on_datalake_sources_under_the_default_co
     assert c.STAGING_DATALAKE.table(c.ROLE_RESEARCH_MESSAGES) in err
     # One changing source is enough.
     with pytest.raises(SystemExit):
-        gaps_outage.parse_args(["--no-pin", "--source-messages", "prod.ds.messages"])
+        gaps_outage.parse_args([*STAGING_2020, "--no-pin", "--source-messages",
+                                "prod.ds.messages"])
     # A frozen cohort's tables may go unpinned, whatever --cohort says.
     args = gaps_outage.parse_args([
         "--cohort", "staging-datalake", "--no-pin",
@@ -457,7 +542,7 @@ def test_encounters_vms_has_no_cohort():
 # --------------------------------------------------------------------------
 
 def test_gaps_cache_key_is_unchanged_without_source_versions():
-    args = gaps_modes.parse_args([])
+    args = gaps_modes.parse_args(STAGING_2020)
     assert "source_versions" not in gaps_modes.canonical_params_dict(args, gaps_modes.MODE_BF)
     args.source_versions = None
     assert "source_versions" not in gaps_modes.canonical_params_dict(args, gaps_modes.MODE_BF)
@@ -484,7 +569,128 @@ def test_port_visits_live_sources_follow_the_steps():
                                        "--steps", "thin_port_messages"])
     assert visits_ais._live_sources(thin_only) == [f"{DATALAKE}.measures_v1.messages_positions"]
     # The 2020 cohort is frozen: nothing to record, keys unchanged.
-    assert c.source_versions(visits_ais._live_sources(visits_ais.parse_args([]))) is None
+    assert c.source_versions(
+        visits_ais._live_sources(visits_ais.parse_args(STAGING_2020))) is None
+    # The default cohort is the datalake since 2026-12-10: its versions are read.
+    assert c.source_versions(visits_ais._live_sources(visits_ais.parse_args([])))
+
+
+# --------------------------------------------------------------------------
+# --cohort staging-2020 gives the cache keys a run without flags had before
+# the switch of 2026-12-10, byte for byte
+# --------------------------------------------------------------------------
+
+_S2020 = "world-fishing-827.pipe_ais_test_202408290000"
+_GE = "world-fishing-827.tech_great_expectations"
+
+#: ``compute_cache_key`` of each mode's params for a run without flags at
+#: origin/main 7618c66, before the switch, with pipeline_commit ``abc1234``,
+#: worker_image_digest ``img@sha256:00`` and workflow_file_sha1 ``fixed``.
+#: The workflow file's sha1 is held fixed here: any edit of a workflow file
+#: changes it (by design, ``dit.cache``), so a 2020 run's full key misses its
+#: old rows once. Its params, and so its key under the same sha1, are unchanged.
+GOLDEN_KEYS = {
+    "pipe_gaps/mode_equivalence": {
+        "1_bf": "aca65b1bbc95cfad4ad6c177addc42e3c0671f43c5d9f0dba9465d9dabd44c1b",
+        "2_bfd": "75ed652c518130c3b5c020aa89f592e9b6526cd414def8f6c6faad84a3c270d1",
+        "3_bftruncate": "5ad5caf0a742fd291f81147c5d191e97467f5c47df4d8b460cb352e8f60d6557",
+    },
+    "pipe_gaps/outage_recovery": {
+        "5_outage_recovery": "2da7ba77bcdc946364faaa7f80d313d64b85a9bc793db371dac686c7547433e8",
+        "5_outage_oracle": "4b1270a2a84cf0d9b1590bcff0d573b3a8d69a78ea2c93b4af2fc4298f1c8be7",
+    },
+    "port_visits/ais": {
+        "1_bf": "fc68e7b1339a7a8e154b82c3ed5c9d04c4d04e6d67bd2fa456e08aa6f30a419f",
+        "2_bfd": "0667b4995419fd62bff2f9025e46d5e87378d6d0c21b2c0b1228cd1e5ae92b42",
+        "3_bftruncate": "c9afbe1ad1c0d970fa9083cc31dbead30648bf22fe531ea68be184886c39438b",
+    },
+}
+
+
+def _golden_key(params) -> str:
+    return compute_cache_key(CacheKey(
+        pipeline_commit="abc1234", worker_image_digest="img@sha256:00",
+        workflow_file_sha1="fixed", params=params,
+    ))
+
+
+def test_staging_2020_gives_mode_equivalence_its_old_keys():
+    args = gaps_modes.parse_args([*STAGING_2020, "--experiment-id", "golden"])
+    # main() reads the versions; on a frozen cohort there are none.
+    args.source_versions = c.source_versions([args.source_messages, args.source_segments])
+    assert args.source_versions is None
+    assert gaps_modes.canonical_params_dict(args, gaps_modes.MODE_BF) == {
+        "end": "2021-01-01", "filter_good_seg": True, "min_gap_length": 1.0,
+        "mode": "1_bf", "n_hours_before": 12, "skip_open_gaps": False,
+        "source_messages": f"{_S2020}_internal.messages_positions",
+        "source_segments": f"{_S2020}_published.segs_activity",
+        "ssvids": [], "start": "2020-01-01", "window_period_d": 2,
+    }
+    assert {
+        m: _golden_key(gaps_modes.canonical_params_dict(args, m))
+        for m in gaps_modes.SELECTABLE_MODES
+    } == GOLDEN_KEYS["pipe_gaps/mode_equivalence"]
+
+
+def test_staging_2020_gives_outage_recovery_its_old_keys():
+    args = gaps_outage.parse_args([*STAGING_2020, "--experiment-id", "golden"])
+    stamp = dit_bq.parse_pin_stamp("20261210t000000z")
+    args.pinned_messages, args.pinned_segments = (
+        dit_bq.pinned_source_fqn(s.source_table, experiment_id="golden",
+                                 role=gaps_outage.PIN_ROLE, pinned_at=stamp,
+                                 window=s.window, project=gaps_outage.PROJECT)
+        for s in gaps_outage._pin_specs(args)
+    )
+    assert args.pinned_messages == (
+        f"{_GE}.dit_exp_golden_outage_messages_positions_20191231_20210101_20261210t000000z")
+    assert {
+        m: _golden_key(gaps_outage.canonical_params_dict(args, m))
+        for m in (gaps_outage.MODE_OUTAGE_RECOVERY, gaps_outage.MODE_OUTAGE_ORACLE)
+    } == GOLDEN_KEYS["pipe_gaps/outage_recovery"]
+
+
+def test_staging_2020_gives_port_visits_its_old_keys():
+    args = visits_ais.parse_args([*STAGING_2020, "--experiment-id", "golden"])
+    args.submitter_image_digest = "sub@sha256:00"
+    args.source_versions = c.source_versions(visits_ais._live_sources(args))
+    assert args.source_versions is None
+    assert visits_ais.canonical_params_dict(args, "1_bf") == {
+        "end": "2020-12-31", "mode": "1_bf",
+        "named_anchorages": "global-fishing-watch.anchorages.named_anchorages_v20260302",
+        "source_messages_fqn": f"{_S2020}_internal.messages_positions",
+        "source_segment_info_fqn": f"{_S2020}_published.segment_info",
+        "source_segs_activity_fqn": f"{_S2020}_published.segs_activity",
+        "start": "2020-01-01", "submitter_image_digest": "sub@sha256:00",
+        "thinned_message_table": None,
+    }
+    assert {
+        m: _golden_key(visits_ais.canonical_params_dict(args, m))
+        for m in ("1_bf", "2_bfd", "3_bftruncate")
+    } == GOLDEN_KEYS["port_visits/ais"]
+
+
+def test_the_default_run_has_new_keys():
+    """A run without flags reads other sources over other dates now, and the
+    datalake's versions are in its key: no row of a 2020 run can be its hit."""
+    args = gaps_modes.parse_args(["--experiment-id", "golden"])
+    args.source_versions = c.source_versions([args.source_messages, args.source_segments])
+    params = gaps_modes.canonical_params_dict(args, gaps_modes.MODE_BF)
+    assert (params["start"], params["end"]) == ("2025-05-01", "2026-08-01")
+    assert set(params["source_versions"]) == {args.source_messages, args.source_segments}
+    assert _golden_key(params) != GOLDEN_KEYS["pipe_gaps/mode_equivalence"]["1_bf"]
+
+
+def test_staging_2020_gives_cross_version_and_pipe_segment_their_old_inputs():
+    xv = _visits_xv(STAGING_2020)
+    assert [s.source_table for s in visits_xv._pin_specs(xv)] == [
+        f"{_S2020}_internal.messages_positions", f"{_S2020}_published.segment_info",
+        f"{_S2020}_published.segs_activity",
+    ]
+    assert (xv.start, xv.end) == (date(2020, 1, 1), date(2020, 12, 31))
+    seg = segment_ais.parse_args(STAGING_2020)
+    assert seg.source_normalized_table == imk.DEFAULT_SRC_NORMALIZED_TABLE
+    assert sum(map(len, segment_ais._plans(seg).values())) == 10
+    assert (seg.start, seg.end) == ("2020-01-01", "2020-01-31")
 
 
 @pytest.mark.parametrize("parse", [

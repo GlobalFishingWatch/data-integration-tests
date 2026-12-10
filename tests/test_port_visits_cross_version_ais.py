@@ -145,8 +145,14 @@ def test_7_bfdrerun_is_refused_with_the_reason() -> None:
                         "--modes", "1_bf,7_bfdrerun"])
 
 
-def test_dates_default_to_ais_defaults_and_are_not_forwarded_as_extras() -> None:
+def test_dates_default_to_the_cohorts_window_and_are_not_forwarded_as_extras() -> None:
+    """ais.py's rule: the default cohort's window (the staging datalake's since
+    2026-12-10), and ais.py's 2020 dates on staging-2020."""
     args, extras = mod.parse_args(["--experiment-id", "e", "--binding", "before=main"])
+    assert (args.start, args.end) == (date(2025, 5, 1), date(2026, 7, 31))
+    assert extras == []
+    args, extras = mod.parse_args(["--experiment-id", "e", "--binding", "before=main",
+                                   "--cohort", "staging-2020"])
     assert args.start == date.fromisoformat(mod.AIS_DEFAULT_START)
     assert args.end == date.fromisoformat(mod.AIS_DEFAULT_END)
     assert extras == []
