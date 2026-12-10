@@ -23,6 +23,10 @@ import pytest
 
 from workflows.encounters import ais as mod
 
+#: The tests written on 2020 dates name the 2020 cohort, the default until
+#: 2026-12-10, so they keep reading the tables they were written for.
+COHORT_2020 = ["--cohort", "staging-2020"]
+
 
 def _args(**overrides: Any) -> argparse.Namespace:
     base = dict(
@@ -363,23 +367,34 @@ def test_compare_all_three_modes_gives_three_pairs_per_table() -> None:
 
 def test_defaults_are_staging_not_prod() -> None:
     """Staging-by-default working agreement: no source default may resolve to a
-    prod cohort. spatial_measures is the documented exception -- a static
-    read-only prod reference table, as pipe-events also uses."""
+    prod table. The default is the staging datalake since 2026-12-10; the 2020
+    cohort with --cohort staging-2020. spatial_measures is the documented
+    exception -- a static read-only prod reference table, as pipe-events also
+    uses -- whatever the cohort."""
     args = mod.parse_args([])
-    assert "pipe_ais_test_202408290000" in args.source_messages_fqn
-    assert "pipe_ais_test_202408290000" in args.source_segment_info_fqn
-    assert "pipe_ais_test_202408290000" in args.source_segs_activity_fqn
-    assert "pipe_ais_v3" not in args.source_messages_fqn
+    assert args.cohort == "staging-datalake"
+    for fqn in (args.source_messages_fqn, args.source_segment_info_fqn,
+                args.source_segs_activity_fqn):
+        assert fqn.startswith("gfw-int-ais-staging-datalake.")
     assert "pipe_static" in args.spatial_measures_fqn
+
+    old = mod.parse_args(COHORT_2020)
+    assert "pipe_ais_test_202408290000" in old.source_messages_fqn
+    assert "pipe_ais_test_202408290000" in old.source_segment_info_fqn
+    assert "pipe_ais_test_202408290000" in old.source_segs_activity_fqn
+    assert "pipe_ais_v3" not in old.source_messages_fqn
+    assert old.spatial_measures_fqn == args.spatial_measures_fqn
 
 
 def test_default_dates_sit_in_the_cohorts_actual_data_window() -> None:
-    """The cohort NAME carries the 2024 snapshot date; the DATA inside is 2020.
-    Reading the name as a year is how a workflow ends up running cleanly
-    against zero rows (see CLAUDE.md)."""
+    """The default is the staging datalake's window, both days included. On
+    staging-2020: the cohort NAME carries the 2024 snapshot date; the DATA
+    inside is 2020. Reading the name as a year is how a workflow ends up running
+    cleanly against zero rows (see CLAUDE.md)."""
     args = mod.parse_args([])
-    assert args.start.startswith("2020-")
-    assert args.end.startswith("2020-")
+    assert (args.start, args.end) == ("2025-05-01", "2026-07-31")
+    old = mod.parse_args(COHORT_2020)
+    assert (old.start, old.end) == ("2020-01-01", "2020-12-31")
 
 
 def test_default_tuning_matches_prod() -> None:
@@ -400,16 +415,17 @@ def test_modes_rejects_unknown() -> None:
 
 def test_main_rejects_inverted_date_range() -> None:
     with pytest.raises(SystemExit):
-        mod.main(["--start", "2020-02-01", "--end", "2020-01-01"])
+        mod.main([*COHORT_2020, "--start", "2020-02-01", "--end", "2020-01-01"])
 
 
 def test_main_rejects_tail_days_exceeding_the_window() -> None:
     """tail_days larger than the window would walk the daily tail back before
     --start, producing slices outside the range the oracle covers."""
     with pytest.raises(SystemExit):
-        mod.main(["--start", "2020-01-01", "--end", "2020-01-03", "--tail-days", "10"])
+        mod.main([*COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-03",
+                  "--tail-days", "10"])
 
 
 def test_main_rejects_negative_tail_days() -> None:
     with pytest.raises(SystemExit):
-        mod.main(["--tail-days", "-1"])
+        mod.main([*COHORT_2020, "--tail-days", "-1"])

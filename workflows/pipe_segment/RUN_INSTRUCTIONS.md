@@ -104,9 +104,22 @@ when selected, else `1_bf:full-history`.
 | `2_bfd:incremental` | 4 | backfill, then daily: the shape the DAG runs every day |
 | `3_bftruncate:incremental` | 4 | three days rerun on top of a full backfill |
 
-Ten jobs, 363 MB pinned. `--compare reference` (the default) compares each
-variant with the reference on the three tables: 9 comparisons.
-`--compare all-pairs` compares every pair: 18.
+Ten jobs; a 26.9 GB copy on the default window (363 MB on staging-2020's
+January). `--compare reference` (the default) compares each variant with the
+reference on the three tables: 9 comparisons. `--compare all-pairs` compares
+every pair: 18.
+
+**Variants run side by side** (the default since 2026-12-10; owner decision).
+Each variant gets a thread, and the variants' jobs run at the same time; the
+jobs of one variant still run in order, since each job continues the
+segments its predecessor wrote, and no two variants share a table.
+`--no-parallel` runs the variants one after the other (`--parallel` still
+names the default). Why: on the default window the default run is estimated
+at about 5.4 hours side by side and about 21 one after the other, close to
+Cloud Build's 24-hour limit. The cost: up to one Dataflow job per variant at
+once, each capped at `--max-num-workers` (4 by default), so up to 16 workers
+at once for the default run instead of 4. When one variant fails, the others
+run to completion before the error is raised, and nothing is compared.
 
 ## A2. What the workflow guarantees and refuses
 
@@ -170,8 +183,8 @@ jobs on Dataflow.
   with a reference on Dataflow. Build `967b1030`: IDENTICAL.
 - `--dry-run` says which runner each job uses.
 - Refused with `--runner docker`, where it would change nothing.
-- Not tested: memory on the build machine when `--parallel` runs many local
-  jobs at once.
+- Not tested: memory on the build machine when the variants, side by side
+  (the default since 2026-12-10), run many local jobs at once.
 - The choice per job is made by the shared helper
   `dit.workflow.runner_for_days`.
 
@@ -203,17 +216,22 @@ dit run "$DIT/workflows/pipe_segment/ais.py" --experiment-id seg-smoke \
 
 **The default run**: 10 Dataflow jobs, 9 comparisons. Since 2026-12-10 on the
 staging datalake over 2025-05-01 to 2026-07-31 (a 26.9 GB copy, about 135 GB
-read in all; not run on that window yet). Pass `--parallel`: by a rough
-estimate the jobs take about 5.4 hours with it and about 21 without, close to
-Cloud Build's 24-hour timeout (README § "Sources and sizes"; the plan log warns). It ran as `2e57a93b` on January 2020
-of the 2020 cohort (now `--cohort staging-2020`), and as `fd41ed7b` on June 2026
-of the datalake.
+read in all; not run on that window yet), with the four variants side by side:
+by a rough estimate the jobs take about 5.4 hours so, up to 16 Dataflow
+workers at once, and about 21 hours with `--no-parallel`, close to Cloud
+Build's 24-hour timeout (README § "Sources and sizes"; the plan log states the
+estimate and the workers, and warns). It ran as `2e57a93b` on January 2020 of
+the 2020 cohort (now `--cohort staging-2020`), and as `fd41ed7b` on June 2026
+of the datalake, one variant after the other.
 
 ```bash
 make dit-cloud PIPELINE=pipe-segment REF=v5.1.0 \
     WORKFLOW=workflows/pipe_segment/ais.py \
-    ARGS="--experiment-id seg-default --parallel"
+    ARGS="--experiment-id seg-default"
 ```
+
+The commands below run their variants side by side too; add `--no-parallel`
+to run them one after the other.
 
 **The pipe-segment PR #227 test, with v5.0.3 as the base** (ran as
 `4bb84ec0`): does v5.1.0's incremental segmenter equal full history, and does
@@ -235,8 +253,7 @@ make dit-cloud PIPELINE=pipe-segment REF=v5.1.0 \
     WORKFLOW=workflows/pipe_segment/ais.py \
     ARGS="--experiment-id pr227 --cohort staging-2020 \
           --modes 1_bf:full-history@base,1_bf:full-history,2_bfd:full-history,2_bfd:incremental,3_bftruncate:incremental,4_daily:incremental \
-          --base-image gcr.io/world-fishing-827/dit/pipe-segment:v5.0.3-f4d39fe-temp-dataset-82b7f0a8 \
-          --parallel"
+          --base-image gcr.io/world-fishing-827/dit/pipe-segment:v5.0.3-f4d39fe-temp-dataset-82b7f0a8"
 ```
 
 Without the `@base` entry and `--base-image` it is the v5.1.0-only test: 44
@@ -255,8 +272,7 @@ make dit-cloud PIPELINE=pipe-segment REF=v5.1.0 \
           --source-normalized-table <production normalized messages table> \
           --start 2012-12-01 --end 2012-12-10 \
           --modes 1_bf:full-history@base,1_bf:full-history,2_bfd:incremental,3_bftruncate:incremental \
-          --base-image gcr.io/world-fishing-827/dit/pipe-segment:v5.0.3-f4d39fe-temp-dataset-82b7f0a8 \
-          --parallel"
+          --base-image gcr.io/world-fishing-827/dit/pipe-segment:v5.0.3-f4d39fe-temp-dataset-82b7f0a8"
 ```
 
 Dry-run first to see the pin size against `--pin-max-gb`.

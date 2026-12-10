@@ -22,6 +22,16 @@ pipe-segment's two segmenters each job runs. One (mode, segmenter) pair is a
 *variant*: it has its own three output tables and its jobs run one after the
 other.
 
+Since 2026-12-10 the variants run side by side by default, one thread each
+(``--no-parallel`` runs them one after the other). Only the variants: the jobs
+of one variant still run in order, as the segmenter's state from day to day
+requires, and no two variants share a table. By the rough estimate below
+(``estimate_plan_hours``), the default run on the default window takes about
+5.4 hours side by side and about 21 one after the other, close to Cloud
+Build's 24-hour limit. The cost: up to one Dataflow job per variant at once,
+each up to ``--max-num-workers`` workers, so up to (variants x cap) workers at
+once, 16 for the default run.
+
 Modes (``--modes``):
 
 * ``1_bf``: one job over ``[start, end]``. The reference shape.
@@ -211,7 +221,8 @@ Sources, images, cache
   reference on Dataflow. Ran inside Cloud Build on 2026-11-24 (build
   967b1030): three one-day jobs on DirectRunner, about 1.5 minutes each,
   identical to a Dataflow reference on all three tables. Not tested: memory
-  on the build machine when ``--parallel`` runs many such jobs at once.
+  on the build machine when the variants, side by side (the default), run
+  many such jobs at once.
 * **No run cache.** A variant writes three comparison tables and the cache
   hands back one, so every run recomputes what it selects.
 
@@ -222,8 +233,10 @@ Dates: ``--start`` and ``--end`` are inclusive, like pipe-segment's
 ``--date_range``.
 
 Example (the default: full history in one job against three incremental
-shapes, on the staging datalake over 2025-05-01 to 2026-07-31, 10 jobs; the
-default cohort until 2026-12-10 was staging-2020, January 2020)::
+shapes, on the staging datalake over 2025-05-01 to 2026-07-31, 10 jobs, the
+four variants side by side; the default cohort until 2026-12-10 was
+staging-2020, January 2020, and the variants ran one after the other unless
+``--parallel`` was given)::
 
     dit run workflows/pipe_segment/ais.py --experiment-id segment-modes
 
@@ -388,9 +401,17 @@ COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
 
 #: Dataflow autoscaling ceiling per job, sized for the staging cohort (142
 #: vessels, about 75,000 messages a day). The AIS DAG caps its segment task
-#: at 50 (``identity_match_key.STEP_MAX_NUM_WORKERS``); with ``--parallel``
-#: several variants submit at once, each up to this cap.
+#: at 50 (``identity_match_key.STEP_MAX_NUM_WORKERS``). The variants run side
+#: by side by default (since 2026-12-10), each with one job at a time up to
+#: this cap: 16 workers at once for the default run's four variants.
 DEFAULT_MAX_NUM_WORKERS = 4
+
+#: Whether the variants run side by side (``--parallel``, the default since
+#: 2026-12-10) or one after the other (``--no-parallel``). On the staging
+#: datalake's default window the default run takes about 5.4 hours side by side
+#: and about 21 one after the other (``estimate_plan_hours``), close to Cloud
+#: Build's 24-hour limit. The jobs of one variant always run in order.
+DEFAULT_PARALLEL = True
 
 #: Worker sizing, mirroring production's segment task (owner rule,
 #: 2026-10-23); shared with ``identity_match_key.py``.
@@ -633,9 +654,10 @@ def estimate_job_minutes(runner: str, days: int) -> float:
 def estimate_plan_hours(
     args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]],
 ) -> float:
-    """Rough hours of the run's jobs: a variant's jobs run one after the other;
-    the variants too, unless ``--parallel`` (then the longest variant counts).
-    Comparisons and the pin are left out. Pure."""
+    """Rough hours of the run's jobs: a variant's jobs run one after the other.
+    The variants run side by side by default (then the longest variant counts),
+    one after the other with ``--no-parallel`` (then they add up). Comparisons
+    and the pin are left out. Pure."""
     per_variant = [
         sum(estimate_job_minutes(job_runner(args, job), job.days) for job in jobs) / 60
         for jobs in plans.values()
@@ -643,6 +665,27 @@ def estimate_plan_hours(
     if not per_variant:
         return 0.0
     return max(per_variant) if args.parallel else sum(per_variant)
+
+
+def describe_concurrency(args: argparse.Namespace) -> str:
+    """How the variants run, as the plan's log and warnings name it. Pure."""
+    if args.parallel:
+        return "with the variants side by side (the default)"
+    return "with the variants one after the other (--no-parallel)"
+
+
+def peak_dataflow_workers(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]]) -> int:
+    """The most Dataflow workers the run's jobs may hold at once: the worker cap
+    times the variants with a Dataflow job, when the variants run side by side;
+    the cap alone when they run one after the other. A variant whose jobs all
+    run on DirectRunner holds none. Pure."""
+    on_dataflow = sum(
+        any(job_runner(args, job) == dit_workflow.RUNNER_DATAFLOW for job in jobs)
+        for jobs in plans.values()
+    )
+    if not on_dataflow:
+        return 0
+    return args.max_num_workers * (on_dataflow if args.parallel else 1)
 
 
 def plan_warnings(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]]) -> list[str]:
@@ -660,16 +703,15 @@ def plan_warnings(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]
     ]
     hours = estimate_plan_hours(args, plans)
     if hours >= CLOUD_BUILD_TIMEOUT_HOURS * TIMEOUT_WARNING_SHARE:
-        how = "with --parallel" if args.parallel else "with the variants one after the other"
         fixes = (
             "narrow the window with --start/--end, or select fewer variants with --modes"
             if args.parallel else
-            "pass --parallel, narrow the window with --start/--end, or select fewer "
+            "drop --no-parallel, narrow the window with --start/--end, or select fewer "
             "variants with --modes"
         )
         warnings.append(
-            f"the plan's rough duration, about {hours:.0f} h {how}, could approach Cloud "
-            f"Build's {CLOUD_BUILD_TIMEOUT_HOURS} h timeout: {fixes}"
+            f"the plan's rough duration, about {hours:.0f} h {describe_concurrency(args)}, "
+            f"could approach Cloud Build's {CLOUD_BUILD_TIMEOUT_HOURS} h timeout: {fixes}"
         )
     return warnings
 
@@ -1325,11 +1367,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                    help="Skip the jobs; only compare the tables of --suffix (required).")
     p.add_argument("--skip-comparisons", action="store_true",
                    help="Skip the comparison phase; only run the jobs.")
-    p.add_argument("--parallel", action="store_true",
-                   help="Run the variants in parallel threads. The jobs of one variant "
-                        "always run one after the other. When one variant fails, the "
-                        "others' jobs still run to completion before the error is raised, "
-                        "and nothing is compared.")
+    p.add_argument("--parallel", action=argparse.BooleanOptionalAction,
+                   default=DEFAULT_PARALLEL,
+                   help="Run the variants side by side, one thread each (the default since "
+                        "2026-12-10); --no-parallel runs them one after the other. The jobs "
+                        "of one variant always run one after the other. Side by side, up to "
+                        "one Dataflow job per variant runs at once, each up to "
+                        "--max-num-workers workers. When one variant fails, the others' jobs "
+                        "still run to completion before the error is raised, and nothing is "
+                        "compared. On the default window the default run takes about 5.4 h "
+                        "side by side and about 21 h one after the other (a rough estimate).")
     p.add_argument("--dry-run", action="store_true",
                    help="Report the pin estimate (a BigQuery dry run, checked against "
                         "--pin-max-gb), the planned jobs and the comparisons, and stop. "
@@ -1411,8 +1458,13 @@ def log_plan(args: argparse.Namespace, suffix: str) -> None:
     logger.info(
         "rough duration of the jobs: about %.1f h %s (an estimate from the June 2026 "
         "datalake run, linear in days; ESTIMATE_* in workflows/pipe_segment/ais.py)",
-        estimate_plan_hours(args, plans),
-        "with --parallel" if args.parallel else "with the variants one after the other",
+        estimate_plan_hours(args, plans), describe_concurrency(args),
+    )
+    logger.info(
+        "Dataflow workers at once: up to %d (%s, each job capped at %d)",
+        peak_dataflow_workers(args, plans),
+        "one job per variant side by side" if args.parallel else "one job at a time",
+        args.max_num_workers,
     )
     for warning in plan_warnings(args, plans):
         logger.warning("plan size: %s", warning)

@@ -31,6 +31,9 @@ from .test_encounters_ais import _args as _base_args
 
 REPO = Path(__file__).resolve().parents[1]
 OTHER_COMMIT = "1345cfa"
+#: The tests written on 2020 dates name the 2020 cohort, the default until
+#: 2026-12-10, so they keep reading the tables they were written for.
+_COHORT_2020 = ["--cohort", "staging-2020"]
 
 
 def _args(**overrides: Any) -> argparse.Namespace:
@@ -89,7 +92,7 @@ def test_the_overlay_tag_given_as_a_flag_runs_as_the_digest() -> None:
         seen.update(kwargs)
         raise RuntimeError("stop")
 
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10",
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10",
                            "--image-tag", mod.DEFAULT_OVERLAY_TAG,
                            "--worker-image", mod.DEFAULT_OVERLAY_TAG])
     with patch.object(mod, "resolve_run_context", side_effect=fake_resolve), \
@@ -111,7 +114,7 @@ def test_run_logs_the_images_that_ran(caplog) -> None:
             pipeline_commit=mod.DEFAULT_PIPELINE_COMMIT[:7], unreviewed=False,
             worker_image=kwargs["worker_image"], run_id="r" * 12)
 
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10",
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10",
                            "--skip-pipelines", "--skip-comparisons"])
     with patch.object(mod, "resolve_run_context", side_effect=fake_resolve), \
             patch.object(mod.dit_cohorts, "source_versions", return_value=None):
@@ -222,7 +225,7 @@ def test_run_logs_the_build_from_source_warning(caplog) -> None:
             pipeline_commit=mod.DEFAULT_PIPELINE_COMMIT[:7], unreviewed=False,
             worker_image=kwargs["worker_image"], run_id="r" * 12)
 
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10",
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10",
                            "--build-from-source", "--skip-comparisons"])
     with patch.object(mod, "resolve_run_context", side_effect=fake_resolve), \
             patch.object(mod.dit_cohorts, "source_versions", return_value=None), \
@@ -235,7 +238,7 @@ def test_run_logs_the_build_from_source_warning(caplog) -> None:
 
 
 def test_dry_run_logs_the_build_from_source_warning(caplog) -> None:
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10",
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10",
                            "--build-from-source", "--dry-run"])
     assert _run_dry(args) == 0
     assert "--build-from-source on Dataflow submits from a plain build" in caplog.text
@@ -251,7 +254,7 @@ def test_run_hands_the_guard_to_the_harness_and_builds_nothing() -> None:
         kwargs["check_images"](mod.DEFAULT_PIPELINE_COMMIT[:7], False)
         raise RuntimeError("stop after the guard")
 
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10"])
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10"])
     with patch.object(mod, "resolve_run_context", side_effect=fake_resolve), \
             pytest.raises(RuntimeError, match="stop after the guard"):
         mod.run(args)
@@ -263,7 +266,7 @@ def test_run_hands_the_guard_to_the_harness_and_builds_nothing() -> None:
 
     with patch.object(mod, "resolve_run_context", side_effect=refusing_resolve), \
             pytest.raises(SystemExit, match="not v4.4.0"):
-        mod.run(mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10"]))
+        mod.run(mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10"]))
 
 
 # --------------------------------------------------------------------------
@@ -446,7 +449,8 @@ def test_dry_run_treats_a_failed_describe_of_a_pulled_image_as_a_warning() -> No
     def denied(image: str) -> str:
         raise RuntimeError("gcloud exited 1: denied")
 
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10", "--dry-run"])
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10",
+                           "--dry-run"])
     assert _run_dry(args, resolve_worker_image_to_digest=denied) == 0
     # Without the schemas (so without a pull), the same failure is a problem.
     assert _run_dry(args, resolve_worker_image_to_digest=denied,
@@ -505,7 +509,8 @@ def _run_dry(args: argparse.Namespace, **overrides: Any) -> int:
 
 
 def test_dry_run_checks_and_returns_without_running(caplog) -> None:
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10", "--dry-run"])
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10",
+                           "--dry-run"])
     caplog.set_level("INFO")
     assert _run_dry(args) == 0
     assert "dry run: every check passed" in caplog.text
@@ -514,13 +519,15 @@ def test_dry_run_checks_and_returns_without_running(caplog) -> None:
 
 
 def test_dry_run_fails_on_a_failed_check(caplog) -> None:
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10", "--dry-run"])
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10",
+                           "--dry-run"])
     assert _run_dry(args, _dataset_problem=lambda fqn: f"dataset {fqn} cannot be read") == 1
     assert "dry run check failed: dataset" in caplog.text
 
 
 def test_dry_run_applies_the_image_guard() -> None:
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10", "--dry-run"])
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10",
+                           "--dry-run"])
     with pytest.raises(SystemExit, match="not v4.4.0"):
         _run_dry(args, resolve_pipeline_commit=lambda *a, **k: (OTHER_COMMIT, False))
 
@@ -532,7 +539,8 @@ def test_dry_run_reads_the_commit_without_a_snapshot() -> None:
         seen.update(kwargs, pipeline=pipeline)
         return mod.DEFAULT_PIPELINE_COMMIT[:7], False
 
-    args = mod.parse_args(["--start", "2020-01-01", "--end", "2020-01-10", "--dry-run"])
+    args = mod.parse_args([*_COHORT_2020, "--start", "2020-01-01", "--end", "2020-01-10",
+                           "--dry-run"])
     _run_dry(args, resolve_pipeline_commit=resolve)
     # The docker runner path never snapshots, whatever the run's runner.
     assert seen == {"runner": "docker", "require_clean": False,
@@ -546,7 +554,9 @@ def test_dry_run_with_skip_pipelines_is_refused() -> None:
 
 
 def test_dry_run_on_the_datalake_window() -> None:
-    """The owner's run: the staging datalake over 2025-05-01..2026-07-31."""
+    """The owner's run (Cloud Build c6deaf47): the staging datalake over
+    2025-05-01..2026-07-31. Since 2026-12-10 that is the default: the flags the
+    run passed change nothing."""
     args = mod.parse_args(["--cohort", "staging-datalake", "--start", "2025-05-01",
                            "--end", "2026-07-31", "--dry-run"])
     assert args.source_messages_fqn == (
@@ -554,6 +564,11 @@ def test_dry_run_on_the_datalake_window() -> None:
     lines = mod.describe_plan(args)
     assert lines[-1] == "18 pipeline job(s) on dataflow"
     assert any("create_raw_encounters [2025-05-01, 2026-07-28]" in line for line in lines)
+
+    default = mod.parse_args(["--dry-run"])
+    default.experiment_id = args.experiment_id  # random per parse
+    assert vars(default) == vars(args)
+    assert mod.describe_plan(default) == lines
 
 
 # --------------------------------------------------------------------------

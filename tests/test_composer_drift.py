@@ -187,7 +187,9 @@ def test_the_two_encounters_specs_differ_in_their_workflows_defaults() -> None:
     ais = _parsed("encounters/ais", "create_raw_encounters")
     vms = _parsed("encounters/vms", "create_raw_encounters")
 
-    assert ais.value("--source_table") == encounters_ais.DEFAULT_SOURCE_MESSAGES_FQN
+    # encounters/ais reads its default cohort, the staging datalake since 2026-12-10.
+    assert ais.value("--source_table") == (
+        "gfw-int-ais-staging-datalake.measures_v1.messages_positions")
     assert vms.value("--source_table") == encounters_vms.DEFAULT_SOURCE_MESSAGES_FQN
     assert "workflow=encounters_ais" in ais.values("--labels")
     assert "workflow=encounters_vms" in vms.values("--labels")

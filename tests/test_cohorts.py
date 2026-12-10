@@ -2,16 +2,20 @@
 
 The cohort records are data read on 2026-12-09; these tests pin their shape and
 the rules the workflows rely on. Since 2026-12-10 the staging datalake is the
-default of the pipe-gaps workflows, the port-visits workflows and
-``pipe_segment/ais.py``: a run without ``--cohort`` reads the datalake over its
-window (2025-05-01 to 2026-07-31), and ``--cohort staging-2020`` resolves exactly
-the sources, dates and cache-key params a run without flags did before the
-switch (checked byte for byte against values computed at origin/main 7618c66).
-``encounters/ais.py`` and ``identity_match_key.py`` keep staging-2020.
+default of the pipe-gaps workflows, the port-visits workflows,
+``pipe_segment/ais.py`` and ``encounters/ais.py``: a run without ``--cohort``
+reads the datalake over its window (2025-05-01 to 2026-07-31), and ``--cohort
+staging-2020`` resolves exactly the sources, dates and cache-key params a run
+without flags did before the switch (checked byte for byte against values
+computed at origin/main 7618c66; for encounters, which has no run cache, the
+argv of every job, against origin/main 37a3e33). ``identity_match_key.py``
+keeps staging-2020.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import logging
 from datetime import date, timedelta
 from pathlib import Path
@@ -247,14 +251,14 @@ WORKFLOWS = {
 }
 
 #: The default cohort of each workflow: the staging datalake since 2026-12-10,
-#: after a passing run on it; encounters/ais.py keeps staging-2020 (its run on
-#: the datalake is pending).
+#: after a passing run of each on it (encounters/ais.py's: Cloud Build
+#: c6deaf47, the same day).
 DEFAULT_COHORTS = {
     "pipe_gaps/mode_equivalence": "staging-datalake",
     "pipe_gaps/outage_recovery": "staging-datalake",
     "port_visits/ais": "staging-datalake",
     "port_visits/cross_version_ais": "staging-datalake",
-    "encounters/ais": "staging-2020",
+    "encounters/ais": "staging-datalake",
     "pipe_segment/ais": "staging-datalake",
 }
 
@@ -692,6 +696,96 @@ def test_staging_2020_gives_port_visits_its_old_keys():
         m: _golden_key(visits_ais.canonical_params_dict(args, m))
         for m in ("1_bf", "2_bfd", "3_bftruncate")
     } == GOLDEN_KEYS["port_visits/ais"]
+
+
+#: encounters/ais.py has no run cache, so its golden values are the argv of
+#: every job: what a run without flags at origin/main 37a3e33 (staging-2020
+#: then the default) hands the docker runner for both steps of every slice of
+#: every mode, and the dry run's plan, as sha256 of their JSON. The infra flags
+#: are fixed here so that the developer's DIT_* environment cannot change them.
+ENCOUNTERS_INFRA = [
+    "--dest-dataset", "golden_ds",
+    "--service-account", "golden@example.iam.gserviceaccount.com",
+    "--dataflow-region", "golden-region1",
+    "--dataflow-temp-bucket", "golden-bucket",
+    "--dataflow-subnetwork", "regions/golden/subnetworks/golden",
+    "--bq-temp-dataset", "golden-project.golden_tmp",
+    "--experiment-id", "golden",
+]
+ENCOUNTERS_GOLDEN = {  # runner: (every job's argv, the plan)
+    "dataflow": ("edd1aa6324a904a9d71abac30659f818082fd64cdbd772d122fb9c51bf05883a",
+                 "0e97123e240c3d0b1237129baf131b8d66be86fa610f01fc649a27476b1aa1cb"),
+    "docker": ("fbc6c1418abc810a270607c00228548e8e77ad717ebf9d2d7fbf93119b2cad13",
+               "dce28386c5c709f6ea2e22f3aec3d2ef5e6f1fa137e06671ffa6d959689419d5"),
+}
+
+
+def _encounters_emitted(argv):
+    """(every job's argv by mode, the plan) of encounters/ais.py for ``argv``,
+    with the run context ``run()`` stamps fixed."""
+    args = encounters_ais.parse_args([*ENCOUNTERS_INFRA, *argv])
+    args.run_id, args.workflow_label = "golden", encounters_ais.WORKFLOW_LABEL
+    args.image_tag = encounters_ais.pin_default_overlay(args.image_tag)
+    args.worker_image = encounters_ais.pin_default_overlay(args.worker_image)
+    start, end = date.fromisoformat(args.start), date.fromisoformat(args.end)
+    jobs = {}
+    for mode in encounters_ais.SELECTABLE_MODES:
+        slices = encounters_ais.mode_slices(mode, start, end, args.tail_days)
+        jobs[mode] = [
+            job
+            for i, (first, last) in enumerate(slices, start=1)
+            for job in (
+                encounters_ais._create_argv(
+                    args, mode=mode, slice_start=first, slice_end=last, suffix="golden",
+                    iteration=i, total_iterations=len(slices)),
+                encounters_ais._merge_argv(
+                    args, mode=mode, slice_end=last, suffix="golden",
+                    iteration=i, total_iterations=len(slices)),
+            )
+        ]
+    return args, jobs, encounters_ais.describe_plan(args)
+
+
+def _sha(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("runner", ["dataflow", "docker"])
+def test_staging_2020_gives_encounters_its_old_argv(runner):
+    args, jobs, plan = _encounters_emitted([*STAGING_2020, "--runner", runner])
+    assert (args.source_messages_fqn, args.source_segment_info_fqn,
+            args.source_segs_activity_fqn, args.spatial_measures_fqn) == (
+        f"{_S2020}_internal.messages_positions", f"{_S2020}_published.segment_info",
+        f"{_S2020}_published.segs_activity",
+        "world-fishing-827.pipe_static.spatial_measures_20201105",
+    )
+    assert (args.start, args.end, args.tail_days) == ("2020-01-01", "2020-12-31", 3)
+    assert jobs["1_bf"][0][:5] == [
+        "create_raw_encounters", f"--source_table={_S2020}_internal.messages_positions",
+        "--raw_table=world-fishing-827.golden_ds.raw_encounters_golden_1_bf",
+        "--start_date=2020-01-01", "--end_date=2020-12-31",
+    ]
+    assert sum(map(len, jobs.values())) == 18
+    assert (_sha(jobs), hashlib.sha256(json.dumps(plan).encode()).hexdigest()) == (
+        ENCOUNTERS_GOLDEN[runner])
+
+
+def test_the_default_encounters_run_reads_the_datalake_over_its_window():
+    """A run without flags: the datalake's three tables over 2025-05-01 to
+    2026-07-31, the same 18 jobs, and none of the 2020 run's argv."""
+    args, jobs, _ = _encounters_emitted([])
+    assert args.cohort == "staging-datalake"
+    assert (args.source_messages_fqn, args.source_segment_info_fqn,
+            args.source_segs_activity_fqn) == (
+        f"{DATALAKE}.measures_v1.messages_positions", f"{DATALAKE}.segments_v1.segment_info",
+        f"{DATALAKE}.summarized_positions_v1.segs_activity",
+    )
+    assert (args.start, args.end) == WINDOW
+    assert sum(map(len, jobs.values())) == 18
+    assert jobs["1_bf"][1][1:3] == ["--start_date=2025-05-01", "--end_date=2026-07-31"]
+    assert _sha(jobs) != ENCOUNTERS_GOLDEN["dataflow"][0]
+    # The spatial measures are in no cohort: unchanged.
+    assert args.spatial_measures_fqn == "world-fishing-827.pipe_static.spatial_measures_20201105"
 
 
 def test_the_default_run_has_new_keys():

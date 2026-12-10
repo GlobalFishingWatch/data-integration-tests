@@ -6,6 +6,21 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-10: encounters defaults to the staging datalake; `pipe_segment/ais.py` runs its variants side by side
+
+Owner decisions of 2026-12-10, after encounters' run on the datalake passed (below).
+
+#### Changed
+- **`encounters/ais.py`: default cohort `staging-datalake`.** A run without flags now reads the AIS staging datalake's `measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity` over 2025-05-01 to 2026-07-31: 18 Dataflow jobs, at most 273.9 GB read (an upper bound, mostly the nine merges' reads of the spatial measures; at most 1.56 USD at the on-demand list price). The spatial measures are in no cohort and keep their default. `encounters/vms.py` is unchanged (VMS, no `--cohort`).
+- **`encounters/ais.py --cohort staging-2020` gives exactly the run a run without flags was before**: the 2020 cohort's three tables over 2020-01-01 to 2020-12-31, the same argv for every job of every mode on both runners, and the same dry-run plan (tested against values computed at origin/main 37a3e33). Encounters has no run cache, so no cache key changed; what a run without flags reads and over which days did.
+- **Results of `encounters/ais.py` from before the switch are not comparable with the new default's**: other vessels (500 against 142), years and lineage.
+- **The Cloud Build command for encounters needs no `--cohort`, `--start` or `--end` any more** (`workflows/encounters/README.md` § Cloud Build). `--max-num-workers 10 --parallel` stays the recommendation: what passed, and at most 30 workers at once.
+- **`pipe_segment/ais.py` runs its variants side by side by default** (`--parallel` is now the default; `--no-parallel` runs them one after the other). The jobs of one variant still run in order. On the datalake's default window the default run is estimated at about 5.4 hours side by side and about 21 one after the other, close to Cloud Build's 24-hour limit. Up to one Dataflow job per variant runs at once, each capped by `--max-num-workers` as before: up to 16 workers at once for the default run (four variants, cap 4) instead of 4. A run that passed `--parallel` is unchanged; a run that relied on the old sequential default needs `--no-parallel`.
+- **`pipe_segment/ais.py`'s plan log names the new default** ("with the variants side by side (the default)" or "one after the other (--no-parallel)") and logs the Dataflow workers at once. Its timeout warning suggests dropping `--no-parallel` instead of passing `--parallel`.
+
+#### Verified
+- `encounters/ais.py` on the staging datalake, Cloud Build `c6deaf47` (run `dc9b83289af2`, 2026-12-10, `--cohort staging-datalake --start 2025-05-01 --end 2026-07-31 --max-num-workers 10 --parallel`, DIT 6fe5922): 18 Dataflow jobs in about 66 minutes, every comparison IDENTICAL (raw 11,252 rows, merged 576, 3 of 3 pairs each). The first encounters run in Cloud Build (`workflows/encounters/README.md` § Run history). A run without flags now resolves what `--cohort staging-datalake --start 2025-05-01 --end 2026-07-31` resolves at origin/main 37a3e33: the same tables, dates and argv for every job (compared with a script, not a run).
+
 ### 2026-12-10: the staging datalake is the default of five workflows; its window is 2025-05-01 to 2026-07-31
 
 Owner decisions of 2026-12-10, after the runs of 2026-12-09 on the datalake passed (below).

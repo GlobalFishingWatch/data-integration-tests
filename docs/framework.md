@@ -69,8 +69,8 @@ A workflow reads one of four source targets. All four are first-class choices.
 
 | Target | Size | Use |
 |---|---|---|
-| AIS staging cohort, 2020 (`--cohort staging-2020`) | about 4 GB, 2020 only, 142 vessels; no running pipeline rewrites it | The default of `encounters/ais.py` and `identity_match_key.py`, read by the pipe-events workflows; an opt-in elsewhere, with the run each workflow had before 2026-12-10. Cheap and safe. Too thin for some behaviour. |
-| AIS staging datalake (`--cohort staging-datalake`) | about 260 GB, 2012 to 2026-11, 500 vessels, rebuilt by its DAG | The default for new workflows, and since 2026-12-10 for the pipe-gaps, port-visits and `pipe_segment/ais.py` workflows. Production's pipe5 structure. Default window 2025-05-01 to 2026-07-31. |
+| AIS staging cohort, 2020 (`--cohort staging-2020`) | about 4 GB, 2020 only, 142 vessels; no running pipeline rewrites it | The default of `identity_match_key.py`, read by the pipe-events workflows; an opt-in elsewhere, with the run each workflow had before 2026-12-10. Cheap and safe. Too thin for some behaviour. |
+| AIS staging datalake (`--cohort staging-datalake`) | about 260 GB, 2012 to 2026-11, 500 vessels, rebuilt by its DAG | The default for new workflows, and since 2026-12-10 for the pipe-gaps, port-visits, `pipe_segment/ais.py` and `encounters/ais.py` workflows. Production's pipe5 structure. Default window 2025-05-01 to 2026-07-31. |
 | VMS | about 500 GB, 2012 onward | Realistic data at a low cost per window. |
 | AIS production | tens of TB | Final integration tests only, on a narrow window. |
 

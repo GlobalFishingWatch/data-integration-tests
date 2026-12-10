@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import itertools
 import re
+import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -343,29 +344,59 @@ def test_bad_windows_fail_at_parse_time(cli, message) -> None:
         mod.parse_args(list(cli))
 
 
-def test_the_default_plan_warns_that_it_could_approach_the_timeout_without_parallel() -> None:
-    """The default window's four full-window jobs, one variant after the other:
-    about 21 h by the rough estimate, so the plan warns and suggests --parallel.
-    With --parallel the longest variant counts: about 5.4 h, no warning."""
+def test_the_default_plan_runs_side_by_side_and_raises_no_timeout_warning() -> None:
+    """The default since 2026-12-10: the variants side by side, so the longest
+    variant counts, about 5.4 h by the rough estimate on the default window,
+    and no warning."""
     args = mod.parse_args([])
+    plans = mod._plans(args)
+    assert args.parallel is True
+    assert 5 < mod.estimate_plan_hours(args, plans) < 6
+    assert mod.plan_warnings(args, plans) == []
+
+
+def test_no_parallel_on_the_default_window_warns_that_it_could_approach_the_timeout() -> None:
+    """The four full-window jobs one variant after the other: about 21 h, so
+    the plan warns and names dropping --no-parallel first."""
+    args = mod.parse_args(["--no-parallel"])
     plans = mod._plans(args)
     assert 20 < mod.estimate_plan_hours(args, plans) < 22
     (warning,) = mod.plan_warnings(args, plans)
-    assert "could approach Cloud Build's 24 h timeout: pass --parallel" in warning
+    assert ("with the variants one after the other (--no-parallel), could approach Cloud "
+            "Build's 24 h timeout: drop --no-parallel") in warning
     assert "--start/--end" in warning and "--modes" in warning
-
-    parallel = mod.parse_args(["--parallel"])
-    assert 5 < mod.estimate_plan_hours(parallel, mod._plans(parallel)) < 6
-    assert mod.plan_warnings(parallel, mod._plans(parallel)) == []
 
 
 def test_4_daily_over_the_default_window_warns_about_its_job_count() -> None:
-    args = mod.parse_args(["--modes", "4_daily", "--parallel"])
+    args = mod.parse_args(["--modes", "4_daily"])
     warnings = mod.plan_warnings(args, mod._plans(args))
     assert ("variant 4_daily:incremental has 457 jobs (4_daily over the window's 457 days): "
             "narrow the window with --start/--end, or leave 4_daily out of --modes") in warnings
-    # 457 jobs of about 6.65 minutes: about 51 h even alone.
-    assert any("about 51 h with --parallel" in w for w in warnings)
+    # 457 jobs of about 6.65 minutes: about 51 h even alone. Side by side does
+    # not help, so the fixes name the window and the modes only.
+    (timeout,) = [w for w in warnings if "timeout" in w]
+    assert "about 51 h with the variants side by side (the default)" in timeout
+    assert timeout.endswith(
+        "narrow the window with --start/--end, or select fewer variants with --modes")
+
+
+def test_peak_dataflow_workers_is_the_cap_times_the_variants_side_by_side() -> None:
+    """The default run: four variants side by side, each job capped at 4: up to
+    16 workers at once; one after the other, 4."""
+    args = mod.parse_args([])
+    assert mod.peak_dataflow_workers(args, mod._plans(args)) == 16
+    seq = mod.parse_args(["--no-parallel"])
+    assert mod.peak_dataflow_workers(seq, mod._plans(seq)) == 4
+    capped = mod.parse_args(["--max-num-workers", "2"])
+    assert mod.peak_dataflow_workers(capped, mod._plans(capped)) == 8
+    # A variant whose jobs all run on DirectRunner holds no workers: with
+    # --direct-runner-max-days 1 on a three-day window, 4_daily's jobs are local.
+    local = mod.parse_args(["--modes", "1_bf:full-history,4_daily", "--start", "2026-06-01",
+                            "--end", "2026-06-03", "--tail-days", "1",
+                            "--direct-runner-max-days", "1"])
+    assert mod.peak_dataflow_workers(local, mod._plans(local)) == 4
+    docker = mod.parse_args(["--runner", "docker"])
+    assert mod.peak_dataflow_workers(docker, mod._plans(docker)) == 0
 
 
 def test_the_2020_cohorts_plans_raise_no_size_warning() -> None:
@@ -383,7 +414,21 @@ def test_the_plan_log_states_the_window_the_jobs_per_variant_and_the_warnings(ca
     assert "plan window: 2025-05-01..2026-07-31 (457 days, cohort staging-datalake)" in log
     assert "jobs per variant: 1_bf:incremental 1, 4_daily:incremental 457" in log
     assert "rough duration of the jobs: about" in log
+    assert "with the variants side by side (the default)" in log
+    assert ("Dataflow workers at once: up to 8 (one job per variant side by side, each job "
+            "capped at 4)") in log
     assert "plan size: variant 4_daily:incremental has 457 jobs" in log
+
+
+def test_the_plan_log_of_a_sequential_run_says_so(caplog) -> None:
+    args = mod.parse_args(["--experiment-id", "exp", "--no-parallel"])
+    args.commit_sha = "abc1234"
+    with caplog.at_level("INFO"):
+        mod.log_plan(args, "exp_abc1234_aabbcc")
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert "about 20.8 h with the variants one after the other (--no-parallel)" in log
+    assert "Dataflow workers at once: up to 4 (one job at a time, each job capped at 4)" in log
+    assert "plan size: the plan's rough duration" in log
 
 
 def test_the_2020_window_is_one_month_of_the_cohorts_data_year() -> None:
@@ -867,11 +912,18 @@ class _Boundaries:
             yield self
 
 
-def _main(*cli: str, **boundaries):
+#: The tests of ``main`` check the order of every call across variants, so they
+#: run the variants one after the other (``--no-parallel``); the default, side
+#: by side since 2026-12-10, has its own tests (``sequential=False``).
+_SEQUENTIAL = ["--no-parallel"]
+
+
+def _main(*cli: str, sequential: bool = True, **boundaries):
     b = _Boundaries(**boundaries)
     with b.patched():
         try:
-            rc = mod.main([*_COHORT_2020, "--experiment-id", "exp", "--start", "2020-01-01",
+            rc = mod.main([*_COHORT_2020, *(_SEQUENTIAL if sequential else []),
+                           "--experiment-id", "exp", "--start", "2020-01-01",
                            "--end", "2020-01-10", *cli])
         except SystemExit as exc:
             rc = exc
@@ -1093,8 +1145,10 @@ def test_skip_pipelines_needs_the_suffix_of_the_tables_to_compare() -> None:
         mod.parse_args(["--skip-pipelines"])
 
 
-def test_parallel_runs_every_variant_and_keeps_each_variants_order() -> None:
-    rc, b = _main("--modes", "2_bfd,4_daily", "--parallel")
+@pytest.mark.parametrize("cli", [(), ("--parallel",)], ids=["default", "--parallel"])
+def test_parallel_runs_every_variant_and_keeps_each_variants_order(cli) -> None:
+    """Side by side is the default since 2026-12-10; --parallel still says so."""
+    rc, b = _main("--modes", "2_bfd,4_daily", *cli, sequential=False)
 
     assert rc == 0
     by_mode: dict[str, list[int]] = {}
@@ -1102,6 +1156,36 @@ def test_parallel_runs_every_variant_and_keeps_each_variants_order() -> None:
         labels = _labels(argv)
         by_mode.setdefault(labels["dit_mode"], []).append(int(labels["dit_iteration"]))
     assert by_mode == {"2_bfd": [1, 2, 3, 4], "4_daily": list(range(1, 11))}
+
+
+def test_the_variants_run_side_by_side_by_default() -> None:
+    """Each variant's first job is submitted before any variant's second: the
+    pool starts every variant at once. Sequential, a variant's jobs all come
+    before the next variant's."""
+    started: list[str] = []
+    gate = threading.Barrier(2, timeout=5)
+
+    def docker_rc(argv):
+        labels = _labels(argv)
+        started.append(f"{labels['dit_mode']}:{labels['dit_iteration']}")
+        if labels["dit_iteration"] == "1":
+            gate.wait()  # both variants' first jobs must be running at once
+        return 0
+
+    rc, b = _main("--modes", "1_bf:full-history,2_bfd", sequential=False, docker_rc=docker_rc)
+    assert rc == 0
+    assert set(started[:2]) == {"1_bf:1", "2_bfd:1"}
+
+    rc, b = _main("--modes", "1_bf:full-history,2_bfd")
+    assert [f"{_labels(argv)['dit_mode']}:{_labels(argv)['dit_iteration']}"
+            for _, argv, _ in b.docker] == ["1_bf:1", "2_bfd:1", "2_bfd:2", "2_bfd:3", "2_bfd:4"]
+
+
+def test_parallel_is_the_default_and_no_parallel_turns_it_off() -> None:
+    assert mod.DEFAULT_PARALLEL is True
+    assert mod.parse_args([]).parallel is True
+    assert mod.parse_args(["--parallel"]).parallel is True
+    assert mod.parse_args(["--no-parallel"]).parallel is False
 
 
 def test_reuse_pin_reads_an_earlier_copy_and_creates_none() -> None:
