@@ -343,6 +343,49 @@ def test_bad_windows_fail_at_parse_time(cli, message) -> None:
         mod.parse_args(list(cli))
 
 
+def test_the_default_plan_warns_that_it_could_approach_the_timeout_without_parallel() -> None:
+    """The default window's four full-window jobs, one variant after the other:
+    about 21 h by the rough estimate, so the plan warns and suggests --parallel.
+    With --parallel the longest variant counts: about 5.4 h, no warning."""
+    args = mod.parse_args([])
+    plans = mod._plans(args)
+    assert 20 < mod.estimate_plan_hours(args, plans) < 22
+    (warning,) = mod.plan_warnings(args, plans)
+    assert "could approach Cloud Build's 24 h timeout: pass --parallel" in warning
+    assert "--start/--end" in warning and "--modes" in warning
+
+    parallel = mod.parse_args(["--parallel"])
+    assert 5 < mod.estimate_plan_hours(parallel, mod._plans(parallel)) < 6
+    assert mod.plan_warnings(parallel, mod._plans(parallel)) == []
+
+
+def test_4_daily_over_the_default_window_warns_about_its_job_count() -> None:
+    args = mod.parse_args(["--modes", "4_daily", "--parallel"])
+    warnings = mod.plan_warnings(args, mod._plans(args))
+    assert ("variant 4_daily:incremental has 457 jobs (4_daily over the window's 457 days): "
+            "narrow the window with --start/--end, or leave 4_daily out of --modes") in warnings
+    # 457 jobs of about 6.65 minutes: about 51 h even alone.
+    assert any("about 51 h with --parallel" in w for w in warnings)
+
+
+def test_the_2020_cohorts_plans_raise_no_size_warning() -> None:
+    for cli in ([], ["--modes", PR227_MODES, *NEWER_IMAGES]):
+        args = mod.parse_args([*_COHORT_2020, *cli])
+        assert mod.plan_warnings(args, mod._plans(args)) == []
+
+
+def test_the_plan_log_states_the_window_the_jobs_per_variant_and_the_warnings(caplog) -> None:
+    args = mod.parse_args(["--experiment-id", "exp", "--modes", "1_bf,4_daily"])
+    args.commit_sha = "abc1234"
+    with caplog.at_level("INFO"):
+        mod.log_plan(args, "exp_abc1234_aabbcc")
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert "plan window: 2025-05-01..2026-07-31 (457 days, cohort staging-datalake)" in log
+    assert "jobs per variant: 1_bf:incremental 1, 4_daily:incremental 457" in log
+    assert "rough duration of the jobs: about" in log
+    assert "plan size: variant 4_daily:incremental has 457 jobs" in log
+
+
 def test_the_2020_window_is_one_month_of_the_cohorts_data_year() -> None:
     """staging-2020's dates (the default until 2026-12-10): the cohort's data
     is 2020; its name carries the snapshot date."""

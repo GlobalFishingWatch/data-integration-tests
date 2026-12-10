@@ -4,6 +4,8 @@ DIT's tests of the encounters pipeline in `encounters_pipeline` (pipe-encounters
 
 > **DIT is one CLI generation behind production.** DIT drives pipe-encounters **v4.4.0** (`create_raw_encounters` / `merge_encounters`). Production's v5 DAGs, AIS and VMS, run **v5.0.0** (`partial-encounters` / `encounters`), a rewrite with new commands, flags and date semantics. A DIT result says something about v4.4.0, not about what production runs today. See [Behind production](#behind-production).
 
+> **`ais.py` still defaults to the 2020 staging cohort** (`pipe_ais_test_202408290000`, 2020). The AIS staging datalake became the default of the pipe-gaps, port-visits and `pipe_segment/ais.py` workflows on 2026-12-10, but not of encounters: its run on the datalake is pending. `--cohort staging-datalake` selects it, over the datalake's window, 2025-05-01 to 2026-07-31 (§ "Sources and guards").
+
 ## The pipeline
 
 Two steps, the generation half of the encounter events. The product step (`product_events_encounter`) belongs to pipe-events and is out of scope.

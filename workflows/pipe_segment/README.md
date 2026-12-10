@@ -399,7 +399,19 @@ required.
   a run without flags reads and over which days. Results from before the switch
   (January 2020 of the 2020 cohort) are not comparable with the new default's:
   other vessels, years and lineage.
-- `4_daily` is one job per day: 457 jobs on the default window.
+- **Jobs and duration on the default window** (457 days). The default modes are
+  10 jobs: `1_bf:full-history` 1, `1_bf:incremental` 1, `2_bfd:incremental` 4,
+  `3_bftruncate:incremental` 4; four of them cover the whole window (or all but
+  three days). `4_daily` is one job per day, 457 per variant. No run on this
+  window yet. A rough estimate from the June 2026 run (`fd41ed7b`: a one-day job
+  about 8 minutes, a 30-day job about 25, so about 6 minutes per job plus 0.65
+  per day, assumed linear): a full-window job about 5 hours; the default run
+  about 21 hours with the variants one after the other, close to Cloud Build's
+  24-hour timeout, and about 5.4 hours with `--parallel`; `4_daily` alone about
+  51 hours. The plan log (and `--dry-run`) states the window, the jobs per
+  variant and this estimate, and warns when a variant has more than 100 jobs or
+  the estimate reaches 12 hours, naming `--parallel`, `--start`/`--end` and
+  `--modes`. Run the default with `--parallel`, or narrow the window.
 
 Output tables go to `world-fishing-827.tech_great_expectations` by default
 (`--dest-dataset`). They expire after 30 days (7 when a table of the record is

@@ -203,7 +203,9 @@ dit run "$DIT/workflows/pipe_segment/ais.py" --experiment-id seg-smoke \
 
 **The default run**: 10 Dataflow jobs, 9 comparisons. Since 2026-12-10 on the
 staging datalake over 2025-05-01 to 2026-07-31 (a 26.9 GB copy, about 135 GB
-read in all; not run on that window yet). It ran as `2e57a93b` on January 2020
+read in all; not run on that window yet). Pass `--parallel`: by a rough
+estimate the jobs take about 5.4 hours with it and about 21 without, close to
+Cloud Build's 24-hour timeout (README § "Sources and sizes"; the plan log warns). It ran as `2e57a93b` on January 2020
 of the 2020 cohort (now `--cohort staging-2020`), and as `fd41ed7b` on June 2026
 of the datalake.
 

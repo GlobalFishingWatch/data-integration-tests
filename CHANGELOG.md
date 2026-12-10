@@ -18,9 +18,13 @@ Owner decisions of 2026-12-10, after the runs of 2026-12-09 on the datalake pass
 - **Results from before the switch are not comparable with the new default's**: other vessels (500 against 142), years and lineage; pipe-gaps reads `research_messages` on the datalake, `messages_positions` on the 2020 cohort.
 - **`port_visits/ais.py --source-dataset-stem` now needs `--cohort staging-2020`**: the stem names 2020-cohort datasets, and without the flag it is refused, naming the fix.
 - **`outage_recovery.py --no-pin` now needs `--cohort staging-2020`** (or other frozen sources): it was already refused on the datalake.
-- **`cross_version_ais.py --baseline-production`** now refuses `--cohort staging-2020` instead of `--cohort staging-datalake`; on the default cohort it pins production's three tables only, as before.
+- **`cross_version_ais.py --baseline-production` takes no cohort.** Any typed `--cohort`, the default's name included, is refused with a message that the mode pins production's own inputs; no cohort is resolved, so no staging table reaches the pins, the log or the bindings (tested through `main`). It pins production's three tables, as before.
 - **`dit.cohorts.fill_dates(..., defaults_cohort=...)`**, renamed from `default_cohort`: the cohort the workflow's own date defaults were chosen for (`staging-2020` for every workflow older than cohorts), which is no longer the default cohort of every workflow. All callers in this repository moved.
 - **Unchanged**: `encounters/ais.py` (its run on the datalake is pending) and `identity_match_key.py` keep `staging-2020`; `encounters/vms.py` (VMS) and the pipe-events workflows have no `--cohort`. Worker caps and machine types are unchanged.
+- **The general rule on defaults**, owner-agreed: a default no-flag run stays cheap through a bounded default window chosen per source set (the datalake's: 2025-05-01 to 2026-07-31), and through the small 2020 cohort for `--cohort staging-2020` ("a narrow date window" before).
+
+#### Added
+- **`pipe_segment/ais.py` states the size of its plan.** The plan log and `--dry-run` give the window and cohort, the jobs per variant and a rough duration (6 minutes per Dataflow job plus 0.65 per day, from the June 2026 run; low for production input). It warns when a variant has more than 100 jobs (`4_daily` over the default window: 457) or when the estimate reaches 12 hours, half of Cloud Build's timeout, naming `--parallel`, `--start`/`--end` and `--modes`. The default run on the default window: about 21 hours with the variants one after the other (warned), about 5.4 with `--parallel`.
 
 #### Fixed
 - `tests/test_composer_drift_live.py`: the known-drift reasons of the two pipe-segment specs name v6.1.1 (composer PR #3195, 2026-12-05), not v6.1.0.

@@ -53,7 +53,7 @@ Production reprocesses daily, so its inputs and its output both move. The compar
 - **segment_info cutover** (since 2026-12-03). A target may name the day from which production reads its `segment_info_table` (`segment_info_since`) and the table it read before. The run refuses when production's job started earlier (UTC day of its creation time, or of `--production-inputs-as-of`), naming both; this comes before the time-travel check and any pin. For `ais-v5-datalake`: 2026-12-02 and `global-fishing-watch.pipe_ais_v3_published.segment_info`.
 - **Inputs changed during production's run.** If an input's `lastModifiedTime` falls in (T0, T1], which state production read is unknown, and the run refuses. A change after T1 is fine, since time travel returns the T0 state. Only the latest modification is visible, so an earlier change inside the run followed by a later one goes unnoticed.
 - **Cost.** Each view's full read is dry-run and refused above `--pin-max-gb` (default 1000). Full-history thinned input exceeds that, so a live run needs an explicit cap (see Costs).
-- **Fixed inputs.** `--thinned-message-table`, `--source-*-fqn`, a non-default `--source-dataset-stem` and `--reuse-pin` are rejected: the target defines its inputs, and views need no reuse.
+- **Fixed inputs.** `--thinned-message-table`, `--source-*-fqn`, `--source-dataset-stem` (any value), `--cohort` (any value, since 2026-12-10) and `--reuse-pin` are rejected: the target defines its inputs, and views need no reuse. No cohort is resolved in this mode, so no staging table reaches the pins, the log or the bindings. (Outside this mode, `--source-dataset-stem` needs `--cohort staging-2020` since 2026-12-10.)
 
 ## Targets
 

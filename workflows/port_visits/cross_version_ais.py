@@ -415,6 +415,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
     p.add_argument("--pipeline-dir", default=DEFAULT_PIPELINE_DIR,
                    help="anchorages_pipeline checkout used for git worktrees.")
     dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
+    # Parsed as None when not typed, so --baseline-production can refuse any
+    # typed --cohort, the default's name included; filled after parsing.
+    p.set_defaults(cohort=None)
     p.add_argument("--source-dataset-stem", default=None,
                    help=f"Source dataset stem (in world-fishing-827) to pin from; the "
                         f"--source-*-fqn "
@@ -479,7 +482,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
                         "pinned by time-travel views at the start of production's Dataflow job for "
                         "--production-date, and are diffed against production's output pinned at "
                         "the job's end. Runs what production runs: --steps port_visits, --modes "
-                        "1_bf, full history up to the production date.")
+                        "1_bf, full history up to the production date. Takes no --cohort and no "
+                        "source flag: the target defines every input.")
     p.add_argument("--production-date", default=None, metavar="YYYY-MM-DD",
                    help="Day D of the production run to compare with (its Dataflow job is named "
                         "<prefix>YYYYMMDD and runs a few days after D).")
@@ -512,13 +516,18 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> tuple[argparse.Namespace
         raise SystemExit(PIPELINE_CLI_REMOVED)
     del args.pipeline_cli
     if args.baseline_production is not None:
+        # Production's own inputs, set by the target; no cohort is resolved,
+        # so no cohort table can reach the pins, the log or the bindings.
         _apply_production_mode(args)
     elif any(v is not None for v in (args.production_date, args.production_inputs_as_of,
                                      args.production_output_as_of)):
         raise SystemExit("--production-* flags need --baseline-production")
-    # The cohort fills the sources and dates left unset (ais.py's rule; the
-    # bindings then get the pinned copies by their per-table flags).
-    resolve_cohort(args)
+    else:
+        # The cohort fills the sources and dates left unset (ais.py's rule; the
+        # bindings then get the pinned copies by their per-table flags).
+        if args.cohort is None:
+            args.cohort = DEFAULT_COHORT
+        resolve_cohort(args)
     for attr, default in _RUN_SHAPE_DEFAULTS.items():
         if getattr(args, attr) is None:
             setattr(args, attr, default)
@@ -610,12 +619,19 @@ def _apply_production_mode(args: argparse.Namespace) -> None:
     ]
     if args.source_dataset_stem is not None:
         conflicts.append("--source-dataset-stem")
-    if args.cohort != DEFAULT_COHORT:
+    # Any typed --cohort, staging-datalake included (parse_args leaves it None
+    # when not typed): a cohort names staging tables, and production mode
+    # reads production's own.
+    if args.cohort is not None:
         conflicts.append("--cohort")
     if conflicts:
+        no_cohort = (
+            " (it pins production's own inputs and takes no --cohort)"
+            if "--cohort" in conflicts else ""
+        )
         raise SystemExit(
             f"--baseline-production {target.name} defines its own inputs and pins; "
-            f"drop {', '.join(conflicts)}"
+            f"drop {', '.join(conflicts)}{no_cohort}"
         )
     fixed = (
         ("--steps", "steps", STEP_VISITS),
@@ -746,14 +762,26 @@ class _PinSpec:
     window: Optional[dit_bq.SourceWindow]
 
 
-def _source_tables(args: argparse.Namespace) -> tuple[str, str, str]:
+def _source_tables(
+    args: argparse.Namespace,
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
     """(messages_positions, segment_info, segs_activity) FQNs to pin: each
-    `--source-*-fqn` override, else derived from `--source-dataset-stem`."""
+    `--source-*-fqn` override, else derived from `--source-dataset-stem`.
+
+    None when neither is set: with --baseline-production no cohort is resolved
+    and the target sets only what step 2 reads, so the messages are None (step
+    1 never runs there)."""
     stem = args.source_dataset_stem
+
+    def table(fqn: Optional[str], half: str, name: str) -> Optional[str]:
+        if fqn:
+            return fqn
+        return f"{PROJECT}.{stem}_{half}.{name}" if stem else None
+
     return (
-        args.source_messages_fqn or f"{PROJECT}.{stem}_internal.messages_positions",
-        args.source_segment_info_fqn or f"{PROJECT}.{stem}_published.segment_info",
-        args.source_segs_activity_fqn or f"{PROJECT}.{stem}_published.segs_activity",
+        table(args.source_messages_fqn, "internal", "messages_positions"),
+        table(args.source_segment_info_fqn, "published", "segment_info"),
+        table(args.source_segs_activity_fqn, "published", "segs_activity"),
     )
 
 

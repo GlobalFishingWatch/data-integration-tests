@@ -600,6 +600,81 @@ def _plans(args: argparse.Namespace) -> dict[Variant, tuple[Job, ...]]:
 
 
 # --------------------------------------------------------------------------
+# The size of a plan: job counts, a rough duration, warnings
+# --------------------------------------------------------------------------
+
+#: Rough duration of one job, for the plan's log and warnings only. From the
+#: run of 2026-12-09 on June 2026 of the staging datalake (build fd41ed7b,
+#: about 600,000 messages a day, worker cap 4): a one-day job took about 8
+#: minutes, a 30-day job about 25. So about 6 minutes of worker start and stop
+#: per Dataflow job, plus about 0.65 minutes per day of data. A one-day job on
+#: DirectRunner took about 1.5 minutes (build 967b1030). Assumed linear in days,
+#: which no run has measured beyond 30 days. Production's normalized messages
+#: are about 14 times denser per day, so the estimate is low for them.
+ESTIMATE_DATAFLOW_JOB_MINUTES = 6.0
+ESTIMATE_DIRECT_JOB_MINUTES = 1.5
+ESTIMATE_MINUTES_PER_DAY = 0.65
+
+#: Cloud Build's timeout for a DIT run (``cloudbuild-dit.yaml``, 86400 s).
+CLOUD_BUILD_TIMEOUT_HOURS = 24
+#: The plan warns when its rough duration reaches this share of the timeout.
+TIMEOUT_WARNING_SHARE = 0.5
+#: The plan warns when a variant has more jobs than this (``4_daily`` over the
+#: staging datalake's 457-day window has 457).
+LARGE_VARIANT_JOBS = 100
+
+
+def estimate_job_minutes(runner: str, days: int) -> float:
+    """Rough minutes of one job of ``days`` days on ``runner``. Pure."""
+    base = ESTIMATE_DIRECT_JOB_MINUTES if runner == "docker" else ESTIMATE_DATAFLOW_JOB_MINUTES
+    return base + ESTIMATE_MINUTES_PER_DAY * days
+
+
+def estimate_plan_hours(
+    args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]],
+) -> float:
+    """Rough hours of the run's jobs: a variant's jobs run one after the other;
+    the variants too, unless ``--parallel`` (then the longest variant counts).
+    Comparisons and the pin are left out. Pure."""
+    per_variant = [
+        sum(estimate_job_minutes(job_runner(args, job), job.days) for job in jobs) / 60
+        for jobs in plans.values()
+    ]
+    if not per_variant:
+        return 0.0
+    return max(per_variant) if args.parallel else sum(per_variant)
+
+
+def plan_warnings(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]]) -> list[str]:
+    """Warnings about the size of the plan: a variant with more than
+    ``LARGE_VARIANT_JOBS`` jobs, and a rough duration that could approach
+    Cloud Build's timeout. Each names what narrows the run. Pure."""
+    start, end = args.date_range
+    days = (end - start).days + 1
+    warnings = [
+        f"variant {variant.label} has {len(jobs)} jobs ({variant.mode} over the window's "
+        f"{days} days): narrow the window with --start/--end, or leave {variant.mode} out "
+        f"of --modes"
+        for variant, jobs in plans.items()
+        if len(jobs) > LARGE_VARIANT_JOBS
+    ]
+    hours = estimate_plan_hours(args, plans)
+    if hours >= CLOUD_BUILD_TIMEOUT_HOURS * TIMEOUT_WARNING_SHARE:
+        how = "with --parallel" if args.parallel else "with the variants one after the other"
+        fixes = (
+            "narrow the window with --start/--end, or select fewer variants with --modes"
+            if args.parallel else
+            "pass --parallel, narrow the window with --start/--end, or select fewer "
+            "variants with --modes"
+        )
+        warnings.append(
+            f"the plan's rough duration, about {hours:.0f} h {how}, could approach Cloud "
+            f"Build's {CLOUD_BUILD_TIMEOUT_HOURS} h timeout: {fixes}"
+        )
+    return warnings
+
+
+# --------------------------------------------------------------------------
 # Names
 # --------------------------------------------------------------------------
 
@@ -1328,6 +1403,19 @@ def log_plan(args: argparse.Namespace, suffix: str) -> None:
         len(plans), sum(map(len, plans.values())), len(pairs) * len(COMPARED_TABLES),
         len(pairs), len(COMPARED_TABLES),
     )
+    start, end = args.date_range
+    logger.info("plan window: %s..%s (%d days, cohort %s)",
+                start, end, (end - start).days + 1, args.cohort)
+    logger.info("jobs per variant: %s",
+                ", ".join(f"{v.label} {len(jobs)}" for v, jobs in plans.items()))
+    logger.info(
+        "rough duration of the jobs: about %.1f h %s (an estimate from the June 2026 "
+        "datalake run, linear in days; ESTIMATE_* in workflows/pipe_segment/ais.py)",
+        estimate_plan_hours(args, plans),
+        "with --parallel" if args.parallel else "with the variants one after the other",
+    )
+    for warning in plan_warnings(args, plans):
+        logger.warning("plan size: %s", warning)
     if args.direct_runner_max_days is not None:
         local = sum(job_runner(args, job) == "docker" for jobs in plans.values() for job in jobs)
         logger.info(

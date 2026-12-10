@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import argparse
 import logging
-from datetime import date
+from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -367,19 +368,20 @@ def test_cross_version_pins_the_datalake_tables():
 _BASELINE = ["--baseline-production", "ais-v5-datalake", "--production-date", "2026-12-05"]
 
 
-def test_the_production_baseline_refuses_another_cohort():
-    """The default cohort is the staging datalake since 2026-12-10, so naming
-    the 2020 cohort is now the conflict."""
-    with pytest.raises(SystemExit, match="drop --cohort"):
-        _visits_xv([*STAGING_2020, *_BASELINE])
+@pytest.mark.parametrize("cohort", ["staging-2020", "staging-datalake"])
+def test_the_production_baseline_refuses_any_typed_cohort(cohort):
+    """It pins production's own inputs: a typed cohort is refused, the default
+    cohort's name included."""
+    with pytest.raises(SystemExit, match="drop --cohort .it pins production's own inputs"):
+        _visits_xv(["--cohort", cohort, *_BASELINE])
 
 
-def test_the_production_baseline_on_the_default_cohort_pins_production_only():
-    """The target defines every input it reads: no datalake table is pinned,
-    whatever the default cohort, and the run is production's shape."""
+def test_the_production_baseline_resolves_no_cohort_and_pins_production_only():
+    """The target defines every input it reads: no cohort is resolved, no
+    staging table is pinned, and the run is production's shape."""
     args = _visits_xv(_BASELINE)
     target = visits_xv.PRODUCTION_TARGETS["ais-v5-datalake"]
-    assert args.cohort == "staging-datalake"
+    assert args.cohort is None and args.source_messages_fqn is None
     assert [s.source_table for s in visits_xv._pin_specs(args)] == [
         target.thinned_table, target.segment_info_table, target.segs_activity_table,
     ]
@@ -398,6 +400,29 @@ def test_outage_recovery_stage_dates_follow_the_window():
         assert (args.start, args.backfill_end, args.outage_start, args.outage_end,
                 args.end) == (
             "2025-05-01", "2026-07-28", "2026-07-29", "2026-07-29", "2026-07-31")
+
+
+def test_the_outage_dates_quoted_in_the_docs_are_derived_from_the_datalake_window():
+    """The docs quote the default stage dates (Stage 1 to 2026-07-28, the outage
+    on 2026-07-29). They follow from the cohort's window: the backfill ends
+    three days before its last day, the outage is two days before it. If the
+    window moves, this test names the docs to update."""
+    first, last = c.STAGING_DATALAKE.window
+    expected = tuple(d.isoformat() for d in (
+        first, last - timedelta(days=3), last - timedelta(days=2),
+        last - timedelta(days=2), last,
+    ))
+    assert gaps_outage.cohort_stage_dates(c.STAGING_DATALAKE) == expected
+    root = Path(__file__).resolve().parents[1]
+    start, backfill_end, outage, _, end = expected
+    for doc, quoted in (
+        ("workflows/pipe_gaps/README.md", (f"{start} to {backfill_end}", outage, end)),
+        ("workflows/pipe_gaps/CLAUDE.md", (outage,)),
+        ("CHANGELOG.md", (f"Stage 1 {start} to {backfill_end}", outage)),
+    ):
+        text = (root / doc).read_text()
+        missing = [q for q in quoted if q not in text]
+        assert not missing, f"{doc} does not quote {missing}; update it to the window"
 
 
 def test_outage_recovery_messages_copy_covers_the_window_and_the_lookback():

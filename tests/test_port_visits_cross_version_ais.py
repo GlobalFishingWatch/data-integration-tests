@@ -490,6 +490,91 @@ def test_production_mode_rejects_its_own_inputs_being_overridden(extra) -> None:
         _production_args(*extra)
 
 
+@pytest.mark.parametrize("cohort", ["staging-2020", "staging-datalake"])
+def test_production_mode_refuses_any_typed_cohort(cohort) -> None:
+    """The default cohort's name included: a cohort names staging tables, and
+    the target defines production's."""
+    with pytest.raises(SystemExit, match=(
+        r"drop --cohort \(it pins production's own inputs and takes no --cohort\)"
+    )):
+        _production_args("--cohort", cohort)
+
+
+def test_production_mode_resolves_no_cohort() -> None:
+    """No cohort table is filled in, so none can be pinned, logged or passed to
+    a binding: the target sets step 2's inputs, and the messages stay unset
+    (step 1 never runs in this mode)."""
+    args = _production_args()
+    assert args.cohort is None
+    assert args.source_messages_fqn is None and args.source_dataset_stem is None
+    assert mod._source_tables(args) == (
+        None, _TARGET.segment_info_table, _TARGET.segs_activity_table,
+    )
+    assert [spec.source_table for spec in mod._pin_specs(args)] == [
+        _TARGET.thinned_table, _TARGET.segment_info_table, _TARGET.segs_activity_table,
+    ]
+    assert not [v for v in vars(args).values() if "staging" in str(v)]
+
+
+def test_a_run_without_production_mode_still_resolves_the_default_cohort() -> None:
+    args, _ = mod.parse_args(["--experiment-id", "e", "--binding", "pr=x"])
+    assert args.cohort == mod.DEFAULT_COHORT == "staging-datalake"
+    assert args.source_messages_fqn.startswith("gfw-int-ais-staging-datalake.")
+
+
+def test_production_mode_main_logs_and_forwards_production_inputs_only(caplog) -> None:
+    """main() in baseline mode, every cloud and git call patched: the bindings
+    get the views of production's inputs and no cohort table, and the log names
+    no staging table."""
+    production_date = date(2026, 12, 5)  # after the target's segment_info cutover
+    run = mod.dit_production.ProductionRun(
+        job_id="2026-12-08_00_30_00-1", name=_TARGET.job_name(production_date),
+        create_time=datetime(2026, 12, 8, 3, 30, tzinfo=timezone.utc),
+        end_time=datetime(2026, 12, 8, 5, 0, tzinfo=timezone.utc),
+    )
+    argvs: list[list[str]] = []
+    forward = mod._ais_args_for_binding
+
+    def capture(*args: Any, **kwargs: Any) -> list[str]:
+        argvs.append(forward(*args, **kwargs))
+        return argvs[-1]
+
+    with (
+        patch.object(mod, "_verify_refs"),
+        patch.object(mod.subprocess, "run"),
+        patch.object(mod.dit_production, "find_dataflow_job", return_value=run),
+        patch.object(mod.dit_bq, "check_time_travel",
+                     return_value=datetime(2026, 12, 15, tzinfo=timezone.utc)),
+        patch.object(mod.dit_bq, "table_last_modified",
+                     return_value=datetime(2026, 12, 7, tzinfo=timezone.utc)),
+        patch.object(mod.dit_bq, "pin_view_into_experiment",
+                     side_effect=lambda src, **kw: f"view:{src}") as view,
+        patch.object(mod, "_ais_args_for_binding", side_effect=capture),
+        caplog.at_level("INFO", logger=mod.logger.name),
+    ):
+        rc = mod.main([
+            "--experiment-id", "e", "--binding", "pr=14b4be8",
+            "--baseline-production", "ais-v5-datalake",
+            "--production-date", production_date.isoformat(),
+            "--dry-run", "--runner", "dataflow",
+        ])
+
+    assert rc == 0
+    assert {c.args[0] for c in view.call_args_list} == {
+        _TARGET.thinned_table, _TARGET.segment_info_table, _TARGET.segs_activity_table,
+        _TARGET.output_table,
+    }
+    (argv,) = argvs
+    assert argv[argv.index("--source-segment-info-fqn") + 1] == f"view:{_TARGET.segment_info_table}"
+    assert argv[argv.index("--source-segs-activity-fqn") + 1] == (
+        f"view:{_TARGET.segs_activity_table}")
+    assert argv[argv.index("--thinned-message-table") + 1] == f"view:{_TARGET.thinned_table}"
+    assert "--source-messages-fqn" not in argv and "--cohort" not in argv
+    assert not [token for token in argv if "staging" in token]
+    assert "gfw-int-ais-staging-datalake" not in caplog.text
+    assert "pipe_ais_test_" not in caplog.text
+
+
 def test_production_mode_needs_a_production_date_and_vice_versa() -> None:
     with pytest.raises(SystemExit, match="needs --production-date"):
         mod.parse_args([

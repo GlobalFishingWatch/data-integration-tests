@@ -74,7 +74,7 @@ A workflow reads one of four source targets. All four are first-class choices.
 | VMS | about 500 GB, 2012 onward | Realistic data at a low cost per window. |
 | AIS production | tens of TB | Final integration tests only, on a narrow window. |
 
-The rule is that **a run without flags stays cheap**: a small cohort for the first target, a narrow date window for the others. The two staging cohorts are named source sets (`dit.cohorts`): a workflow maps its source flags to cohort roles, and `--cohort` fills the flags left unset. A cohort that is not frozen is pinned by copy, or its sources' last-modified times go into the run-cache key and are checked before comparing. The full inventory, with tables and traps, is in [`README.md`](../README.md) § Source data targets.
+The rule is that **a run without flags stays cheap**: through a bounded default window chosen per source set (the staging datalake's: 2025-05-01 to 2026-07-31), and through the small 2020 cohort for `--cohort staging-2020`. The two staging cohorts are named source sets (`dit.cohorts`): a workflow maps its source flags to cohort roles, and `--cohort` fills the flags left unset. A cohort that is not frozen is pinned by copy, or its sources' last-modified times go into the run-cache key and are checked before comparing. The full inventory, with tables and traps, is in [`README.md`](../README.md) § Source data targets.
 
 ---
 
