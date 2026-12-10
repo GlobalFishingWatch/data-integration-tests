@@ -95,7 +95,7 @@ Output tables go to `--dest-dataset` (default `tech_great_expectations`, env `DI
 
 Some steps may load several date slices at once; others carry state from one run to the next and must run in order. DIT declares which is which per step in `workflows/<pkg>/orchestration.py` (`dit.orchestration`): parallel slices allowed, forbidden or unknown, whether a run depends on the previous one, and the evidence (`verified` with a Cloud Build id, `claimed` with its source, `untested`). The declarations were seeded on 2026-11-24 from the owner's statements, all `claimed` and none verified: `raw_port_events` (port visits step 1) and raw encounters allowed; the segmenter, incremental fishing events and (probably) gaps forbidden. How they map to Airflow (`depends_on_past`, `max_active_runs`): [`docs/plan.md`](../../docs/plan.md) § "Orchestration capabilities". `6_parallel` is the test of such a declaration.
 
-Slices are an expression (`dit.slices`): `--slices day|week|month|<N>d`, or a JSON list of `[first, last]` date pairs, inclusive. The default is `month`, so on the staging year the mode submits the 12 months of 2020 as 12 concurrent jobs into one table. The daily tails of the other modes, here and in the segmenter, use the same generators. `--max-concurrent-slices` caps how many run at once (default: no cap).
+Slices are an expression (`dit.slices`): `--slices day|week|month|<N>d`, or a JSON list of `[first, last]` date pairs, inclusive. The default is `month`, so on the default window (the staging datalake's, since 2026-12-10) the mode submits its 15 months as 15 concurrent jobs into one table, and on `--cohort staging-2020` the 12 months of 2020 as 12. The daily tails of the other modes, here and in the segmenter, use the same generators. `--max-concurrent-slices` caps how many run at once (default: no cap).
 
 Each slice is its own Dataflow job with its own job name and `dit_slice_start` / `dit_slice_end` labels. All are submitted before any is awaited. A failed slice does not stop the others.
 
@@ -124,28 +124,31 @@ Slices that share a month partition run their deletes and inserts on it at the s
 
 ### Sources and window
 
-| input | default | flag |
-|---|---|---|
-| messages | AIS staging cohort `pipe_ais_test_202408290000_internal.messages_positions` | `--source-messages-fqn` |
-| `segment_info` | cohort `_published.segment_info` | `--source-segment-info-fqn` |
-| `segs_activity` | cohort `_published.segs_activity` | `--source-segs-activity-fqn` |
-| named anchorages | the production reference table production v5 reads (`named_anchorages_v20260302`) | `--named-anchorages` |
-| thinned messages (step 2 alone) | none | `--thinned-message-table` |
+Both port-visits workflows default to the AIS staging datalake since 2026-12-10 (`--cohort staging-datalake`, `dit.cohorts`; owner decision after the run of 2026-12-09 below passed). `--cohort staging-2020` gives the run they had before.
 
-`--source-dataset-stem` sets all three cohort tables at once; each `--source-*-fqn` overrides one.
+| input | default (staging datalake) | on `--cohort staging-2020` | flag |
+|---|---|---|---|
+| messages | `gfw-int-ais-staging-datalake.measures_v1.messages_positions` | `pipe_ais_test_202408290000_internal.messages_positions` | `--source-messages-fqn` |
+| `segment_info` | `…segments_v1.segment_info` | `_published.segment_info` | `--source-segment-info-fqn` |
+| `segs_activity` | `…summarized_positions_v1.segs_activity` | `_published.segs_activity` | `--source-segs-activity-fqn` |
+| named anchorages | the production reference table production v5 reads (`named_anchorages_v20260302`), on either cohort | | `--named-anchorages` |
+| thinned messages (step 2 alone) | none | none | `--thinned-message-table` |
 
-The default window is `2020-01-01` to `2020-12-31`. `--start` and `--end` are **inclusive**; the workflow passes pipe-anchorages `end + 1 day`, since its `--end-date` is exclusive. The cohort holds 142 vessels of 2020 data; its name carries the snapshot date, not the data date. Other targets: README § "Source data targets".
+The datalake's three are the tables the staging DAG gives pipe-anchorages v5.0.1, DIT's version (the port-visits tables' descriptions). `--source-dataset-stem` sets all three 2020-cohort tables at once and needs `--cohort staging-2020` (the datalake's datasets follow no stem; without it the stem is refused); each `--source-*-fqn` overrides one.
 
-**The staging datalake (`--cohort staging-datalake`, opt-in since 2026-12-09).** Both port-visits workflows take it (`dit.cohorts`). The three per-table flags left unset read `gfw-int-ais-staging-datalake.measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity`: the tables the staging DAG gives pipe-anchorages v5.0.1, DIT's version (the port-visits tables' descriptions). The window defaults to June 2026.
-- Schema fit: step 1 reads `seg_id`, `lat`, `lon`, `timestamp`, `speed`; step 2 `segment_info`'s `seg_id`, `ssvid`, `vessel_id` and the bad segments' `overlapping_and_short`. All present; both steps' queries dry-run (2026-12-09). Step 1 over June 2026 is 1.13 GB, step 2's inputs 0.09 GB.
-- `--source-dataset-stem` is refused with it (its datasets follow no stem), and `cross_version_ais.py --baseline-production` refuses it (production defines the inputs).
-- It changes: `ais.py` reads live, so the sources' last-modified times go into its cache key and are checked again before the comparison; `cross_version_ais.py` pins by copy.
+The default window is the datalake's, `2025-05-01` to `2026-07-31`; on `--cohort staging-2020` it is `2020-01-01` to `2020-12-31` (142 vessels of 2020 data; the cohort's name carries the snapshot date, not the data date). `--start` and `--end` are **inclusive**; the workflow passes pipe-anchorages `end + 1 day`, since its `--end-date` is exclusive. Other targets: README § "Source data targets".
+
+**The staging datalake.**
+- Schema fit: step 1 reads `seg_id`, `lat`, `lon`, `timestamp`, `speed`; step 2 `segment_info`'s `seg_id`, `ssvid`, `vessel_id` and the bad segments' `overlapping_and_short`. All present; both steps' queries dry-run (2026-12-09).
+- Data and cost over the window (2026-12-10): `messages_positions` has 6.4 to 16.7 M rows in every month from 2025-05 to 2026-07 (about twice as many from 2026-05, the kpler era). Step 1 over the window reads 10.25 GB, a daily step-1 job about 0.07 GB, step 2's inputs 0.09 GB a job; a default run reads 31.9 GB (dry runs). The run of 2026-12-09 used June 2026: 1.13 GB for step 1.
+- `cross_version_ais.py --baseline-production` takes no cohort: it refuses any typed `--cohort` (production defines the inputs), resolves none, and pins production's three tables only. No staging table reaches its pins, its log or its bindings (tested).
+- It changes: `ais.py` reads live, so the sources' last-modified times go into its cache key and are checked again before the comparison; `cross_version_ais.py` pins by copy (39.7 GB of copies on the default window).
+- **The switch changed the cache keys.** A default run reads other tables over other dates, and the datalake's versions are in its key, so no earlier row is a hit. A run with `--cohort staging-2020` has the params of the old default; its full key still misses its old rows once, since this file's sha1 is in the key and the file changed. Results from before the switch are not comparable with the new default's: other vessels, years and lineage.
 - It has a usable thinned table: `port_visits_v1.raw_port_events` is one partitioned table (11.2 M rows, 1.1 GB), unlike the 2020 cohort's date-sharded one, so `--steps port_visits --thinned-message-table` can read it directly. Not the default of anything; pin it by passing it to a run with variants, which copies it.
-- Why opt-in: no run on it yet. The run that would decide the switch: `ais.py --cohort staging-datalake`, three modes, in Cloud Build (18 Dataflow jobs, about 5 GB read).
 
 ### Workers
 
-- `--max-num-workers` defaults to **4**, sized for the staging cohort. Production runs step 2 with 100 (250 in the v5 backfill). Use e.g. 16 for one month of production data.
+- `--max-num-workers` defaults to **4**, sized for the 2020 staging cohort; unchanged by the switch to the datalake (the run of 2026-12-09 passed with it on June 2026; the 15-month window has not run). Production runs step 2 with 100 (250 in the v5 backfill). Use e.g. 16 for one month of production data.
 - Machine type and disk mirror production's daily AIS run (`STEP_WORKER_SIZING`): **e2-custom-4-10496** for step 1, **e2-custom-4-10752** for step 2, 50 GB on both (since 2026-12-03; e2-highmem-4 on both before). A Dataflow run on the staging cohort logs a hint to pass a smaller `--worker-machine-type`.
   - Since composer PR #3172 (2026-12-02), production sizes a task's workers by the data volume its DAG gives the stage (`DataVolume` in composer's `gfw/common/config/sizing.py`). For port visits: the daily AIS DAG gives MEDIUM (the two types above), the AIS backfill DAG HIGH (e2-highmem-4 on both steps), the daily VMS DAG LOW (e2-custom-4-9216 and e2-custom-4-5120).
   - DIT mirrors MEDIUM for every job. Production's choice belongs to the DAG, not to the job: the backfill's step 2 spans the same history as the daily's (2012 to the run's day) and still gets HIGH, so a DIT job's length cannot tell which to mirror. Composer's docstring also says HIGH is the machine types from before the sizing, not measured. So, unlike pipe-gaps, port visits does not pick its sizing by job length.
@@ -191,7 +194,7 @@ No cloud call, all at parse time or before the run context is resolved:
 
 The test runs step 2 alone (`--steps port_visits`), so the inputs are the same for every variant and step 1 stays out of the result.
 
-- **`--thin-once`** runs step 1 once over the window, on the head's images, into `port_events_<suffix>_input`, and every variant reads that table. This is the default for the staging cohort: its `raw_port_events` exists only as 365 legacy date-sharded tables (`raw_port_events_20200101` to `_20201230`, checked with `bq ls` on 2026-12-02; no partitioned table in `_internal` or `_published`), and DIT does not read sharded tables. Step 1 is unchanged by the PR, so the head runs it. It reads the 2020 messages, about 4.4 GB (a dry run of 2026-11-19).
+- **`--thin-once`** runs step 1 once over the window, on the head's images, into `port_events_<suffix>_input`, and every variant reads that table. This is the way for the 2020 staging cohort (`--cohort staging-2020`): its `raw_port_events` exists only as 365 legacy date-sharded tables (`raw_port_events_20200101` to `_20201230`, checked with `bq ls` on 2026-12-02; no partitioned table in `_internal` or `_published`), and DIT does not read sharded tables. Step 1 is unchanged by the PR, so the head runs it. It reads the 2020 messages, about 4.4 GB (a dry run of 2026-11-19).
 - **`--thinned-message-table <table>`** (a partitioned table, e.g. production's `raw_port_events` for a later run on production data): a run with any variant other than the plain ones copies it once at run start over `[--start, --end]` (`dit.bq.pin_source_into_experiment`, role `port_visits_thinned`, 7-day expiry, refused above `--pin-max-gb`), and every variant reads the copy. `--reuse-pin <stamp>` reruns on the same copy. A run of plain variants reads the table as given, as before.
 
 ### What is compared
@@ -220,14 +223,15 @@ git -C "$PROJECTS/anchorages_pipeline" fetch origin pull/184/head:refs/remotes/o
 git -C "$PROJECTS/anchorages_pipeline" worktree add --detach /tmp/pa-pr184 cd3f9b0
 cd /tmp/pa-pr184
 
-# The plan: 6 variants, 16 Dataflow jobs; creates nothing, reads no commit
-dit run "$DIT/workflows/port_visits/ais.py" --dry-run \
+# The plan: 6 variants, 16 Dataflow jobs; creates nothing, reads no commit.
+# --cohort staging-2020: the cohort this test ran on (the default until 2026-12-10).
+dit run "$DIT/workflows/port_visits/ais.py" --dry-run --cohort staging-2020 \
     --experiment-id pr184 --steps port_visits --thin-once \
     --modes 1_bf:full@base,1_bf,1_bf:full-state,1_bf:incremental,2_bfd:incremental,7_bfdrerun:incremental \
     --base-image "$BASE_IMAGE" --image-tag "$HEAD_IMAGE" --worker-image "$HEAD_IMAGE"
 
 # The run: the same flags without --dry-run, plus a smaller machine for the staging cohort
-dit run "$DIT/workflows/port_visits/ais.py" \
+dit run "$DIT/workflows/port_visits/ais.py" --cohort staging-2020 \
     --experiment-id pr184 --steps port_visits --thin-once --parallel \
     --modes 1_bf:full@base,1_bf,1_bf:full-state,1_bf:incremental,2_bfd:incremental,7_bfdrerun:incremental \
     --base-image "$BASE_IMAGE" --image-tag "$HEAD_IMAGE" --worker-image "$HEAD_IMAGE" \
@@ -287,16 +291,19 @@ cd "$PROJECTS/anchorages_pipeline"   # clean, merged into origin/main: runs the 
 # See the plan; creates nothing, reads no commit
 dit run "$DIT/workflows/port_visits/ais.py" --dry-run
 
-# Cheapest real run: one mode, one month, no comparison
-dit run "$DIT/workflows/port_visits/ais.py" --modes 1_bf --start 2020-01-01 --end 2020-01-31
+# Cheapest real run: one mode, one month of the staging datalake, no comparison
+dit run "$DIT/workflows/port_visits/ais.py" --modes 1_bf --start 2026-06-01 --end 2026-06-30
 
-# Mode equivalence, three modes in parallel, staging year
+# Mode equivalence, three modes in parallel, the default window (2025-05-01 to 2026-07-31)
 dit run "$DIT/workflows/port_visits/ais.py" --parallel
+
+# The same on the 2020 cohort, the default until 2026-12-10
+dit run "$DIT/workflows/port_visits/ais.py" --cohort staging-2020 --parallel
 
 # Step 1 alone: incrementality, compared on (identifier, timestamp)
 dit run "$DIT/workflows/port_visits/ais.py" --steps thin_port_messages --parallel
 
-# Step 1 loaded in 12 monthly slices at once, against one job
+# Step 1 loaded in 15 monthly slices at once, against one job (12 on --cohort staging-2020)
 dit run "$DIT/workflows/port_visits/ais.py" --steps thin_port_messages --modes 1_bf,6_parallel
 
 # Unmerged code: build its overlay image first
@@ -304,7 +311,7 @@ dit run "$DIT/workflows/port_visits/ais.py" --steps thin_port_messages --modes 1
 dit run "$DIT/workflows/port_visits/ais.py" --image-tag <image> --worker-image <image>
 
 # Local check of the working tree, no Dataflow
-dit run "$DIT/workflows/port_visits/ais.py" --runner docker --build-from-source --modes 1_bf --start 2020-01-01 --end 2020-01-07
+dit run "$DIT/workflows/port_visits/ais.py" --cohort staging-2020 --runner docker --build-from-source --modes 1_bf --start 2020-01-01 --end 2020-01-07
 ```
 
 In Cloud Build, `make dit-cloud` from this repository's checkout. The Makefile sets the Beam pin (2.76.0) for this pipeline. The 2026-11-19 staging smoke (build `5f87695c`, run history below) as a pasteable command, with `PROJECTS` pointing at a directory holding a fresh, clean clone of `anchorages_pipeline` (so no untracked local files are uploaded) and `REF=v5.0.1`, a reviewed tag that therefore runs the default v5.0.1 overlay image:
@@ -313,7 +320,7 @@ In Cloud Build, `make dit-cloud` from this repository's checkout. The Makefile s
 CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT= make dit-cloud \
     PROJECTS=/path/to/clean-clones PIPELINE=anchorages_pipeline REF=v5.0.1 \
     WORKFLOW=workflows/port_visits/ais.py \
-    ARGS="--parallel --experiment-id pv-v501-smoke --worker-machine-type e2-standard-2 --disk-size-gb 25"
+    ARGS="--cohort staging-2020 --parallel --experiment-id pv-v501-smoke --worker-machine-type e2-standard-2 --disk-size-gb 25"
 ```
 
 Run it as your own account (the empty `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT=`), and check `gcloud builds list` afterwards: a hung submission has been retried into a duplicate build before.
@@ -348,7 +355,7 @@ Its bindings run plain modes only. `ais.py`'s variant flags (`--visits`, `--base
 ```bash
 dit run workflows/port_visits/cross_version_ais.py \
     --experiment-id my-change \
-    --start 2020-01-01 --end 2020-12-31 \
+    --cohort staging-2020 \
     --binding before=v5.0.1 \
     --binding after=<branch or sha> \
     --binding-image-tag after=<overlay image> --binding-worker-image after=<overlay image> \
@@ -391,11 +398,12 @@ Evidence recorded in this repository. Builds are Cloud Build ids; "run" is DIT's
 | 2026-10-23 | production baseline dry run as `automated-testing@` | build `947240a8` | job found, all four time-travel reads dry-run |
 | 2026-10-23 | production baseline, PR #176 vs production's 2026-10-20 output, full history | build `7781dd48` | DIFFERENT, consistent with #176. Production 412,190,532 rows (2,801 with a duplicate `visit_id`), the PR 412,181,996, all unique; 9,789 rows only in production (6,849 of them zero-duration), 1,361 only in the PR; 2,715 shared visits changed, 2,342 of them longer. Dataflow took 99 minutes at 100 × e2-standard-2. Breakdown in the baseline doc |
 | 2026-11-19 | staging smoke on today's default image (`v5.0.1-767770f-temp-dataset-905dc761`), three modes, both steps, experiment `pv-v501-smoke`, e2-standard-2 / 25 GB passed explicitly (`--worker-machine-type`, `--disk-size-gb`) for this staging run, smaller than the production-mirrored default of e2-highmem-4 / 50 GB | build `5f87695c` | 18 Dataflow jobs done; 10,596 visits per mode; all three pairs IDENTICAL. Also showed private worker IPs and `automated-testing@` reading the v20260302 named-anchorages table |
-
 | 2026-12-03 | PR #184 test (incremental port visits): base main a9a9d4c full rebuild against the PR head cd3f9b0 as `1_bf`, `1_bf:full-state`, `1_bf:incremental`, `2_bfd:incremental` and `7_bfdrerun:incremental`; staging 2020, `--steps port_visits --thin-once`, e2-standard-2 / 25 GB passed explicitly; laptop run from a clean clone at cd3f9b0, DIT at da28ec6 | run `a4e457827b92`, experiment `pr184` | 16 Dataflow jobs done in about 60 minutes. All 5 visits comparisons IDENTICAL (10,596 visits matched each). All 3 state comparisons of 2020-12-31 IDENTICAL (309 vessels each; `open_visits` excluded by table-check). The open visits compared by hand (a query over the four state views, `TO_JSON_STRING` of each vessel's `open_visits` ordered by `visit_id`, events included): 174 open visits, identical for all 309 vessels in every variant. Output expiry (#109) applied live: every output, views included, expires 2027-01-02 (30 days) |
 | 2026-12-04 | PR #184 April 2026 production test: head cd3f9b0 `1_bf` against `2_bfd:incremental --tail-days 29`, `--steps port_visits` from pinned production `raw_port_events`, live datalake `segment_info` / `segs_activity`, production-mirrored sizing, cap 4; Cloud Build on `ditbox:py313` (#110), `BEAM_VERSION=2.78.0`, DIT at 93544fb | build `d76e37e4`, run `5d290ce2750a`, experiment `pr184-apr26b` | 31 Dataflow jobs done, 10:02 to 17:40 UTC. NOT IDENTICAL: 3,539,636 visits identical, 106 differ (0.003 %) on 87 vessels, every one at same-instant records of several segments, the exception the PR documents (§ "The April 2026 production test"). Inputs unchanged during the run (job history). State table 34.5 GiB after 30 runs vs 4.7 GiB of visits. Outputs expire 2027-01-03, the pin 2026-12-11 |
+| 2026-12-09 | `cross_version_ais.py --dry-run --cohort staging-datalake`, one binding (v5.0.1), DIT 7618c66: access check | build `c6f37f8f` | passed: `automated-testing@` reads `measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity`; the copies' dry runs estimate 4.21, 0.12 and 0.16 GB (June 2026) |
+| 2026-12-09 | `ais.py --cohort staging-datalake --runner dataflow --parallel`, three modes, both steps, default v5.0.1 overlay image, production-mirrored sizing, DIT 7618c66; June 2026 (the window then, not today's default) | build `d3904432`, run `f4dfe24ef0dd` | 2 of 2 comparisons IDENTICAL (each mode against `1_bf`), 1,415 visits each; about 62 minutes. Outputs expire after 30 days. The run that decided the switch of the default (2026-12-10) |
 
-The October runs predate v5.0.1 and used the October overlay images; the 2026-11-19 smoke is the one run on today's default image.
+The October runs predate v5.0.1 and used the October overlay images; the 2026-11-19 smoke and the 2026-12-09 datalake run are on today's default image. No run on the default window since 2026-12-10 (2025-05-01 to 2026-07-31) yet.
 
 **Not run yet:**
 

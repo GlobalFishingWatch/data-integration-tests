@@ -303,7 +303,17 @@ def test_a_disk_flag_alone_keeps_the_memory_hint():
 
 
 def _pv_args(*cli):
-    return port_visits.parse_args([*INFRA_ARGV, *cli])
+    # Written on the 2020 cohort's window (the default until 2026-12-10).
+    return port_visits.parse_args([*INFRA_ARGV, "--cohort", "staging-2020", *cli])
+
+
+def test_port_visits_memory_hint_stays_quiet_on_the_default_cohorts_long_window():
+    """The staging datalake (the default since 2026-12-10) counts as staging data:
+    its 457-day step-1 job gets no memory hint."""
+    args = port_visits.parse_args([*INFRA_ARGV])
+    assert args.cohort == "staging-datalake" and (args.start, args.end) == (
+        "2025-05-01", "2026-07-31")
+    assert port_visits.step1_memory_hint(args) is None
 
 
 def test_port_visits_warns_for_a_long_step_1_job_on_production_messages():
@@ -731,7 +741,8 @@ def _ctx():
 
 @pytest.mark.parametrize("module, argv", [
     (gaps_modes, ["--modes", "1_bf"]),
-    (gaps_outage, ["--no-pin"]),
+    # --no-pin needs frozen sources: the 2020 cohort's.
+    (gaps_outage, ["--cohort", "staging-2020", "--no-pin"]),
 ])
 @pytest.mark.parametrize("cli, cli_sizing, daily, backfill, hinted", [
     ([], WorkerSizing(), GAPS_DAILY, GAPS_BACKFILL, True),

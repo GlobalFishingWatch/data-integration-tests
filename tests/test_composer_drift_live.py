@@ -78,8 +78,9 @@ def test_port_visits_is_in_sync_with_production(live) -> None:
 
 
 #: Specs declared ``in_sync=True`` that drift at composer ``origin/main`` today,
-#: with why. Read with the drift runner at composer 38c57d3cc (2026-12-03). Remove
-#: an entry when the workflow is ported: the strict xfail then fails until it is.
+#: with why. Read with the drift runner at composer 38c57d3cc (2026-12-03); the
+#: pipe-segment entries again at 728f967eb (2026-12-10). Remove an entry when the
+#: workflow is ported: the strict xfail then fails until it is.
 KNOWN_DRIFT = {
     "pipe_gaps/mode_equivalence": (
         "the AIS v5 DAG runs pipe-gaps v0.18.0 since composer PR #3182 (2026-12-02), "
@@ -87,12 +88,14 @@ KNOWN_DRIFT = {
         "composer PR #3172 (2026-12-02); DIT drives v0.17.1 on e2-custom-2-3072"
     ),
     "pipe_segment/identity_match_key": (
-        "the AIS v3 DAG runs pipe-segment v6.1.0, with renamed commands, since "
-        "composer PR #3167 (2026-11-30); DIT drives v5.1.0"
+        "the AIS v3 DAG runs pipe-segment v6.1.1, with renamed commands (v6.1.0 since "
+        "composer PR #3167, 2026-11-30; v6.1.1 since PR #3195, 2026-12-05); DIT "
+        "drives v5.1.0"
     ),
     "pipe_segment/ais": (
-        "the AIS v3 DAG runs pipe-segment v6.1.0, with renamed commands, since "
-        "composer PR #3167 (2026-11-30); DIT drives v5.1.0"
+        "the AIS v3 DAG runs pipe-segment v6.1.1, with renamed commands (v6.1.0 since "
+        "composer PR #3167, 2026-11-30; v6.1.1 since PR #3195, 2026-12-05); DIT "
+        "drives v5.1.0"
     ),
 }
 

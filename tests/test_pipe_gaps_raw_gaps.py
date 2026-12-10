@@ -273,7 +273,9 @@ def test_outage_dry_run_builds_the_four_jobs_offline(monkeypatch) -> None:
         patch.object(raw_gaps, "check_job", side_effect=checked.append),
         patch.object(outage.dit_compare, "compare_tables") as compare,
     ):
-        assert outage.main(["--dry-run", "--no-pin", "--synthetic-outage"]) == 0
+        # The 2020 cohort: frozen, so --no-pin is accepted (and its dates are below).
+        assert outage.main(["--cohort", "staging-2020", "--dry-run", "--no-pin",
+                            "--synthetic-outage"]) == 0
 
     context.assert_not_called()
     compare.assert_not_called()
@@ -312,7 +314,8 @@ def _ctx() -> RunContext:
 
 @pytest.mark.parametrize("module, argv", [
     (modes, ["--modes", "1_bf,2_bfd"]),
-    (outage, ["--no-pin"]),
+    # --no-pin needs frozen sources: the 2020 cohort's.
+    (outage, ["--cohort", "staging-2020", "--no-pin"]),
 ])
 def test_workflows_record_view_and_table_and_compare_the_views(module, argv) -> None:
     rows: list[Any] = []

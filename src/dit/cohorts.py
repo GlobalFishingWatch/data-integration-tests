@@ -9,14 +9,18 @@ one set of vessels, one data window. DIT has two AIS staging cohorts:
   (table metadata, read 2026-12-09), except ``normalized_messages``, last
   modified on 2026-06-03 (cause not checked). Only the pipe-segment workflows
   read that table, and they pin it by copy. So a run may read the cohort's
-  tables live. The default of every existing workflow.
+  tables live. The default of ``encounters/ais.py`` and
+  ``pipe_segment/identity_match_key.py``; the pipe-events workflows read its
+  tables without ``--cohort``.
 * ``staging-datalake``: ``gfw-int-ais-staging-datalake``, the staging copy of
   production's pipe5 datalake (``gfw-int-ais-datalake``), one dataset per
   stage. 500 vessels (a superset of the 142), 2012-01-01 to 2026-11-19, about
   50 to 65 times the bytes of the 2020 cohort (5 to 6 times in 2020 alone).
   Not frozen: the staging DAG rebuilt
   every partition on 2026-12-03 to 12-06, and appends a day of normalized
-  messages daily. The default for new workflows.
+  messages daily. The default for new workflows, and since 2026-12-10 for
+  the pipe-gaps workflows, the port-visits workflows and
+  ``pipe_segment/ais.py``, after a passing run of each on it (2026-12-09).
 
 What a cohort records (:class:`Cohort`):
 
@@ -28,8 +32,8 @@ What a cohort records (:class:`Cohort`):
   read from partition metadata and the tables' first and last timestamps,
   never from the cohort's name (the 2020 cohort's name holds its snapshot
   date, 2024-08-29, not its data's year).
-* ``window``: the narrow default window of a run on the cohort, both days
-  included. A run without date flags stays cheap through it.
+* ``window``: the default window of a run on the cohort, both days included.
+  A run without date flags stays within it, and so within a known cost.
 * ``frozen``: whether a run may read the tables live. A run on a cohort that is
   not frozen either pins its sources by copy (the cross-version wrappers,
   ``outage_recovery.py``, the pipe-segment workflows) or records the sources'
@@ -44,8 +48,10 @@ How a workflow uses it:
    value typed on the command line can be told from a default.
 3. After parsing, :func:`fill_sources` gives every source flag left at
    ``None`` the cohort's table for its role, and :func:`fill_dates` gives the
-   date flags the cohort's window. A workflow keeps its own date defaults for
-   its default cohort (the 2020 workflows differ: a year, a month).
+   date flags the cohort's window. A workflow older than cohorts keeps its own
+   2020 date defaults for ``staging-2020`` (they differ: a year, a month), so
+   ``--cohort staging-2020`` is the run it was before cohorts existed, whatever
+   the workflow's default cohort is now.
 
 Explicit flags always win, so ``--cohort staging-datalake
 --source-messages <table>`` reads that table and the cohort's others.
@@ -165,9 +171,13 @@ _DATALAKE = "gfw-int-ais-staging-datalake"
 #: yesterday (2026-12-07 when read). Providers in the normalized messages:
 #: orbcomm until 2019, orbcomm and spire in 2020, spire, exactearth,
 #: marinetraffic and ais-listener from 2024 to 2026-03, kpler (no receiver)
-#: from about 2026-04-22. The default window, June 2026, is a closed month in
-#: the current provider era; on the tables the workflows read it costs about
-#: as much as the 2020 cohort's whole year.
+#: from about 2026-04-22. The default window, 2025-05-01 to 2026-07-31 (owner
+#: decision, 2026-12-10; June 2026 before), holds much more data than the 2020
+#: cohort and is still small enough that processing time is not the main cost
+#: of a run. It spans the provider switch and stays off the live edge. Every
+#: table the workflows read has data over it and over pipe-gaps' one-day
+#: lookback (partition metadata, read 2026-12-10); a default run reads 30 to
+#: 135 GB, depending on the workflow (dry runs, README § "Source data targets").
 STAGING_DATALAKE = Cohort(
     name="staging-datalake",
     description=(
@@ -185,7 +195,7 @@ STAGING_DATALAKE = Cohort(
     },
     first_day=date(2012, 1, 1),
     last_day=date(2026, 11, 19),
-    window=(date(2026, 6, 1), date(2026, 6, 30)),
+    window=(date(2025, 5, 1), date(2026, 7, 31)),
     frozen=False,
     vessels=500,
 )
@@ -218,7 +228,8 @@ def add_cohort_arg(parser: argparse.ArgumentParser, *, default: str) -> None:
         default=default,
         help=(
             "Named source set: gives every source flag left unset the cohort's table, "
-            "and a run on a cohort other than the default its narrow default window. "
+            "and the date flags left unset the cohort's default window (on staging-2020, "
+            "the 2020 dates the workflow had before cohorts existed). "
             f"Explicit source and date flags win. Default: {default}. {lines}. "
             "See README.md, Source data targets."
         ),
@@ -274,7 +285,7 @@ def fill_dates(
     args: argparse.Namespace,
     cohort: Cohort,
     *,
-    default_cohort: str,
+    defaults_cohort: str,
     defaults: tuple[str, str],
     start: str = "start",
     end: str = "end",
@@ -282,11 +293,13 @@ def fill_dates(
 ) -> None:
     """Set the date attributes left at ``None``.
 
-    On the workflow's default cohort they get the workflow's own ``defaults``
-    (so a run without flags is the run it was before cohorts existed); on any
-    other cohort they get the cohort's window.
+    On ``defaults_cohort``, the cohort the workflow's own ``defaults`` were
+    chosen for, they get those ``defaults``; on any other cohort they get the
+    cohort's window. A workflow older than cohorts passes ``staging-2020`` and
+    its 2020 dates, so ``--cohort staging-2020`` is the run it was before
+    cohorts existed, whichever cohort is its default.
     """
-    if cohort.name == default_cohort:
+    if cohort.name == defaults_cohort:
         values = defaults
     else:
         values = window_dates(cohort, end_exclusive=end_exclusive)

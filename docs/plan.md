@@ -237,13 +237,13 @@ STAGING_2020, STAGING_DATALAKE; COHORTS: Mapping[str, Cohort]
 def get(name) -> Cohort: ...                                   # SystemExit naming the known ones
 def add_cohort_arg(parser, *, default: str) -> None: ...       # --cohort
 def fill_sources(args, cohort, sources: Mapping[dest, role | {cohort: role}], *, flags=None) -> None: ...
-def fill_dates(args, cohort, *, default_cohort, defaults, start="start", end="end",
-               end_exclusive=False) -> None: ...
+def fill_dates(args, cohort, *, defaults_cohort, defaults, start="start", end="end",
+               end_exclusive=False) -> None: ...                # renamed from default_cohort, 2026-12-10
 def source_versions(fqns) -> dict[str, str] | None: ...       # None when every source is frozen (cohort table or DIT pin); best effort
 def warn_if_sources_changed(versions) -> list[str]: ...       # best effort; never fails a run
 ```
 
-The two AIS staging cohorts as named source sets, recommended by `docs/workflow-reconciliation-2026-06.md` § 4 (option 2) and built when the second staging cohort arrived (the staging datalake, one dataset per stage). A workflow's source and date flags default to `None`; after parsing it fills what is unset from the cohort (explicit flags win). On the workflow's default cohort its own date defaults stay, so a run without flags is unchanged; on another cohort the dates are the cohort's `window`. A cohort that is not `frozen` is pinned by copy, or read live with `source_versions` in the run-cache key and `warn_if_sources_changed` before comparing. Roles name tables, not pipeline inputs; a workflow whose input differs per cohort maps it per cohort (pipe-gaps: `messages_positions` on the 2020 cohort, `research_messages` on the datalake). VMS and AIS production are not cohorts (yet): their workflows keep their own flags.
+The two AIS staging cohorts as named source sets, recommended by `docs/workflow-reconciliation-2026-06.md` § 4 (option 2) and built when the second staging cohort arrived (the staging datalake, one dataset per stage). A workflow's source and date flags default to `None`; after parsing it fills what is unset from the cohort (explicit flags win). On `defaults_cohort`, the cohort the workflow's own date defaults were chosen for (`staging-2020` for every workflow older than cohorts), those defaults stay; on another cohort the dates are the cohort's `window`. So `--cohort staging-2020` is the run a workflow had before cohorts existed, whichever its default cohort is (since 2026-12-10 the staging datalake for the pipe-gaps, port-visits and `pipe_segment/ais.py` workflows; window 2025-05-01 to 2026-07-31). A cohort that is not `frozen` is pinned by copy, or read live with `source_versions` in the run-cache key and `warn_if_sources_changed` before comparing. Roles name tables, not pipeline inputs; a workflow whose input differs per cohort maps it per cohort (pipe-gaps: `messages_positions` on the 2020 cohort, `research_messages` on the datalake). VMS and AIS production are not cohorts (yet): their workflows keep their own flags.
 
 ### `dit.orchestration` (2026-11-24)
 

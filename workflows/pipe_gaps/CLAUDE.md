@@ -85,7 +85,10 @@ the staged path is compared against. Per the contract above:
 
 ### Worked example
 
-For `outage_recovery.py` defaults (one-day outage on `2020-12-29`).
+For `outage_recovery.py --cohort staging-2020` (one-day outage on
+`2020-12-29`; the default until 2026-12-10. The default cohort is now the
+staging datalake, whose window gives the same shape over 2025-05-01 to
+2026-07-31, with the outage on 2026-07-29).
 Workflow dates are inclusive; the pipeline ranges below show the
 exclusive upper bound actually passed (`inclusive end + 1`):
 
@@ -192,11 +195,18 @@ every job ends at `--end`.
 
 ### Worked example
 
-Default run, `--n-hours-before 12`:
+`--cohort staging-2020` (the default until 2026-12-10), `--n-hours-before 12`:
 
 ```
 messages copy:  DATE(timestamp) in [2019-12-31, 2021-01-01)   4.41 GB (the whole staging table)
 segments copy:  all rows                                       4.1 MB
+```
+
+The default run since 2026-12-10, on the staging datalake (dry runs, 2026-12-10):
+
+```
+messages copy:  DATE(timestamp) in [2025-04-30, 2026-08-01)   17.8 GB of research_messages
+segments copy:  all rows                                       0.16 GB
 ```
 
 Names (`<stamp>` is the run's start time in UTC, e.g. `20261119t101500z`):

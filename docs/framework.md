@@ -69,12 +69,12 @@ A workflow reads one of four source targets. All four are first-class choices.
 
 | Target | Size | Use |
 |---|---|---|
-| AIS staging cohort, 2020 (`--cohort staging-2020`) | about 4 GB, 2020 only, 142 vessels; no running pipeline rewrites it | The default of every existing workflow. Cheap and safe. Too thin for some behaviour. |
-| AIS staging datalake (`--cohort staging-datalake`) | about 260 GB, 2012 to 2026-11, 500 vessels, rebuilt by its DAG | The default for new workflows; an opt-in on seven existing ones. Production's pipe5 structure. One month by default. |
+| AIS staging cohort, 2020 (`--cohort staging-2020`) | about 4 GB, 2020 only, 142 vessels; no running pipeline rewrites it | The default of `encounters/ais.py` and `identity_match_key.py`, read by the pipe-events workflows; an opt-in elsewhere, with the run each workflow had before 2026-12-10. Cheap and safe. Too thin for some behaviour. |
+| AIS staging datalake (`--cohort staging-datalake`) | about 260 GB, 2012 to 2026-11, 500 vessels, rebuilt by its DAG | The default for new workflows, and since 2026-12-10 for the pipe-gaps, port-visits and `pipe_segment/ais.py` workflows. Production's pipe5 structure. Default window 2025-05-01 to 2026-07-31. |
 | VMS | about 500 GB, 2012 onward | Realistic data at a low cost per window. |
 | AIS production | tens of TB | Final integration tests only, on a narrow window. |
 
-The rule is that **a run without flags stays cheap**: a small cohort for the first target, a narrow date window for the others. The two staging cohorts are named source sets (`dit.cohorts`): a workflow maps its source flags to cohort roles, and `--cohort` fills the flags left unset. A cohort that is not frozen is pinned by copy, or its sources' last-modified times go into the run-cache key and are checked before comparing. The full inventory, with tables and traps, is in [`README.md`](../README.md) § Source data targets.
+The rule is that **a run without flags stays cheap**: through a bounded default window chosen per source set (the staging datalake's: 2025-05-01 to 2026-07-31), and through the small 2020 cohort for `--cohort staging-2020`. The two staging cohorts are named source sets (`dit.cohorts`): a workflow maps its source flags to cohort roles, and `--cohort` fills the flags left unset. A cohort that is not frozen is pinned by copy, or its sources' last-modified times go into the run-cache key and are checked before comparing. The full inventory, with tables and traps, is in [`README.md`](../README.md) § Source data targets.
 
 ---
 
@@ -86,7 +86,7 @@ Most workflows follow the same steps. The pipeline-specific parts are the comman
 |---|---|---|
 | 1. Parse arguments | Validate everything that can be validated without a cloud call: modes, steps, dates, worker cap, experiment id. | `add_dataset_args`, `add_dataflow_args`, `add_experiment_id_arg`, `add_modes_arg`, `add_max_num_workers_arg`, `add_worker_sizing_args` |
 | 2. Resolve the run context | Which commit of the pipeline runs, whether it is reviewed, which image runs it, and a run id. | `resolve_run_context` (section 7) |
-| 3. Pin the sources | Copy what the pipeline will read, so every job of the run reads the same data. Cross-version and outage workflows do this; plain mode-equivalence workflows on the frozen staging cohort do not. | `dit.bq.pin_source_into_experiment` (section 5) |
+| 3. Pin the sources | Copy what the pipeline will read, so every job of the run reads the same data. Cross-version, outage and pipe-segment workflows do this; plain mode-equivalence workflows that read live (pipe-gaps, port visits, encounters) do not, and record the sources' versions instead when the cohort is not frozen. | `dit.bq.pin_source_into_experiment` (section 5) |
 | 4. Run the jobs | One or more pipeline invocations per mode or binding, through a runner. | `dit.runners.docker.run`, `dit.runners.dataflow.run` |
 | 5. Compare | Pairwise table comparison on the workflow's keys. | `dit.compare.compare_tables` |
 | 6. State the verdict | Log IDENTICAL or DIFFERENT per pair and return the exit code the shape defines (section 4). | per workflow |
@@ -109,11 +109,11 @@ compare_tables(table_a, table_b, keys=[...], view_suffix="", tolerance={...})
 dit run workflows/port_visits/ais.py --runner dataflow --parallel
 ```
 
-This is mode equivalence for port visits on the staging cohort.
+This is mode equivalence for port visits on the AIS staging datalake, its default cohort since 2026-12-10, over 2025-05-01 to 2026-07-31.
 
-1. `parse_args` resolves the three default modes and the worker cap (default 4).
+1. `parse_args` resolves the three default modes, the cohort's three tables and window, and the worker cap (default 4).
 2. `resolve_run_context` reads the pipe-anchorages checkout. A clean checkout of a commit merged into `origin/main` is "reviewed" and runs the workflow's default image.
-3. Nothing is pinned: the staging cohort does not change.
+3. Nothing is pinned. The datalake changes, so the sources' last-modified times go into each mode's cache key and are checked again before the comparison. (On `--cohort staging-2020`, which does not change, nothing is recorded.)
 4. Each mode runs the pipeline's two steps into its own output tables. Each mode goes through the run cache, so a mode that already ran with the same code and parameters is skipped.
 5. The output tables are compared on `visit_id`, each with the first mode, `1_bf`: two pairs (`--compare reference`, the default since 2026-12-03; `--compare all-pairs` compares all three).
 6. The exit code is 0 only if every pair compared is identical.
@@ -663,7 +663,7 @@ The process and the checklist for a pipeline are in [`pipeline-contract.md`](pip
 | 1. Audit | Check the pipeline against the contract. Record gaps in the matrix. A workaround in the workflow for a missing contract item needs an entry in the Plan changelog. |
 | 2. Read production | Find the DAG's tasks with `dit composer-dag <snapshot> --task-prefix <group>`. Mirror their order, commands and flags. |
 | 3. Write the workflow | `workflows/<pkg>/<name>.py` with `main(argv) -> int`. Build each step's command line in a pure function. Use the `dit.workflow` helpers for arguments, the worker cap, sizing and the run context. |
-| 4. Choose defaults | `--cohort` with `staging-datalake` as the default (`dit.cohorts`): its tables, and its one-month window as the default dates; or a narrow window on a larger target. Dates inside the data that is really there: check partition metadata, not the cohort's name. A cohort that is not frozen is pinned or version-checked. Document new tables in the README and add their role to the cohort. |
+| 4. Choose defaults | `--cohort` with `staging-datalake` as the default (`dit.cohorts`): its tables, and its window (2025-05-01 to 2026-07-31) as the default dates; or a narrow window on a larger target. Dates inside the data that is really there: check partition metadata, not the cohort's name. A cohort that is not frozen is pinned or version-checked. Document new tables in the README and add their role to the cohort. |
 | 5. Decide the image policy | A published default with auto-build, or an overlay default with `check_images`. |
 | 6. Choose the compare keys | From the output's schema, not from a flag. Keys are fixed in code: a wrong key on the command line could report IDENTICAL falsely. |
 | 7. Add a drift spec | `workflows/<pkg>/composer_drift.py`, added to `workflows/composer_drift.py` ([`composer-drift.md`](composer-drift.md) § Adding a spec). |

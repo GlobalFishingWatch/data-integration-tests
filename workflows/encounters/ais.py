@@ -1336,7 +1336,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     cohort = dit_cohorts.get(args.cohort)
     dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
     dit_cohorts.fill_dates(
-        args, cohort, default_cohort=DEFAULT_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
+        args, cohort, defaults_cohort=DEFAULT_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
     )
     # Validate before any cloud call: a typo'd mode that silently ran nothing
     # would look exactly like a passing run.

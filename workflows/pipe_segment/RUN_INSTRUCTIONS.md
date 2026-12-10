@@ -59,20 +59,24 @@ and the figures are in [`README.md`](README.md#no-satellite-timing-offsets-in-di
 
 `ais.py` runs pipe-segment's `segment` step over one window in several shapes
 and checks that every shape writes the same `segments`, `messages_segmented`
-and `fragments`. It has run five times in Cloud Build, all IDENTICAL
-([run history](README.md#run-history)).
+and `fragments`. It has run six times in Cloud Build, all IDENTICAL, the last
+on June 2026 of the staging datalake ([run history](README.md#run-history)).
 
 ## A1. Variants: mode, segmenter, side
 
 A **mode** is how the window is cut into jobs. `--start` and `--end` are both
 inclusive; `--tail-days` defaults to 3.
 
-| Mode | Jobs | On the default window (January 2020) |
-|---|---|---|
-| `1_bf` | one job over the window | 1 |
-| `2_bfd` | one job up to `--tail-days` before the end, then one job per day | 4 |
-| `3_bftruncate` | one job over the window, then the last `--tail-days` days rerun one by one, in order | 4 |
-| `4_daily` | every day its own job, in order (not in the default) | 31 |
+The default window is the staging datalake's, 2025-05-01 to 2026-07-31 (the
+default cohort since 2026-12-10); `--cohort staging-2020` runs January 2020 of
+the 2020 cohort, the default before.
+
+| Mode | Jobs | On the default window | On staging-2020 (January 2020) |
+|---|---|---|---|
+| `1_bf` | one job over the window | 1 | 1 |
+| `2_bfd` | one job up to `--tail-days` before the end, then one job per day | 4 | 4 |
+| `3_bftruncate` | one job over the window, then the last `--tail-days` days rerun one by one, in order | 4 | 4 |
+| `4_daily` | every day its own job, in order (not in the default) | 457 | 31 |
 
 A **segmenter** is `incremental` (pipe-segment's `--incremental`, v5.1.0 and
 later; the default, as the AIS v3 DAG passes it) or `full-history`
@@ -192,23 +196,30 @@ three incremental single days: 4 local jobs, 3 comparisons, about 33 MB pinned.
 ```bash
 cd "$PROJECTS/pipe-segment" && git checkout v5.1.0
 dit run "$DIT/workflows/pipe_segment/ais.py" --experiment-id seg-smoke \
-    --runner docker --build-from-source \
+    --cohort staging-2020 --runner docker --build-from-source \
     --start 2020-01-01 --end 2020-01-03 \
     --modes 1_bf:full-history,4_daily
 ```
 
-**The default run** (ran as `2e57a93b`): January 2020, 10 Dataflow jobs,
-9 comparisons.
+**The default run**: 10 Dataflow jobs, 9 comparisons. Since 2026-12-10 on the
+staging datalake over 2025-05-01 to 2026-07-31 (a 26.9 GB copy, about 135 GB
+read in all; not run on that window yet). Pass `--parallel`: by a rough
+estimate the jobs take about 5.4 hours with it and about 21 without, close to
+Cloud Build's 24-hour timeout (README § "Sources and sizes"; the plan log warns). It ran as `2e57a93b` on January 2020
+of the 2020 cohort (now `--cohort staging-2020`), and as `fd41ed7b` on June 2026
+of the datalake.
 
 ```bash
 make dit-cloud PIPELINE=pipe-segment REF=v5.1.0 \
     WORKFLOW=workflows/pipe_segment/ais.py \
-    ARGS="--experiment-id seg-default"
+    ARGS="--experiment-id seg-default --parallel"
 ```
 
 **The pipe-segment PR #227 test, with v5.0.3 as the base** (ran as
 `4bb84ec0`): does v5.1.0's incremental segmenter equal full history, and does
-v5.1.0 equal v5.0.3? 45 Dataflow jobs, 15 comparisons.
+v5.1.0 equal v5.0.3? 45 Dataflow jobs, 15 comparisons, on January 2020 of the
+2020 cohort (`--cohort staging-2020`; on the default window `4_daily` alone
+would be 457 jobs).
 
 | Variant | Shape | Jobs |
 |---|---|---|
@@ -222,7 +233,7 @@ v5.1.0 equal v5.0.3? 45 Dataflow jobs, 15 comparisons.
 ```bash
 make dit-cloud PIPELINE=pipe-segment REF=v5.1.0 \
     WORKFLOW=workflows/pipe_segment/ais.py \
-    ARGS="--experiment-id pr227 \
+    ARGS="--experiment-id pr227 --cohort staging-2020 \
           --modes 1_bf:full-history@base,1_bf:full-history,2_bfd:full-history,2_bfd:incremental,3_bftruncate:incremental,4_daily:incremental \
           --base-image gcr.io/world-fishing-827/dit/pipe-segment:v5.0.3-f4d39fe-temp-dataset-82b7f0a8 \
           --parallel"
@@ -260,7 +271,7 @@ segmenter, so select full history only:
 ```bash
 make dit-cloud PIPELINE=pipe-segment REF=v5.0.3 \
     WORKFLOW=workflows/pipe_segment/ais.py \
-    ARGS="--experiment-id seg-v503 \
+    ARGS="--experiment-id seg-v503 --cohort staging-2020 \
           --segmenter full-history --modes 1_bf,2_bfd,3_bftruncate \
           --image-tag gcr.io/world-fishing-827/dit/pipe-segment:v5.0.3-f4d39fe-temp-dataset-82b7f0a8 \
           --worker-image gcr.io/world-fishing-827/dit/pipe-segment:v5.0.3-f4d39fe-temp-dataset-82b7f0a8"

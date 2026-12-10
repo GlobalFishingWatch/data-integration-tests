@@ -35,7 +35,9 @@ Modes (``--modes``):
   a mode of its own, not ``--tail-days`` set to the window, because
   ``--tail-days`` applies to every mode of a run, and the test that needs
   "every day" also needs "backfill, then three days" in the same run. It is
-  not in the default ``--modes``: on the default window it is 31 jobs.
+  not in the default ``--modes``: on the default window (the staging
+  datalake's, 2025-05-01 to 2026-07-31) it is 457 jobs, on staging-2020's
+  January 31.
 
 Segmenters (``--segmenter``, default ``incremental``):
 
@@ -56,8 +58,8 @@ segmenter of ``--segmenter``; a qualified one (``1_bf:full-history``) names
 its own. So ``--segmenter full-history,incremental`` runs the cross product,
 and a list of qualified entries runs exactly the pairs named. One flag holds
 the unit, because the cross product is not always what a test needs: the
-pipe-segment PR #227 test is five of the eight pairs (44 jobs on the default
-window, where the cross product is 80).
+pipe-segment PR #227 test is five of the eight pairs (44 jobs on
+staging-2020's January, where the cross product is 80).
 
 The default ``--modes`` is ``1_bf:full-history,1_bf,2_bfd,3_bftruncate``:
 with the default segmenter, the three incremental shapes and full history in
@@ -126,8 +128,9 @@ From the PR's notes and the code:
   at v5.1.0 clear the range, then the job appends). So ``3_bftruncate``
   reruns the last days in order, through the end of the window.
 * **Every day of the window has messages.** An incremental job fails
-  otherwise (``hooks.py``, ``verify_messages_exist_hook``). The default
-  window's 31 days each hold 66,000 to 90,000 rows in the staging table
+  otherwise (``hooks.py``, ``verify_messages_exist_hook``). Every day of the
+  staging datalake's window has messages (DAY partitions, read 2026-12-10),
+  and staging-2020's January's 31 days each hold 66,000 to 90,000 rows
   (partition metadata, 2026-11-20).
 
 ``--incremental`` needs an image that knows it
@@ -219,19 +222,23 @@ Dates: ``--start`` and ``--end`` are inclusive, like pipe-segment's
 ``--date_range``.
 
 Example (the default: full history in one job against three incremental
-shapes, January 2020, 10 jobs)::
+shapes, on the staging datalake over 2025-05-01 to 2026-07-31, 10 jobs; the
+default cohort until 2026-12-10 was staging-2020, January 2020)::
 
     dit run workflows/pipe_segment/ais.py --experiment-id segment-modes
 
-Example (the pipe-segment PR #227 test, 44 jobs; see RUN_INSTRUCTIONS.md)::
+Example (the pipe-segment PR #227 test, 44 jobs on staging-2020's January;
+``4_daily`` makes it 457 jobs per variant on the datalake's window; see
+RUN_INSTRUCTIONS.md)::
 
-    dit run workflows/pipe_segment/ais.py --experiment-id pr227 \\
+    dit run workflows/pipe_segment/ais.py --experiment-id pr227 --cohort staging-2020 \\
         --modes 1_bf:full-history,2_bfd:full-history,2_bfd,3_bftruncate,4_daily
 
 Example (the same test with the base version as a sixth variant and the
 reference, 45 jobs)::
 
     dit run workflows/pipe_segment/ais.py --experiment-id pr227 \\
+        --cohort staging-2020 \\
         --modes 1_bf:full-history@base,1_bf:full-history,2_bfd:full-history,2_bfd,3_bftruncate,4_daily \\
         --base-image <v5.0.3 overlay>
 
@@ -329,8 +336,9 @@ DEFAULT_SEGMENTER = SEGMENTER_INCREMENTAL
 
 #: What a run without --modes executes: full history in one job, the
 #: reference, and the three cheap shapes with the default segmenter. With the
-#: default segmenter that is four variants and ten jobs on the default window.
-#: ``4_daily`` is one job per day (31 there), so it is opt-in.
+#: default segmenter that is four variants and ten jobs on any window of four
+#: days or more. ``4_daily`` is one job per day (457 on the staging datalake's
+#: window, 31 on staging-2020's January), so it is opt-in.
 DEFAULT_MODES = (
     f"{MODE_BF}:{SEGMENTER_FULL_HISTORY}", MODE_BF, MODE_BFD, MODE_BFTRUNCATE,
 )
@@ -357,9 +365,10 @@ _SEGMENTER_TAGS = {SEGMENTER_FULL_HISTORY: "full", SEGMENTER_INCREMENTAL: "inc"}
 #: the cross-version workflow's declared adjustment.
 INCREMENTAL_SINCE = adjustments.INCREMENTAL_SINCE
 
-#: Staging cohort, January 2020: 363 MB to pin (dry run, 2026-11-20), and each
-#: of its 31 days has rows (66,000 to 90,000; partition metadata, same day).
-#: The cohort's name carries its snapshot date; its data is 2020.
+#: The dates on staging-2020 (any other cohort defaults to its window):
+#: January 2020, 363 MB to pin (dry run, 2026-11-20), and each of its 31 days
+#: has rows (66,000 to 90,000; partition metadata, same day). The cohort's
+#: name carries its snapshot date; its data is 2020.
 DEFAULT_START = "2020-01-01"   # inclusive
 DEFAULT_END = "2020-01-31"     # inclusive
 DEFAULT_TAIL_DAYS = 3
@@ -368,9 +377,11 @@ DEFAULT_TAIL_DAYS = 3
 #: table its DAG gives pipe-segment v6.1.1; v5.1.0's read fits them (it keeps
 #: 20 named fields; the datalake has class_b_cs_flag where the 2020 cohort has
 #: shard_date, neither read; dry runs 2026-12-09). Pinned by copy either way.
-#: Its window, June 2026, has 573,712 to about 700,000 messages a day
-#: (partition metadata), so the incremental segmenter finds every day.
-DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+#: Every day of its window has messages (DAY partitions, read 2026-12-10), so
+#: the incremental segmenter finds every day. The default since 2026-12-10,
+#: after a run on it passed (Cloud Build fd41ed7b, 2026-12-09, over June 2026:
+#: nine comparisons IDENTICAL).
+DEFAULT_COHORT = dit_cohorts.STAGING_DATALAKE.name
 COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
     "source_normalized_table": dit_cohorts.ROLE_NORMALIZED_MESSAGES,
 }
@@ -586,6 +597,81 @@ def _plans(args: argparse.Namespace) -> dict[Variant, tuple[Job, ...]]:
     """Every selected variant's jobs."""
     start, end = args.date_range
     return {v: plan_jobs(v, start, end, args.tail_days) for v in args.variants}
+
+
+# --------------------------------------------------------------------------
+# The size of a plan: job counts, a rough duration, warnings
+# --------------------------------------------------------------------------
+
+#: Rough duration of one job, for the plan's log and warnings only. From the
+#: run of 2026-12-09 on June 2026 of the staging datalake (build fd41ed7b,
+#: about 600,000 messages a day, worker cap 4): a one-day job took about 8
+#: minutes, a 30-day job about 25. So about 6 minutes of worker start and stop
+#: per Dataflow job, plus about 0.65 minutes per day of data. A one-day job on
+#: DirectRunner took about 1.5 minutes (build 967b1030). Assumed linear in days,
+#: which no run has measured beyond 30 days. Production's normalized messages
+#: are about 14 times denser per day, so the estimate is low for them.
+ESTIMATE_DATAFLOW_JOB_MINUTES = 6.0
+ESTIMATE_DIRECT_JOB_MINUTES = 1.5
+ESTIMATE_MINUTES_PER_DAY = 0.65
+
+#: Cloud Build's timeout for a DIT run (``cloudbuild-dit.yaml``, 86400 s).
+CLOUD_BUILD_TIMEOUT_HOURS = 24
+#: The plan warns when its rough duration reaches this share of the timeout.
+TIMEOUT_WARNING_SHARE = 0.5
+#: The plan warns when a variant has more jobs than this (``4_daily`` over the
+#: staging datalake's 457-day window has 457).
+LARGE_VARIANT_JOBS = 100
+
+
+def estimate_job_minutes(runner: str, days: int) -> float:
+    """Rough minutes of one job of ``days`` days on ``runner``. Pure."""
+    base = ESTIMATE_DIRECT_JOB_MINUTES if runner == "docker" else ESTIMATE_DATAFLOW_JOB_MINUTES
+    return base + ESTIMATE_MINUTES_PER_DAY * days
+
+
+def estimate_plan_hours(
+    args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]],
+) -> float:
+    """Rough hours of the run's jobs: a variant's jobs run one after the other;
+    the variants too, unless ``--parallel`` (then the longest variant counts).
+    Comparisons and the pin are left out. Pure."""
+    per_variant = [
+        sum(estimate_job_minutes(job_runner(args, job), job.days) for job in jobs) / 60
+        for jobs in plans.values()
+    ]
+    if not per_variant:
+        return 0.0
+    return max(per_variant) if args.parallel else sum(per_variant)
+
+
+def plan_warnings(args: argparse.Namespace, plans: dict[Variant, tuple[Job, ...]]) -> list[str]:
+    """Warnings about the size of the plan: a variant with more than
+    ``LARGE_VARIANT_JOBS`` jobs, and a rough duration that could approach
+    Cloud Build's timeout. Each names what narrows the run. Pure."""
+    start, end = args.date_range
+    days = (end - start).days + 1
+    warnings = [
+        f"variant {variant.label} has {len(jobs)} jobs ({variant.mode} over the window's "
+        f"{days} days): narrow the window with --start/--end, or leave {variant.mode} out "
+        f"of --modes"
+        for variant, jobs in plans.items()
+        if len(jobs) > LARGE_VARIANT_JOBS
+    ]
+    hours = estimate_plan_hours(args, plans)
+    if hours >= CLOUD_BUILD_TIMEOUT_HOURS * TIMEOUT_WARNING_SHARE:
+        how = "with --parallel" if args.parallel else "with the variants one after the other"
+        fixes = (
+            "narrow the window with --start/--end, or select fewer variants with --modes"
+            if args.parallel else
+            "pass --parallel, narrow the window with --start/--end, or select fewer "
+            "variants with --modes"
+        )
+        warnings.append(
+            f"the plan's rough duration, about {hours:.0f} h {how}, could approach Cloud "
+            f"Build's {CLOUD_BUILD_TIMEOUT_HOURS} h timeout: {fixes}"
+        )
+    return warnings
 
 
 # --------------------------------------------------------------------------
@@ -1158,16 +1244,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
     p.add_argument("--start", default=None,
                    help=f"First day of the window, inclusive. Default {DEFAULT_START} on "
-                        f"{DEFAULT_COHORT}, else the cohort's window.")
+                        f"{dit_cohorts.STAGING_2020.name}, else the cohort's window.")
     p.add_argument("--end", default=None,
                    help=f"Last day of the window, inclusive. Default {DEFAULT_END} on "
-                        f"{DEFAULT_COHORT}, else the cohort's window.")
+                        f"{dit_cohorts.STAGING_2020.name}, else the cohort's window.")
     p.add_argument("--tail-days", type=int, default=DEFAULT_TAIL_DAYS,
                    help=f"Days at the end of the window that {MODE_BFD} and "
                         f"{MODE_BFTRUNCATE} run one job each. Default {DEFAULT_TAIL_DAYS}.")
     p.add_argument("--source-normalized-table", default=None,
                    help=f"Normalized AIS messages, pinned by copy over the window. Default: "
                         f"the cohort's ({DEFAULT_COHORT}: "
+                        f"{dit_cohorts.STAGING_DATALAKE.table(dit_cohorts.ROLE_NORMALIZED_MESSAGES)}"
+                        f"; {dit_cohorts.STAGING_2020.name}: "
                         f"{imk.DEFAULT_SRC_NORMALIZED_TABLE}). Must be one "
                         f"table partitioned on `timestamp`: not a view, not date-sharded "
                         f"tables. Every day of the window must have messages.")
@@ -1250,7 +1338,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cohort = dit_cohorts.get(args.cohort)
     dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
     dit_cohorts.fill_dates(
-        args, cohort, default_cohort=DEFAULT_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
+        args, cohort, defaults_cohort=dit_cohorts.STAGING_2020.name,
+        defaults=(DEFAULT_START, DEFAULT_END),
     )
 
     args.variants = parse_variants(args.modes, args.segmenter)
@@ -1314,6 +1403,19 @@ def log_plan(args: argparse.Namespace, suffix: str) -> None:
         len(plans), sum(map(len, plans.values())), len(pairs) * len(COMPARED_TABLES),
         len(pairs), len(COMPARED_TABLES),
     )
+    start, end = args.date_range
+    logger.info("plan window: %s..%s (%d days, cohort %s)",
+                start, end, (end - start).days + 1, args.cohort)
+    logger.info("jobs per variant: %s",
+                ", ".join(f"{v.label} {len(jobs)}" for v, jobs in plans.items()))
+    logger.info(
+        "rough duration of the jobs: about %.1f h %s (an estimate from the June 2026 "
+        "datalake run, linear in days; ESTIMATE_* in workflows/pipe_segment/ais.py)",
+        estimate_plan_hours(args, plans),
+        "with --parallel" if args.parallel else "with the variants one after the other",
+    )
+    for warning in plan_warnings(args, plans):
+        logger.warning("plan size: %s", warning)
     if args.direct_runner_max_days is not None:
         local = sum(job_runner(args, job) == "docker" for jobs in plans.values() for job in jobs)
         logger.info(

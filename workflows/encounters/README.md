@@ -4,6 +4,8 @@ DIT's tests of the encounters pipeline in `encounters_pipeline` (pipe-encounters
 
 > **DIT is one CLI generation behind production.** DIT drives pipe-encounters **v4.4.0** (`create_raw_encounters` / `merge_encounters`). Production's v5 DAGs, AIS and VMS, run **v5.0.0** (`partial-encounters` / `encounters`), a rewrite with new commands, flags and date semantics. A DIT result says something about v4.4.0, not about what production runs today. See [Behind production](#behind-production).
 
+> **`ais.py` still defaults to the 2020 staging cohort** (`pipe_ais_test_202408290000`, 2020). The AIS staging datalake became the default of the pipe-gaps, port-visits and `pipe_segment/ais.py` workflows on 2026-12-10, but not of encounters: its run on the datalake is pending. `--cohort staging-datalake` selects it, over the datalake's window, 2025-05-01 to 2026-07-31 (§ "Sources and guards").
+
 ## The pipeline
 
 Two steps, the generation half of the encounter events. The product step (`product_events_encounter`) belongs to pipe-events and is out of scope.
@@ -86,8 +88,8 @@ A green merged result means "the recompute is reproducible", not "the modes agre
 
 `--ssvid-filter` (a subquery, a comma-separated list or `@path`) is passed to **both** steps. It is the cheapest way to shrink a run, and the preferred one on VMS.
 
-**The staging datalake (`ais.py --cohort staging-datalake`, opt-in since 2026-12-09).** The three source flags left unset read `gfw-int-ais-staging-datalake.measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity`, the tables the staging DAG gives encounters v5.0.0. The window defaults to June 2026.
-- Schema fit at v4.4.0: the raw step reads `lat`, `lon`, `speed`, `course`, `timestamp`, `seg_id` (and `ssvid` with a filter); the merge reads `seg_id`, `vessel_id` and `overlapping_and_short`. All present; the queries dry-run (2026-12-09). The raw step over June 2026 is 1.24 GB.
+**The staging datalake (`ais.py --cohort staging-datalake`, opt-in since 2026-12-09).** The three source flags left unset read `gfw-int-ais-staging-datalake.measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity`, the tables the staging DAG gives encounters v5.0.0. The window defaults to the cohort's: 2025-05-01 to 2026-07-31 since 2026-12-10 (owner decision; June 2026 before). Without `--cohort` the workflow still reads the 2020 cohort (not switched: its run on the datalake is pending).
+- Schema fit at v4.4.0: the raw step reads `lat`, `lon`, `speed`, `course`, `timestamp`, `seg_id` (and `ssvid` with a filter); the merge reads `seg_id`, `vessel_id` and `overlapping_and_short`. All present; the queries dry-run (2026-12-09). The raw step over the window is 11.30 GB (dry run, 2026-12-10); over June 2026 it was 1.24 GB.
 - The spatial measures are not part of the cohort and keep their default. The staging DAG uses `global-fishing-watch.pipe_static.spatial_measures_clustered_v20260403`, which has the three columns v4.4.0 reads and is clustered: a merge dry run with it reads 0.08 GB against 26.6 GB with today's default (an underestimate, from a one-row stand-in). Its gridcode format against v4.4.0's was not checked, so it is not switched.
 - No run cache; the sources' last-modified times are checked before the comparison, with a warning when one changed during the run.
 - A v4.4.0 result on these tables says nothing about v5.0.0, which production runs.

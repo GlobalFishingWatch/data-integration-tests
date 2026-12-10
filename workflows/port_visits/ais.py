@@ -400,7 +400,8 @@ DEFAULT_BQ_TEMP_DATASET = os.environ.get(
 )
 
 # Workflow-specific defaults (no env var; one-off overrides via CLI flag).
-# Staging cohort: 2020-01-01 -> 2020-12-31, reduced AIS data.
+# The 2020 staging cohort (--cohort staging-2020): 2020-01-01 -> 2020-12-31,
+# reduced AIS data. The default until 2026-12-10; see DEFAULT_COHORT below.
 DEFAULT_SOURCE_DATASET_STEM = "pipe_ais_test_202408290000"
 
 # Per-table FQN defaults, derived from the stem default for byte-identical
@@ -422,12 +423,18 @@ DEFAULT_SOURCE_SEGS_ACTIVITY_FQN = (
 )
 
 # --cohort (dit.cohorts). The 2020 cohort keeps the stem path above, so a run
-# without flags resolves the same tables as before. Another cohort fills the
-# three per-table flags left unset; its datasets follow no stem, so
-# --source-dataset-stem with it is refused. The staging datalake holds the
-# three tables the staging DAG gives pipe-anchorages v5.0.1 (the port-visits
-# tables' descriptions, read 2026-12-09); both steps' queries dry-run on them.
-DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+# with --cohort staging-2020 resolves the same tables as a run without flags
+# did before 2026-12-10. Another cohort fills the three per-table flags left
+# unset; its datasets follow no stem, so --source-dataset-stem with it is
+# refused. The staging datalake holds the three tables the staging DAG gives
+# pipe-anchorages v5.0.1 (the port-visits tables' descriptions, read
+# 2026-12-09); both steps' queries dry-run on them. It is the default since
+# 2026-12-10, after a run on it passed (Cloud Build d3904432, 2026-12-09: two
+# comparisons IDENTICAL).
+DEFAULT_COHORT = dit_cohorts.STAGING_DATALAKE.name
+#: The cohort whose tables follow DEFAULT_SOURCE_DATASET_STEM, and whose dates
+#: are DEFAULT_START / DEFAULT_END.
+STEM_COHORT = dit_cohorts.STAGING_2020.name
 COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
     "source_messages_fqn": dit_cohorts.ROLE_MESSAGES_POSITIONS,
     "source_segment_info_fqn": dit_cohorts.ROLE_SEGMENT_INFO,
@@ -439,26 +446,27 @@ def resolve_cohort(args: argparse.Namespace) -> dit_cohorts.Cohort:
     """Fill the source and date attributes left unset from ``--cohort``.
 
     Shared with cross_version_ais.py, whose source and date flags mean the
-    same. On the default cohort the stem stays the source (the per-table flags
-    keep ``None`` unless given); on another cohort a typed
-    ``--source-dataset-stem`` is an error.
+    same. On staging-2020 the stem stays the source (the per-table flags keep
+    ``None`` unless given) and the dates are the 2020 ones; on another cohort,
+    the default one included, a typed ``--source-dataset-stem`` is an error.
     """
     cohort = dit_cohorts.get(args.cohort)
-    if cohort.name == DEFAULT_COHORT:
+    if cohort.name == STEM_COHORT:
         if args.source_dataset_stem is None:
             args.source_dataset_stem = DEFAULT_SOURCE_DATASET_STEM
     else:
         if args.source_dataset_stem is not None:
             raise SystemExit(
-                f"--source-dataset-stem names {DEFAULT_COHORT}-shaped datasets; "
-                f"cohort {cohort.name} has none. Use the --source-*-fqn flags."
+                f"--source-dataset-stem names {STEM_COHORT}-shaped datasets; "
+                f"cohort {cohort.name} has none. Pass --cohort {STEM_COHORT} with it, "
+                f"or use the --source-*-fqn flags."
             )
         dit_cohorts.fill_sources(
             args, cohort, COHORT_SOURCES,
             flags={dest: "--" + dest.replace("_", "-") for dest in COHORT_SOURCES},
         )
     dit_cohorts.fill_dates(
-        args, cohort, default_cohort=DEFAULT_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
+        args, cohort, defaults_cohort=STEM_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
     )
     return cohort
 
@@ -474,6 +482,8 @@ def resolve_cohort(args: argparse.Namespace) -> dit_cohorts.Cohort:
 # PIPELINE-4700 wants automated.
 DEFAULT_NAMED_ANCHORAGES = "global-fishing-watch.anchorages.named_anchorages_v20260302"
 
+# The dates on staging-2020 (STEM_COHORT); any other cohort defaults to its
+# window (dit.cohorts.fill_dates).
 DEFAULT_START = "2020-01-01"   # inclusive
 DEFAULT_END = "2020-12-31"     # inclusive
 DEFAULT_TAIL_DAYS = 3
@@ -2204,12 +2214,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help=argparse.SUPPRESS)
     dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
     p.add_argument("--source-dataset-stem", default=None,
-                   help=f"Staging dataset stem (default {DEFAULT_SOURCE_DATASET_STEM}, on "
-                        f"{DEFAULT_COHORT} only); "
+                   help=f"Staging dataset stem (default {DEFAULT_SOURCE_DATASET_STEM}, with "
+                        f"--cohort {STEM_COHORT} only); "
                         "_internal and _published are appended to derive the three source "
                         "table FQNs. Per-table overrides via --source-{messages,segment-info,"
-                        "segs-activity}-fqn take precedence when set. Refused with another "
-                        "--cohort, whose tables follow no stem.")
+                        "segs-activity}-fqn take precedence when set. Refused with any other "
+                        f"--cohort, the default {DEFAULT_COHORT} included: their tables follow "
+                        "no stem.")
     # Per-table FQN overrides (M4 of canonical-dataset migration). Default None
     # so absence triggers stem-derivation in the helpers; explicit FQNs win.
     # cross_version_ais.py (M5) uses these to point at snapshots in
@@ -2219,25 +2230,28 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         "input; overrides --source-dataset-stem-based derivation for this table only. "
                         "The basename does not have to be `messages_positions` -- the workflow "
                         "treats whatever table you pass as the equivalent input. "
-                        f"Default: stem-derived ({DEFAULT_SOURCE_MESSAGES_FQN}).")
+                        f"Default: the cohort's (on {STEM_COHORT} stem-derived, "
+                        f"{DEFAULT_SOURCE_MESSAGES_FQN}).")
     p.add_argument("--source-segment-info-fqn", default=None,
                    help="Fully-qualified `<project>.<dataset>.<table>` for the segment-info "
                         "input; overrides --source-dataset-stem-based derivation for this table only. "
-                        f"Default: stem-derived ({DEFAULT_SOURCE_SEGMENT_INFO_FQN}).")
+                        f"Default: the cohort's (on {STEM_COHORT} stem-derived, "
+                        f"{DEFAULT_SOURCE_SEGMENT_INFO_FQN}).")
     p.add_argument("--source-segs-activity-fqn", default=None,
                    help="Fully-qualified `<project>.<dataset>.<table>` for the segs-activity "
                         "input (used by --bad-segs filtering); overrides --source-dataset-stem-based "
                         "derivation for this table only. "
-                        f"Default: stem-derived ({DEFAULT_SOURCE_SEGS_ACTIVITY_FQN}).")
+                        f"Default: the cohort's (on {STEM_COHORT} stem-derived, "
+                        f"{DEFAULT_SOURCE_SEGS_ACTIVITY_FQN}).")
     p.add_argument("--named-anchorages", default=DEFAULT_NAMED_ANCHORAGES,
                    help=f"Named-anchorages reference table step 1 reads. Default: "
                         f"{DEFAULT_NAMED_ANCHORAGES}, the version production v5 reads. "
                         f"Part of step 1's cache key.")
     p.add_argument("--start", default=None,
                    help=f"Inclusive start date (also pipeline data_available_from). Default: "
-                        f"{DEFAULT_START} on {DEFAULT_COHORT}, else the cohort's window.")
+                        f"{DEFAULT_START} on {STEM_COHORT}, else the cohort's window.")
     p.add_argument("--end", default=None,
-                   help=f"Inclusive end date. Default: {DEFAULT_END} on {DEFAULT_COHORT}, "
+                   help=f"Inclusive end date. Default: {DEFAULT_END} on {STEM_COHORT}, "
                         f"else the cohort's window.")
     p.add_argument("--tail-days", type=int, default=DEFAULT_TAIL_DAYS,
                    help="Number of tail days for bfd / bftruncate iteration.")
