@@ -722,7 +722,8 @@ class VcpuBudget:
     count among the run's machine types, ``None`` when one of them names none
     (``unreadable`` then says why). ``budget_cap`` is the per-job cap the budget
     allows (:func:`budget_worker_cap`), ``None`` when it could not be worked
-    out. ``cap`` is the effective cap."""
+    out. ``cap`` is the effective cap. ``lifted_by`` names the flag that lifted
+    the budget: its per-job cap is still worked out, but not applied."""
 
     budget: int
     budget_source: str
@@ -731,6 +732,7 @@ class VcpuBudget:
     budget_cap: int | None
     cap: WorkerCap
     unreadable: str | None = None
+    lifted_by: str | None = None
 
     @property
     def peak_vcpus(self) -> int | None:
@@ -758,6 +760,7 @@ def worker_cap_within_budget(
     jobs_at_once: int,
     machine_types: Sequence[str | None],
     environ: Mapping[str, str] = os.environ,
+    lifted_by: str | None = None,
 ) -> VcpuBudget:
     """A workflow's cap with the run's vCPU budget as a ceiling only.
 
@@ -768,15 +771,21 @@ def worker_cap_within_budget(
     and never raises it; the flag wins (:func:`resolve_max_num_workers`). With
     no Dataflow job (``jobs_at_once`` 0), or a machine type whose vCPUs its
     name does not state, the budget is not applied and the cap is what it was
-    (:func:`vcpu_budget_warning` says so for the latter)."""
+    (:func:`vcpu_budget_warning` says so for the latter). ``lifted_by``, a
+    flag the run was given (port visits' ``--allow-many-workers``), lifts the
+    budget: the cap is the flag, else the default lowered by the ceiling, and
+    :func:`vcpu_budget_warning` warns when the run then exceeds the budget."""
     budget, source = resolve_vcpu_budget(vcpu_budget, environ)
     vcpus, unreadable = (None, None) if jobs_at_once < 1 else _largest_vcpus(machine_types)
     budget_cap = (
         None if vcpus is None
         else budget_worker_cap(budget, jobs_at_once=jobs_at_once, vcpus_per_worker=vcpus)
     )
-    cap = worker_cap(cli, default=default, budget=budget_cap, environ=environ)
-    return VcpuBudget(budget, source, max(jobs_at_once, 0), vcpus, budget_cap, cap, unreadable)
+    applied = None if lifted_by else budget_cap
+    cap = worker_cap(cli, default=default, budget=applied, environ=environ)
+    return VcpuBudget(
+        budget, source, max(jobs_at_once, 0), vcpus, budget_cap, cap, unreadable, lifted_by,
+    )
 
 
 def worker_cap_from_budget(
@@ -823,9 +832,10 @@ def describe_vcpu_budget(plan: VcpuBudget) -> str:
         return f"{head}; no Dataflow job, so it does not apply"
     if plan.vcpus_per_worker is None:
         return f"{head}; not applied: {plan.unreadable}"
+    lifted = f", not applied ({plan.lifted_by} lifts the budget)" if plan.lifted_by else ""
     return (
         f"{head}; {plan.jobs_at_once} Dataflow job(s) at once x {plan.vcpus_per_worker} vCPU "
-        f"per worker allow {plan.budget_cap} worker(s) per job; worker cap "
+        f"per worker allow {plan.budget_cap} worker(s) per job{lifted}; worker cap "
         f"{describe_worker_cap(plan.cap)}: up to {plan.peak_vcpus} vCPU at once"
     )
 
@@ -833,8 +843,8 @@ def describe_vcpu_budget(plan: VcpuBudget) -> str:
 def vcpu_budget_warning(plan: VcpuBudget) -> str | None:
     """The warning for a run that may exceed its budget, or whose budget could
     not be checked; ``None`` otherwise. Pure. Never a refusal: an explicit
-    ``--max-num-workers`` wins, and a budget too small for one worker per job
-    still runs one."""
+    ``--max-num-workers`` wins, a flag in ``plan.lifted_by`` lifts the budget,
+    and a budget too small for one worker per job still runs one."""
     if not plan.jobs_at_once:
         if plan.vcpus_per_worker is None and plan.unreadable:
             return (
@@ -851,6 +861,15 @@ def vcpu_budget_warning(plan: VcpuBudget) -> str | None:
     peak = plan.peak_vcpus
     if peak is None or peak <= plan.budget:
         return None
+    if plan.lifted_by and plan.cap.source != CAP_FROM_CLI:
+        return (
+            f"vCPU budget lifted by {plan.lifted_by}: {plan.jobs_at_once} Dataflow job(s) at "
+            f"once x {plan.cap.workers} worker(s) = up to "
+            f"{plan.jobs_at_once * plan.cap.workers} workers, x {plan.vcpus_per_worker} vCPU = "
+            f"up to {peak} vCPU at once, above the budget of {plan.budget}, which would allow "
+            f"{plan.budget_cap} worker(s) per job. world-fishing-827 shares its regional CPU "
+            f"quota with production."
+        )
     why = (
         f"an explicit {MAX_NUM_WORKERS_FLAG} {plan.cap.workers} wins over the budget"
         if plan.cap.source == CAP_FROM_CLI else

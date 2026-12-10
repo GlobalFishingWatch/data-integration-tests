@@ -482,7 +482,8 @@ required.
   cap is a ceiling: Dataflow's
   autoscaler decides how many workers a job starts, so the 2020 cohort's small
   jobs are not expected to use 25. The AIS DAG caps its segment task at 50;
-  `--no-parallel`'s 100 is above that. Production's daily DAGs use up to about
+  `--no-parallel`'s 100 is above that, kept by the owner's decision of
+  2026-12-10. Production's daily DAGs use up to about
   1,650 of the project's 1,780 vCPU around 03:00 to 05:00 UTC: do not start a
   default run then. Disks are not the limit: four jobs of 25 workers with 50 GB
   disks are about 5 TB, against 25 TB in use of a 150 TB limit (us-central1

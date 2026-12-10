@@ -106,15 +106,20 @@ The outcome is judged against `thin_port_messages`' declaration in `orchestratio
 
 A step declared forbidden would be run too, as a negative test: a difference is then reported "as declared", and no difference as "the declaration may be too strict". No port-visits step is declared forbidden today.
 
-`--dry-run` prints every job and the worker bound (slices in flight times `--max-num-workers`), and creates nothing.
+`--dry-run` prints every job, the workers at once (slices in flight times `--max-num-workers`) and the vCPU budget's line, with its warning when the run may exceed the budget, and creates nothing.
 
 Refused before any cloud call:
 
 - step 2 selected (`port_visits` replaces its whole table, so slices would overwrite each other);
 - no `1_bf` in `--modes`;
 - slices that do not cover the window exactly once, or only one slice;
-- `--slices` or `--max-concurrent-slices` without the mode;
-- slices in flight times `--max-num-workers` above 100, unless `--allow-many-workers` (`world-fishing-827` shares its regional Dataflow quota with production). Checked on the cap before the vCPU budget (since 2026-12-10); `--allow-many-workers` does not lift the vCPU budget (400 by default), which then lowers each slice's cap so the slices fit in it (31 day slices: 3 workers each; 40: 2) unless `--max-num-workers` is given; the plan line says so (`... 2 worker(s) per slice (the vCPU budget of 400 lowered the cap from 4; --allow-many-workers does not lift the budget: pass --vcpu-budget or --max-num-workers to change it) ...`).
+- `--slices`, `--max-concurrent-slices` or `--allow-many-workers` without the mode.
+
+Workers at once are the slices in flight times each slice's cap. The run's vCPU budget (`--vcpu-budget`, default 400; `world-fishing-827` shares its regional CPU quota with production) is the one bound (owner decisions, 2026-12-10). The refusal above 100 workers that stood here from 2026-11-25 is retired; at 4 vCPU per worker the default budget starts lowering exactly where that refusal started (more than 100 workers is more than 400 vCPU).
+
+- Without `--max-num-workers`, the budget lowers each slice's cap so the slices fit in it: 31 day slices get 3 workers each (93 at once, 372 vCPU), 40 get 2. A run of 31 day slices, refused before, now runs that way. The plan line says so: `workers: 40 slice(s) in flight x 2 worker(s) per slice (the vCPU budget of 400 lowered the cap from 4; --allow-many-workers lifts the budget) = up to 80 at once`.
+- `--allow-many-workers` lifts the budget: each slice keeps its cap (`DIT_MAX_NUM_WORKERS_CEILING` still lowers it). A run that then exceeds the budget logs a warning naming the workers and vCPUs in flight: `vCPU budget lifted by --allow-many-workers: 31 Dataflow job(s) at once x 4 worker(s) = up to 124 workers, x 4 vCPU = up to 496 vCPU at once, above the budget of 400, which would allow 3 worker(s) per job. ...`. The plan line ends with `(--allow-many-workers lifts the vCPU budget of 400, which would allow 3 per slice)`.
+- An explicit `--max-num-workers` wins over the budget, with or without the flag, and logs the budget's usual warning when the run exceeds it. No run is refused for its workers any more.
 
 The mode never reads the run cache. Its `dit_runs` row is still written, with `status='failed'` when a slice failed, so `make dit-cancel RUN_ID=<id>` can drop a partly filled table.
 
@@ -149,7 +154,7 @@ The default window is the datalake's, `2025-05-01` to `2026-07-31`; on `--cohort
 ### Workers
 
 - `--max-num-workers` defaults to **4**, sized for the 2020 staging cohort; unchanged by the switch to the datalake (the run of 2026-12-09 passed with it on June 2026; the 15-month window has not run). Production runs step 2 with 100 (250 in the v5 backfill). Use e.g. 16 for one month of production data.
-- The run's vCPU budget (`--vcpu-budget`, default 400; since 2026-12-10) is a ceiling only here: a job at the default cap uses 16 vCPU, so only a run with more than 25 jobs at once is lowered, which takes `6_parallel`'s slices. `cross_version_ais.py` gives each binding its share of the budget (200 each for two bindings side by side).
+- The run's vCPU budget (`--vcpu-budget`, default 400; since 2026-12-10) is a ceiling only here: a job at the default cap uses 16 vCPU, so only a run with more than 25 jobs at once is lowered, which takes `6_parallel`'s slices; `--allow-many-workers` lifts it (§ "`6_parallel`"). `cross_version_ais.py` gives each binding its share of the budget (200 each for two bindings side by side).
 - Machine type and disk mirror production's daily AIS run (`STEP_WORKER_SIZING`): **e2-custom-4-10496** for step 1, **e2-custom-4-10752** for step 2, 50 GB on both (since 2026-12-03; e2-highmem-4 on both before). A Dataflow run on the staging cohort logs a hint to pass a smaller `--worker-machine-type`.
   - Since composer PR #3172 (2026-12-02), production sizes a task's workers by the data volume its DAG gives the stage (`DataVolume` in composer's `gfw/common/config/sizing.py`). For port visits: the daily AIS DAG gives MEDIUM (the two types above), the AIS backfill DAG HIGH (e2-highmem-4 on both steps), the daily VMS DAG LOW (e2-custom-4-9216 and e2-custom-4-5120).
   - DIT mirrors MEDIUM for every job. Production's choice belongs to the DAG, not to the job: the backfill's step 2 spans the same history as the daily's (2012 to the run's day) and still gets HIGH, so a DIT job's length cannot tell which to mirror. Composer's docstring also says HIGH is the machine types from before the sizing, not measured. So, unlike pipe-gaps, port visits does not pick its sizing by job length.

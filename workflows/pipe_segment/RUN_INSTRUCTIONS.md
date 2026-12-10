@@ -125,7 +125,8 @@ Each job's cap is the run's vCPU budget (`--vcpu-budget`, else
 `DIT_VCPU_BUDGET`, else 400) divided by the variants that hold a Dataflow job
 at once and by the vCPUs per worker: for the default run 400 // (4 x 4 on
 e2-standard-4) = 25 workers per job, 100 workers and 400 vCPU at once; with
-`--no-parallel` one job at a time with 100. Measured on the default window
+`--no-parallel` one job at a time with 100 (above the 50 the AIS DAG gives its
+segment task; kept by the owner's decision of 2026-12-10). Measured on the default window
 (2026-12-10): 1 h 25 min for the build with 25 workers per job (`e0f88d27`),
 2 h 43 min with 6 (`71f1a1fb`), both 9 of 9 IDENTICAL. The rough estimate,
 fitted to those two runs and counting at most 100 vCPU per job, gives the

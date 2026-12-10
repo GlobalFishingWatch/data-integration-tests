@@ -449,7 +449,9 @@ COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
 #: 6 workers per job) held every worker at 98 to 100 % CPU, evenly spread; the
 #: same run with 25 (e0f88d27) took 1 h 25 min where it took 2 h 43 min, with
 #: about 3 to 4 of 16 GiB of memory per worker at both sizes. The AIS DAG caps
-#: its segment task at 50 (``identity_match_key.STEP_MAX_NUM_WORKERS``).
+#: its segment task at 50 (``identity_match_key.STEP_MAX_NUM_WORKERS``);
+#: ``--no-parallel``'s 100 is above that, kept by the owner's decision of
+#: 2026-12-10.
 
 #: Whether the variants run side by side (``--parallel``, the default since
 #: 2026-12-10) or one after the other (``--no-parallel``). On the staging
@@ -1644,7 +1646,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "--no-parallel), lowered (never raised) to $DIT_MAX_NUM_WORKERS_CEILING when "
             "that is set."
         ),
-        help_detail="The AIS DAG caps its segment task at 50.",
+        help_detail="The AIS DAG caps its segment task at 50; --no-parallel's 100 is above "
+                    "that, by the owner's decision (2026-12-10).",
     )
     add_vcpu_budget_arg(
         p,

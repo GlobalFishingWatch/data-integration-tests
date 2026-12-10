@@ -274,6 +274,36 @@ def test_a_cap_within_the_budget_with_an_unreadable_machine_type_is_unchanged_an
     assert warning.startswith("vCPU budget: not checked") and "e2-medium" in warning
 
 
+def test_a_lifted_budget_is_worked_out_but_not_applied():
+    """``lifted_by`` (port visits' --allow-many-workers): the budget's per-job
+    cap is recorded, the cap is the default lowered by the ceiling only, and
+    the warning names the workers and vCPUs in flight."""
+    plan = worker_cap_within_budget(None, default=50, vcpu_budget=200, jobs_at_once=3,
+                                    machine_types=["e2-standard-4"], environ={},
+                                    lifted_by="--lift")
+    assert plan.budget_cap == 16 and plan.lifted_by == "--lift"
+    assert plan.cap == WorkerCap(50, CAP_FROM_DEFAULT) and plan.peak_vcpus == 600
+    assert vcpu_budget_warning(plan) == (
+        "vCPU budget lifted by --lift: 3 Dataflow job(s) at once x 50 worker(s) = up to 150 "
+        "workers, x 4 vCPU = up to 600 vCPU at once, above the budget of 200, which would "
+        "allow 16 worker(s) per job. world-fishing-827 shares its regional CPU quota with "
+        "production."
+    )
+    assert "allow 16 worker(s) per job, not applied (--lift lifts the budget)" in (
+        describe_vcpu_budget(plan))
+    ceiling = worker_cap_within_budget(None, default=50, vcpu_budget=200, jobs_at_once=3,
+                                       machine_types=["e2-standard-4"],
+                                       environ={"DIT_MAX_NUM_WORKERS_CEILING": "10"},
+                                       lifted_by="--lift")
+    assert ceiling.cap == WorkerCap(10, CAP_FROM_CEILING)
+    assert vcpu_budget_warning(ceiling) is None  # 3 x 10 x 4 = 120
+    # Without lifted_by the same call is lowered, as before.
+    lowered = worker_cap_within_budget(None, default=50, vcpu_budget=200, jobs_at_once=3,
+                                       machine_types=["e2-standard-4"], environ={})
+    assert lowered.cap == WorkerCap(16, CAP_FROM_BUDGET) and lowered.lifted_by is None
+    assert "not applied" not in describe_vcpu_budget(lowered)
+
+
 def test_an_explicit_cap_above_the_budget_warns_and_is_kept():
     plan = worker_cap_within_budget(100, default=50, vcpu_budget=None, jobs_at_once=3,
                                     machine_types=["e2-highmem-4"], environ={})
@@ -614,55 +644,142 @@ _PARALLEL_JANUARY = ["--cohort", "staging-2020", "--steps", port_visits.STEP_THI
                      "--slices", "day", "--start", "2020-01-01", "--end", "2020-01-31"]
 
 
-def test_port_visits_keeps_its_refusal_before_the_budget():
-    """31 day slices of 4 workers: 124 workers, refused as before; with
-    --allow-many-workers the budget then lowers each slice to 3 (93 workers,
-    372 vCPU)."""
-    with pytest.raises(SystemExit, match="up to 124 Dataflow workers"):
-        port_visits.parse_args(_PARALLEL_JANUARY)
-    args = port_visits.parse_args([*_PARALLEL_JANUARY, "--allow-many-workers"])
+_LIFTED_31_WARNING = (
+    "vCPU budget lifted by --allow-many-workers: 31 Dataflow job(s) at once x 4 worker(s) = "
+    "up to 124 workers, x 4 vCPU = up to 496 vCPU at once, above the budget of 400, which "
+    "would allow 3 worker(s) per job. world-fishing-827 shares its regional CPU quota with "
+    "production."
+)
+
+
+def test_port_visits_budget_is_the_one_bound_and_allow_many_workers_lifts_it():
+    """Owner decisions (2026-12-10). 31 day slices of 4 workers (124 workers)
+    were refused before. Without --allow-many-workers the budget lowers each
+    slice to 3 (93 workers, 372 vCPU), no warning. With it each slice keeps
+    4, and the run warns: 496 vCPU above 400."""
+    args = port_visits.parse_args(_PARALLEL_JANUARY)
     assert args.vcpu_budget_plan.jobs_at_once == 31
+    assert args.vcpu_budget_plan.lifted_by is None
     assert args.worker_cap == WorkerCap(3, CAP_FROM_BUDGET)
-    explicit = port_visits.parse_args([*_PARALLEL_JANUARY, "--allow-many-workers",
-                                       "--max-num-workers", "4"])
-    assert explicit.worker_cap == WorkerCap(4, CAP_FROM_CLI)
-    assert "up to 496 vCPU" in vcpu_budget_warning(explicit.vcpu_budget_plan)
+    assert vcpu_budget_warning(args.vcpu_budget_plan) is None
+
+    lifted = port_visits.parse_args([*_PARALLEL_JANUARY, "--allow-many-workers"])
+    plan = lifted.vcpu_budget_plan
+    assert plan.lifted_by == "--allow-many-workers"
+    assert plan.budget_cap == 3
+    assert lifted.worker_cap == WorkerCap(4, CAP_FROM_DEFAULT)
+    assert lifted.max_num_workers == 4
+    assert plan.peak_vcpus == 496
+    assert vcpu_budget_warning(plan) == _LIFTED_31_WARNING
+    assert describe_vcpu_budget(plan) == (
+        "vCPU budget: 400 (default); 31 Dataflow job(s) at once x 4 vCPU per worker allow 3 "
+        "worker(s) per job, not applied (--allow-many-workers lifts the budget); worker cap "
+        "4 (default): up to 496 vCPU at once"
+    )
 
 
-_PARALLEL_40_DAYS = [*_PARALLEL_JANUARY[:-4], "--start", "2020-01-01", "--end", "2020-02-09",
-                     "--allow-many-workers"]
+def test_port_visits_allow_many_workers_within_the_budget_does_not_warn():
+    """Lifted, but the slices fit anyway (25 of 4 workers of 4 vCPU = 400)."""
+    args = port_visits.parse_args([*_PARALLEL_JANUARY, "--allow-many-workers",
+                                   "--max-concurrent-slices", "25"])
+    assert args.worker_cap == WorkerCap(4, CAP_FROM_DEFAULT)
+    assert vcpu_budget_warning(args.vcpu_budget_plan) is None
+
+
+def test_port_visits_allow_many_workers_keeps_the_ceiling(monkeypatch):
+    """Lifting the budget does not lift DIT_MAX_NUM_WORKERS_CEILING."""
+    monkeypatch.setenv("DIT_MAX_NUM_WORKERS_CEILING", "2")
+    args = port_visits.parse_args([*_PARALLEL_JANUARY, "--allow-many-workers"])
+    assert args.worker_cap == WorkerCap(2, CAP_FROM_CEILING)
+    assert vcpu_budget_warning(args.vcpu_budget_plan) is None  # 31 x 2 x 4 = 248
+
+
+def test_port_visits_explicit_cap_wins_with_or_without_the_flag():
+    """An explicit --max-num-workers wins over the budget either way; the
+    warning names it, not the flag."""
+    for extra in ([], ["--allow-many-workers"]):
+        args = port_visits.parse_args([*_PARALLEL_JANUARY, *extra, "--max-num-workers", "4"])
+        assert args.worker_cap == WorkerCap(4, CAP_FROM_CLI)
+        warning = vcpu_budget_warning(args.vcpu_budget_plan)
+        assert "up to 496 vCPU" in warning
+        assert "an explicit --max-num-workers 4 wins over the budget" in warning
+        assert port_visits.budget_keywords(args) == {}
+
+
+def test_port_visits_dry_run_logs_the_lifted_budgets_warning(caplog):
+    caplog.set_level("INFO")
+    with (
+        patch.object(port_visits, "resolve_run_context") as ctx,
+        patch.object(port_visits.dit_docker, "run") as docker,
+    ):
+        assert port_visits.main([*_PARALLEL_JANUARY, "--allow-many-workers", "--dry-run",
+                                 "--experiment-id", "exp01"]) == 0
+    ctx.assert_not_called()
+    docker.assert_not_called()
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert _LIFTED_31_WARNING in warnings
+    assert (
+        "workers: 31 slice(s) in flight x --max-num-workers 4 = up to 124 at once "
+        "(--allow-many-workers lifts the vCPU budget of 400, which would allow 3 per slice)"
+    ) in caplog.text
+
+
+def test_port_visits_dry_run_without_the_flag_does_not_warn(caplog):
+    caplog.set_level("INFO")
+    with patch.object(port_visits, "resolve_run_context"), \
+            patch.object(port_visits.dit_docker, "run"):
+        assert port_visits.main([*_PARALLEL_JANUARY, "--dry-run",
+                                 "--experiment-id", "exp01"]) == 0
+    assert not [r for r in caplog.records if r.levelname == "WARNING"
+                and "vCPU budget" in r.getMessage()]
+    assert ("vCPU budget: 400 (default); 31 Dataflow job(s) at once x 4 vCPU per worker "
+            "allow 3 worker(s) per job; worker cap 3 (budget): up to 372 vCPU at once"
+            ) in caplog.text
+
+
+_PARALLEL_40_DAYS = [*_PARALLEL_JANUARY[:-4], "--start", "2020-01-01", "--end", "2020-02-09"]
 
 
 def test_port_visits_says_when_the_budget_lowers_a_slices_cap():
-    """40 day slices with --allow-many-workers and no explicit cap: the budget
-    lowers each slice from 4 to 2 workers (400 // (40 x 4)). Kept (the owner's
-    call), but the plan line says so and that --allow-many-workers does not
-    lift the budget."""
+    """40 day slices, no explicit cap and no --allow-many-workers: the budget
+    lowers each slice from 4 to 2 workers (400 // (40 x 4)), and the plan
+    line says so and that --allow-many-workers lifts the budget."""
     args = port_visits.parse_args(_PARALLEL_40_DAYS)
     assert args.worker_cap == WorkerCap(2, CAP_FROM_BUDGET)
     assert args.pre_budget_max_num_workers == 4
     line = port_visits.describe_parallel_workers(
-        40, args.max_num_workers, **port_visits.budget_lowered_cap(args))
+        40, args.max_num_workers, **port_visits.budget_keywords(args))
     assert line == (
         "workers: 40 slice(s) in flight x 2 worker(s) per slice (the vCPU budget of 400 "
-        "lowered the cap from 4; --allow-many-workers does not lift the budget: pass "
-        "--vcpu-budget or --max-num-workers to change it) = up to 80 at once (refused "
-        "above 100 without --allow-many-workers)"
+        "lowered the cap from 4; --allow-many-workers lifts the budget) = up to 80 at once"
     )
     args.run_id, args.commit_sha, args.worker_image_tag, args.launched_by = "r", "c", "t", "u"
     assert line in port_visits.describe_plan(args)
-    # An explicit cap is not lowered, and the line is the one of before.
-    explicit = port_visits.parse_args([*_PARALLEL_40_DAYS, "--max-num-workers", "4"])
-    assert port_visits.budget_lowered_cap(explicit) == {}
+    # With --allow-many-workers each slice keeps 4, and the line names what
+    # the budget would allow.
+    lifted = port_visits.parse_args([*_PARALLEL_40_DAYS, "--allow-many-workers"])
+    assert port_visits.budget_keywords(lifted) == {"vcpu_budget": 400, "budget_allows": 2}
     assert port_visits.describe_parallel_workers(
-        40, explicit.max_num_workers, **port_visits.budget_lowered_cap(explicit),
-    ).startswith("workers: 40 slice(s) in flight x --max-num-workers 4 = up to 160")
+        40, lifted.max_num_workers, **port_visits.budget_keywords(lifted),
+    ) == (
+        "workers: 40 slice(s) in flight x --max-num-workers 4 = up to 160 at once "
+        "(--allow-many-workers lifts the vCPU budget of 400, which would allow 2 per slice)"
+    )
+    # An explicit cap is not lowered, and the line names only the cap.
+    explicit = port_visits.parse_args([*_PARALLEL_40_DAYS, "--max-num-workers", "4"])
+    assert port_visits.budget_keywords(explicit) == {}
+    assert port_visits.describe_parallel_workers(
+        40, explicit.max_num_workers, **port_visits.budget_keywords(explicit),
+    ) == "workers: 40 slice(s) in flight x --max-num-workers 4 = up to 160 at once"
 
 
 def test_port_visits_allow_many_workers_help_names_the_budget():
     parser_help = " ".join(_help_text(port_visits.parse_args).split())
-    assert "It does not lift the vCPU budget" in parser_help
-    assert "Pass --vcpu-budget or --max-num-workers to change that." in parser_help
+    assert "lift the run's vCPU budget (--vcpu-budget, default 400)" in parser_help
+    assert "a warning naming the workers and vCPUs in flight" in parser_help
+    # No refusal above 100 workers is left to lift.
+    assert "Refused without it" not in parser_help
+    assert "100 Dataflow workers" not in parser_help
 
 
 def _help_text(parse) -> str:
