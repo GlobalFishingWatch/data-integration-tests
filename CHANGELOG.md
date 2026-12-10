@@ -6,6 +6,25 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-10: encounters in Cloud Build (`make dit-cloud PIPELINE=encounters_pipeline`)
+
+#### Added
+- **`make dit-cloud PIPELINE=encounters_pipeline`**, with the Beam pin `ENCOUNTERS_PIPELINE_BEAM_VERSION` (2.71.0, the Beam of v4.4.0 and of DIT's default image) applied by itself; run it with `REF=v4.4.0`. Laptop targets `install-encounters`, `install-encounters-ref`, `snapshot-encounters` with the same pin. v4.4.0 requires Python >= 3.12: the default ditbox. **Not run yet.** The command for the staging-datalake run, with its cost estimate: `workflows/encounters/README.md` § Cloud Build.
+- **`--dry-run` on `encounters/ais.py` and `encounters/vms.py`.** Creates and submits nothing. Reads the commit without a snapshot, applies the image guard, logs every job (window and Dataflow job name) and the comparisons, and checks with the run's identity: the images resolve (the default to its recorded digest), the output schemas come out of the submitter image, the output and staging datasets exist, and BigQuery dry runs of the reads v4.4.0's queries make succeed; their bytes give an estimate per mode and in total. Exits 1 when a check fails. In Cloud Build it checks `automated-testing@`'s access before a paid run.
+- **An image guard on both encounters workflows** (`check_images`, called by `resolve_run_context` in place of the auto-build). A run that would execute the default image is refused, before any cloud call, when the checkout is unreviewed, or reviewed code at another commit than v4.4.0's (`df93ee4`; `origin/main` is v5.1.0, a CLI the workflows do not drive). Explicit images are always used.
+- **`docker/overlays/encounters-temp-dataset/`**: the recipe of DIT's overlay of v4.4.0 (`temp_dataset.patch`, `Dockerfile`, `build.sh`, README), read back from the image in use. `build.sh` has not been run.
+- **`dit.bq.dry_run_bytes(sql)`**: the bytes a query would process, from a BigQuery dry run.
+
+#### Changed
+- **The encounters workflows' default `--image-tag` and `--worker-image` are DIT's overlay** (`gcr.io/world-fishing-827/dit/encounters:v4.4.0-temp-dataset-d2536aaf`), no longer the stock published v4.4.0. The stock image does not reject `--temp_dataset`, as the docs said: v4.4.0 parses with `parse_known_args` and Beam drops the flag with a warning, so a Dataflow job on it failed later, at its first read. Runs that passed the overlay explicitly are unchanged.
+- **The encounters drift specs compare the published release** inside the default image (`ais.PUBLISHED_IMAGE`), not the overlay's name.
+- **`--build-from-source` on encounters uses the compose service `dev`**, v4.4.0's; `pipe_encounters` existed only up to v4.3.2. Read, not run.
+
+#### Verified
+- The overlay recipe, offline with docker (no build, no push): the five files in the published v4.4.0 image equal v4.4.0's source; `temp_dataset.patch` applied to them gives the overlay image's files byte for byte; the overlay's layers are the published image's 11 plus the 6 its `docker history` shows; in both images Beam is 2.71.0 and Python 3.12.12, and only the overlay lists `--temp_dataset`.
+- The build's install step, replayed in a throwaway container of the current `ditbox:latest` (Python 3.12.16): pipe-encounters 4.4.0 with the 2.71.0 constraint installs; Beam 2.71.0, DIT and `table-check` import or run.
+- The workflow's `--dry-run` as the operator, with the build's commit (`DIT_PIPELINE_COMMIT=df93ee4`): every check passed for the staging datalake over 2025-05-01 to 2026-07-31 (273.9 GB of BigQuery reads) and over June 2026 (243.7 GB). The image resolved to its recorded digest; the schemas came out of the image.
+
 ### 2026-12-09: pipe-segment's v6 `segment-vessel-daily` step, base against head (PR #257)
 
 #### Added

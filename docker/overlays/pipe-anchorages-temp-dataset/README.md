@@ -51,7 +51,7 @@ Unset, the image behaves exactly like the commit it was built from. The argument
 
 ## How it differs from the encounters overlay
 
-The encounters overlay (`dit/encounters:v4.4.0-temp-dataset-d2536aaf`) copies patched files over a published image (`docs/conventions.md`, overlay images). Its build files and patch are not in this repository, so it cannot be rebuilt from here; see [`workflows/encounters/README.md`](../../../workflows/encounters/README.md). Here the commit under test is usually a PR branch with no published image, so `build.sh` builds from the commit's own source instead: `git archive <commit>`, `git apply` the patch, `docker build --target prod`. Baseline and candidate are built the same way, so the only difference between them is the change under test.
+The encounters overlay (`dit/encounters:v4.4.0-temp-dataset-d2536aaf`) copies patched files over a published image (`docs/conventions.md`, overlay images). Its recipe is in [`../encounters-temp-dataset/`](../encounters-temp-dataset/README.md) since 2026-12-10. Here the commit under test is usually a PR branch with no published image, so `build.sh` builds from the commit's own source instead: `git archive <commit>`, `git apply` the patch, `docker build --target prod`. Baseline and candidate are built the same way, so the only difference between them is the change under test.
 
 ## Build
 

@@ -22,9 +22,11 @@ Both date bounds are **inclusive** in v4.4.0: both queries filter with `BETWEEN`
 | Production, AIS v5 DAG (`core.ais.v5`) | **v5.0.0** | `partial-encounters`, `encounters` | drift check at composer `origin/main` 85700ebc3, run locally on 2026-11-25 (reads the checkout with `git show` only) |
 | Production, VMS v5 daily DAG | **v5.0.0** | same | same |
 | AIS v3 DAG configuration | v4.4.0 | `create_raw_encounters`, `merge_encounters` | `Versions.DETECT_ENCOUNTERS` in composer's `dags/core/ais/v3.py`, same commit |
-| **DIT** | **v4.4.0** CLI | `create_raw_encounters`, `merge_encounters` | `ais.DEFAULT_WORKER_IMAGE` |
+| **DIT** | **v4.4.0** CLI | `create_raw_encounters`, `merge_encounters` | `ais.DEFAULT_PIPELINE_VERSION`; image `ais.DEFAULT_OVERLAY_IMAGE` |
 
-DIT's default `--image-tag` and `--worker-image` are the **stock published v4.4.0 image**. That image has no `--temp_dataset` option, and DIT always passes one, so a run on the defaults fails at once with an unknown flag. This is deliberate: it fails loudly instead of letting Beam try to create a dataset. Every real run passes DIT's overlay image as both images (below).
+Since 2026-12-10 DIT's default `--image-tag` and `--worker-image` are **DIT's overlay of v4.4.0** (below), as in port visits. Until then they were the stock published v4.4.0 image, on the belief that it rejects `--temp_dataset`, which DIT always passes. It does not: v4.4.0 parses its options with `parse_known_args`, and Beam drops the unknown flag with a warning (checked offline in both images, 2026-12-10). On the stock image a Dataflow job fails later, at its first read, creating a staging dataset.
+
+The default image holds v4.4.0 and nothing else, so a run that would execute it is refused before any cloud call (`check_images`) when the checkout is unreviewed (dirty, a DIT snapshot, or not merged into `origin/main`), or when it is reviewed code at another commit than v4.4.0's (`df93ee4`). `origin/main` holds v5.1.0, which this workflow does not drive. Nothing is auto-built: a plain build has no overlay. Explicit images (another value than the default) are always used.
 
 The drift spec (`composer_drift.py`) compares both workflows with the v5 DAGs and is marked `in_sync=False`, so the drift is reported and does not fail the check. On 2026-11-25 it reports, for both steps of both workflows: version `v4.4.0 -> v5.0.0`, a different command, and flag differences that are indicative only.
 
@@ -37,7 +39,7 @@ sha256:5edc1f29b0197cacfd71eeb9ef87bf39a70d3b38b64f4ced4796be4c919ce964
 
 Built on 2026-07-30 `FROM` the published v4.4.0, with five patched files copied over the installed package so that both steps pass a named staging dataset to Beam. Same Beam (2.71.0) and entrypoint, so one image serves as submitter and worker. Without it, a Dataflow job whose workers run as `automated-testing@` fails creating `beam_temp_dataset_*`.
 
-**The build recipe is not in this repository.** It was built from a scratch directory, and the patch was never committed here (the same change sits on a local branch of `encounters_pipeline`, against v4.3.2). The image can be pulled, not rebuilt from DIT. Unlike pipe-anchorages, there is no `docker/overlays/` directory for encounters.
+**The recipe is in [`docker/overlays/encounters-temp-dataset/`](../../docker/overlays/encounters-temp-dataset/README.md) since 2026-12-10.** The image was built from a scratch directory, and its patch was lost. It was read back from the image: the patch applied to v4.4.0's five files gives the image's files byte for byte, and the image's layers are the published image's plus the five copies and the self-check (`docker history`). `build.sh` rebuilds it under the hash of the committed patch, a new tag; it has not been run, and the default stays the image above.
 
 ## Workflows
 
@@ -89,7 +91,7 @@ A green merged result means "the recompute is reproducible", not "the modes agre
 - The spatial measures are not part of the cohort and keep their default. The staging DAG uses `global-fishing-watch.pipe_static.spatial_measures_clustered_v20260403`, which has the three columns v4.4.0 reads and is clustered: a merge dry run with it reads 0.08 GB against 26.6 GB with today's default (an underestimate, from a one-row stand-in). Its gridcode format against v4.4.0's was not checked, so it is not switched.
 - No run cache; the sources' last-modified times are checked before the comparison, with a warning when one changed during the run.
 - A v4.4.0 result on these tables says nothing about v5.0.0, which production runs.
-- Why opt-in: no run on it yet. The run that would decide the switch: `ais.py --cohort staging-datalake` in Cloud Build (18 Dataflow jobs; the nine merge jobs read the spatial measures, about 240 GB in total with today's default table).
+- Why opt-in: no run on it yet. The run that would decide the switch: `ais.py --cohort staging-datalake` in Cloud Build (18 Dataflow jobs; the nine merge jobs read the spatial measures, about 240 GB in total with today's default table). Command and cost: [Cloud Build](#cloud-build).
 
 Detection parameters default to production's: `--max-encounter-dist-km 0.5`, `--min-encounter-time-minutes 120`, `--min-hours-between-encounters 4`.
 
@@ -111,36 +113,80 @@ Workers: `--max-num-workers` 50 (production's cap on the AIS DAGs), e2-highmem-4
 
 ## Commands
 
+The checkout must be at v4.4.0 (`git -C "$PROJECTS/encounters_pipeline" checkout v4.4.0`), or the image guard refuses the run on the default image (above). Untracked files do not count.
+
 ```bash
 DIT=<path to this repository>
-IMG=gcr.io/world-fishing-827/dit/encounters:v4.4.0-temp-dataset-d2536aaf
 cd "$PROJECTS/encounters_pipeline"
 
 # Densest window of the AIS cohort; raw comparison is real, merged is 0 vs 0 here
 dit run "$DIT/workflows/encounters/ais.py" --runner dataflow \
-    --image-tag "$IMG" --worker-image "$IMG" \
     --modes 1_bf,2_bfd --start 2020-01-19 --end 2020-01-22 --tail-days 1 \
     --experiment-id enc-smoke
 
 # VMS week, a few co-located vessel pairs
 dit run "$DIT/workflows/encounters/vms.py" --runner dataflow \
-    --image-tag "$IMG" --worker-image "$IMG" \
     --ssvid-filter '<ssvids>' --experiment-id enc-vms
 
 # Local DirectRunner, same image; the staging dataset is then created with your credentials
 dit run "$DIT/workflows/encounters/ais.py" --runner docker \
-    --image-tag "$IMG" --worker-image "$IMG" \
     --modes 1_bf --start 2020-01-19 --end 2020-01-22
+
+# The plan, the checks and a BigQuery estimate; creates and submits nothing
+dit run "$DIT/workflows/encounters/ais.py" --dry-run
 ```
 
-Always pass the image explicitly, as both flags:
+The default image serves as both images. The submitter (`--image-tag`) must accept `--temp_dataset` too, so the overlay is needed there, not only on the workers. To run other code, pass an image of it as both flags (see the overlay's README).
 
-- The submitter (`--image-tag`) must accept `--temp_dataset` too, so the overlay is needed there, not only on the workers.
-- An explicit image also switches off the shared auto-build. With the default image and an unreviewed checkout (dirty, a snapshot, or not merged into `origin/main`), DIT would build a plain image of the checkout for the workers only. That image has no overlay, and a current checkout holds v5.0.0 code, which does not accept the v4.4.0 command lines DIT emits. (Read from code, not run: no encounters run has taken the auto-build path.)
+`--dry-run` reads the commit without a snapshot, applies the image guard, logs every job (its window and Dataflow job name) and the comparisons, and checks with your identity: the images resolve to digests (and the default to its recorded one), the output schemas come out of the submitter image (a docker pull), the output and staging datasets exist, and BigQuery dry runs of the reads v4.4.0's queries make succeed. Their bytes give an estimate per mode and in total. It exits 1 when a check fails. Not checked: Dataflow and writes.
 
-`--build-from-source` uses the compose service `pipe_encounters`, which exists in `encounters_pipeline` only up to v4.3.2. Against a checkout of v4.4.0 or later it fails, and even on v4.3.2 it tests older code than v4.4.0 (Python 3.8, package `pipeline`).
+`--build-from-source` uses the compose service `dev` since 2026-12-10 (v4.4.0's `docker-compose.yaml`; `pipe_encounters` existed only up to v4.3.2), with the entrypoint `pipe-encounters`. That build has no overlay, so Beam creates its own staging dataset: it works with `--runner docker` and your credentials, not on Dataflow as `automated-testing@`. Read in the compose file, not run.
 
-`make dit-cloud` has no encounters entry and no Beam pin for it. No encounters run has gone through Cloud Build.
+### Cloud Build
+
+`make dit-cloud PIPELINE=encounters_pipeline` works since 2026-12-10. What it takes:
+
+- **`REF=v4.4.0`.** The build installs that ref and records its commit. v4.4.0 requires Python >= 3.12 and pins Beam 2.71.0: the default ditbox, and the Makefile's `ENCOUNTERS_PIPELINE_BEAM_VERSION`, which `make` applies by itself. Without `REF` the build installs the uploaded working tree; `main` is v5.1.0 (Python >= 3.13, Beam ~=2.78), and the install fails. The workflow never imports the pipeline (the steps run in the overlay image, which the build's docker pulls); the install is what every build does.
+- **A fresh clone as the source.** `make dit-cloud` uploads the whole checkout, untracked files included. A working checkout may hold large or private untracked files; a clone holds only the repository.
+- **`--max-num-workers` in `ARGS`.** A local `DIT_MAX_NUM_WORKERS_CEILING` does not reach the build. With `--parallel` the three modes run at once, so the cap applies three times.
+
+The staging-datalake run (owner-approved), first as a dry run, then the paid run. Until this change is merged into `main`, add `DIT_REF=feat/encounters-cloud`.
+
+```bash
+SRC="$(mktemp -d)"
+git clone --quiet --branch v4.4.0 git@github.com:GlobalFishingWatch/encounters_pipeline.git "$SRC/encounters_pipeline"
+cd <path to this repository>
+
+# 1. Dry run: the build's access (as automated-testing@), the guard, the plan and the estimate.
+#    Free apart from a few build minutes; WAIT=1 streams the log; exit 1 if a check fails.
+make dit-cloud PROJECTS="$SRC" PIPELINE=encounters_pipeline REF=v4.4.0 WAIT=1 \
+    WORKFLOW=workflows/encounters/ais.py \
+    ARGS="--cohort staging-datalake --start 2025-05-01 --end 2026-07-31 --experiment-id enc_datalake --max-num-workers 10 --parallel --dry-run"
+
+# 2. The run: the same without --dry-run. Returns a build id; check gcloud builds list --ongoing.
+make dit-cloud PROJECTS="$SRC" PIPELINE=encounters_pipeline REF=v4.4.0 \
+    WORKFLOW=workflows/encounters/ais.py \
+    ARGS="--cohort staging-datalake --start 2025-05-01 --end 2026-07-31 --experiment-id enc_datalake --max-num-workers 10 --parallel"
+```
+
+The window 2025-05-01 to 2026-07-31 is passed explicitly: it is the datalake's default window once `dit.cohorts` changes it (owner decision, 2026-12-10; until then the default is June 2026). For June 2026, use `--start 2026-06-01 --end 2026-06-30`.
+
+**Cost estimate.** 18 Dataflow jobs either way (9 per step: `1_bf` 1, `2_bfd` 4, `3_bftruncate` 4).
+
+| | 2025-05-01 to 2026-07-31 | June 2026 |
+|---|---|---|
+| BigQuery, create jobs (messages over each slice) | 34.2 GB (11.30 + 11.41 + 11.52 per mode) | 4.0 GB |
+| BigQuery, merge jobs (9 x 26.63 GB) | 239.7 GB | 239.7 GB |
+| BigQuery, total | **273.9 GB** (0.249 TiB, $1.56 at the on-demand list price of $6.25 per TiB) | **243.7 GB** (0.222 TiB, $1.39) |
+| Dataflow (rough estimate) | $2 to $10 | $2 to $5 |
+| Cloud Build build VM (rough estimate) | about $1 to $2 | about $1 to $2 |
+
+- BigQuery: from the workflow's `--dry-run`, run as the operator on 2026-12-10 with the build's commit (`DIT_PIPELINE_COMMIT=df93ee4`); every check passed. Not counted: the merges' reads of the run's own raw table, the pre-write deletes and the comparisons, all on small outputs. Whether `world-fishing-827` pays on demand was not checked.
+- The merges dominate: each reads the whole spatial measures table, `segment_info` and `segs_activity`, whatever the window. With the staging DAG's `global-fishing-watch.pipe_static.spatial_measures_clustered_v20260403` (`--spatial-measures-fqn`) the 15-month total would be 35.0 GB (dry run, same day). Its gridcode format against v4.4.0's was not checked, so the default is unchanged; the owner's call.
+- Dataflow, not measured: e2-highmem-4 workers at about $0.34 per worker-hour (batch list prices for 4 vCPU and 32 GB, from memory), about 4 minutes of worker start and stop per job, 1 to 3 workers per job for 500 vessels. 5 to 30 worker-hours.
+- Duration, not measured: with `--parallel` the longest mode runs 8 jobs in a row; guess 1 to 2 hours. The build's limit is 24 hours.
+
+After the dry run: if it fails on a BigQuery read of a datalake table, `automated-testing@` lacks read access there (an IAM grant, not a workflow change).
 
 ### Reading the result
 
@@ -182,7 +228,7 @@ What catching up would take:
 2. A source-built temp-dataset overlay for v5, like `docker/overlays/pipe-anchorages-temp-dataset/`, patching the two reads, with a self-check. The patch would live in this repository this time.
 3. Replace the schema bootstrap: v5 ships its schemas as JSON, and `pipe_encounters.schemas.output`, which the bootstrap imports, no longer exists. v5 has a table configuration per pipeline that may create the tables itself (not checked).
 4. Decide the VMS differences (`--max-gap-seconds-inclusive`, the bad-segments filter): mirror production or accept with a reason.
-5. Make the default image the overlay of v5.0.0, guard unreviewed code as port visits does, rename the steps in `orchestration.py`, and set the drift specs to `in_sync=True` once they pass.
+5. Make the default image the overlay of v5 (with `DEFAULT_PIPELINE_VERSION`, `DEFAULT_PIPELINE_COMMIT` and the Beam pin, which the image guard and `make dit-cloud` read; v5.1.0 needs `DITBOX=py313`), rename the steps in `orchestration.py`, and set the drift specs to `in_sync=True` once they pass.
 6. Rerun the smokes, AIS and VMS, on Dataflow.
 
 Until then, use these workflows only for questions about v4.4.0 behaviour, or as a template.
@@ -190,7 +236,8 @@ Until then, use these workflows only for questions about v4.4.0 behaviour, or as
 ## Known limits and open items
 
 - One generation behind production (above).
-- The overlay image cannot be rebuilt from this repository.
+- The overlay's `build.sh` (2026-12-10) has not been run; its patch was checked against the image in use, file by file.
+- No encounters run has gone through Cloud Build yet (wired 2026-12-10, [Cloud Build](#cloud-build)).
 - No run cache, no cross-version wrapper, no parallel-slices mode. `orchestration.py` declares raw encounters as allowed to load slices in parallel, on the owner's claim (2026-11-24), not verified.
 - Cleanup is partial: every job carries the `dit_run_id` label, so `make dit-cancel RUN_ID=<id>` cancels a run's Dataflow jobs, but without a run cache no `dit_runs` row records the output tables, so they are left for dropping by hand.
 - The AIS cohort is too sparse for the merged comparison; a denser cohort would be needed (the `dit.cohorts` proposal).

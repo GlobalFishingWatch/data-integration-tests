@@ -58,13 +58,14 @@ THREE DIFFERENCES FROM ais.py THAT CHANGE HOW YOU RUN THIS
    refuses across orgs) -- so do not add source pinning here without moving the
    destination into the source's org.
 
-3. **``--temp_dataset`` support is still required**, exactly as for ais.py:
-   pass the dit overlay image as both ``--image-tag`` and ``--worker-image``.
-   See :mod:`workflows.encounters.ais` for the standing tag.
+3. **``--temp_dataset`` support is still required**, exactly as for ais.py.
+   Since 2026-12-10 the default ``--image-tag`` and ``--worker-image`` are
+   DIT's overlay of v4.4.0, as in ais.py, with the same image guard.
 
 Everything else -- modes, ``encounter_id`` comparison over both the raw and
 merged tables, destination-table bootstrap with MONTH partitioning, the
-always-emitted labels, ``container_env`` -- is inherited unchanged.
+always-emitted labels, ``container_env``, the image guard and ``--dry-run``
+-- is inherited unchanged.
 """
 from __future__ import annotations
 
@@ -161,11 +162,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         "preferred way to shrink a run -- cheaper and less "
                         "distorting than narrowing the date window.")
     p.add_argument("--image-tag", default=ais.DEFAULT_IMAGE_TAG,
-                   help=f"Submitter image. Default: {ais.DEFAULT_IMAGE_TAG}")
+                   help=f"Submitter image. Default: DIT's overlay of pipe-encounters "
+                        f"{ais.DEFAULT_PIPELINE_VERSION}, {ais.DEFAULT_IMAGE_TAG}. Refused "
+                        f"for unreviewed code or another commit than "
+                        f"{ais.DEFAULT_PIPELINE_VERSION}'s; an explicit image is always used.")
     p.add_argument("--worker-image", default=ais.DEFAULT_WORKER_IMAGE,
                    help=f"Dataflow worker image (sdk_container_image). Must expose "
-                        f"--temp_dataset; use a dit overlay image until the upstream "
-                        f"patch lands. Default: {ais.DEFAULT_WORKER_IMAGE}")
+                        f"--temp_dataset. Default: the same overlay, "
+                        f"{ais.DEFAULT_WORKER_IMAGE}")
     p.add_argument("--bq-temp-dataset", default=ais.DEFAULT_BQ_TEMP_DATASET,
                    help="Pre-existing BQ dataset for Beam EXPORT staging; env-var "
                         "fallback DIT_BQ_TEMP_DATASET. Must be US-located to match "
@@ -194,6 +198,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--skip-comparisons", action="store_true")
     p.add_argument("--parallel", "--async", dest="parallel", action="store_true",
                    help="Run the selected modes in parallel threads.")
+    ais.add_dry_run_arg(p)
     add_infra_args(p)
     add_modes_arg(
         p, choices=ais.SELECTABLE_MODES, cached=False,

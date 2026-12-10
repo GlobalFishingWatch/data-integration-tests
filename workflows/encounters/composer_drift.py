@@ -81,6 +81,13 @@ def dit_merge_tokens(module: ModuleType, placeholders: Mapping[str, date]) -> li
     )]
 
 
+#: The image the version level compares: the published release inside DIT's
+#: default image. The default is DIT's overlay of it (``ais.DEFAULT_OVERLAY_IMAGE``,
+#: since 2026-12-10), named ``dit/encounters``, which would compare as another
+#: image than production's ``pipe-encounters``; the release is what matters.
+COMPARED_IMAGE = ais.PUBLISHED_IMAGE
+
+
 def spec(module: ModuleType, *, name: str, snapshot: str) -> drift.WorkflowSpec:
     """The drift spec of the encounters workflow ``module`` against ``snapshot``."""
     return drift.WorkflowSpec(
@@ -91,13 +98,13 @@ def spec(module: ModuleType, *, name: str, snapshot: str) -> drift.WorkflowSpec:
             drift.StepSpec(
                 step="create_raw_encounters",
                 task_id="encounters.detect_daily_encounters",
-                image=ais.DEFAULT_WORKER_IMAGE,
+                image=COMPARED_IMAGE,
                 tokens=functools.partial(dit_create_tokens, module),
             ),
             drift.StepSpec(
                 step="merge_encounters",
                 task_id="encounters.merge_encounters",
-                image=ais.DEFAULT_WORKER_IMAGE,
+                image=COMPARED_IMAGE,
                 tokens=functools.partial(dit_merge_tokens, module),
             ),
         ),

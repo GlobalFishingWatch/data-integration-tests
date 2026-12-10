@@ -1,0 +1,147 @@
+--- a/transforms/readers.py
++++ b/transforms/readers.py
+@@ -1,20 +1,69 @@
+ import apache_beam as beam
++from apache_beam.io.gcp.internal.clients import bigquery as bigquery_clients
+ 
+ 
+ list_to_dict = lambda labels: {x.split("=")[0]: x.split("=")[1] for x in labels}  # noqa
+ 
+ 
++def parse_temp_dataset(temp_dataset, default_project):
++    """Build a DatasetReference from a `--temp_dataset` value.
++
++    Accepts either `project.dataset` or a bare `dataset` (in which case the
++    pipeline's own project is used). Returns None when unset, which restores
++    Beam's default behaviour of creating a `beam_temp_dataset_*` dataset of
++    its own.
++    """
++    if not temp_dataset:
++        return None
++
++    parts = temp_dataset.split(".")
++    if len(parts) == 1:
++        project, dataset = default_project, parts[0]
++    elif len(parts) == 2:
++        project, dataset = parts
++    else:
++        raise ValueError(
++            "--temp_dataset must be 'dataset' or 'project.dataset', got %r"
++            % temp_dataset
++        )
++
++    if not project:
++        raise ValueError(
++            "--temp_dataset %r has no project and none could be inferred; "
++            "pass 'project.dataset' or set --project" % temp_dataset
++        )
++
++    # Beam reserves this prefix for the datasets it creates itself.
++    if dataset.startswith("beam_temp_dataset_"):
++        raise ValueError(
++            "--temp_dataset must not start with the reserved prefix "
++            "'beam_temp_dataset_', got %r" % dataset
++        )
++
++    return bigquery_clients.DatasetReference(projectId=project, datasetId=dataset)
++
++
+ class ReadSources(beam.PTransform):
+-    def __init__(self, query, options: dict):
++    def __init__(self, query, options: dict, temp_dataset=None):
+         self.project = options.project
+         self.use_legacy_sql = True
+         self.labels = list_to_dict(options.labels)
+         self.query = query
++        self.temp_dataset = parse_temp_dataset(temp_dataset, self.project)
+ 
+     def expand(self, pcoll):
++        # ReadFromBigQuery has no named temp_dataset parameter but forwards
++        # **kwargs to the underlying source, which does accept it. Pass it only
++        # when set, so callers that don't care keep Beam's default of creating
++        # a beam_temp_dataset_* of its own.
++        kwargs = {}
++        if self.temp_dataset is not None:
++            kwargs["temp_dataset"] = self.temp_dataset
++
+         return pcoll | beam.io.ReadFromBigQuery(
+             query=self.query,
+             project=self.project,
+             use_standard_sql=self.use_legacy_sql,
+             bigquery_job_labels=self.labels,
++            **kwargs,
+         )
+--- a/options/create_options.py
++++ b/options/create_options.py
+@@ -56,6 +56,15 @@
+             "--wait_for_job", action="store_true", help="Wait for Dataflow to complete."
+         )
+         optional.add_argument(
++            "--temp_dataset",
++            help='BigQuery dataset for the temporary tables Beam creates when reading'
++            ' via EXPORT, as "dataset" or "project.dataset". Without it Beam creates a'
++            ' new "beam_temp_dataset_*" dataset per read, which needs'
++            " bigquery.datasets.create -- a permission narrowly-scoped service accounts"
++            " are often not granted. Point this at an existing dataset to run under"
++            " such an account.",
++        )
++        optional.add_argument(
+             "--ssvid_filter",
+             help="Subquery or list of ssvid to limit processing to.\n"
+             "If prefixed by @, load from given path",
+--- a/options/merge_options.py
++++ b/options/merge_options.py
+@@ -59,6 +59,15 @@
+             "--bad_segs_table", help="table of containing segment ids of bad segments"
+         )
+         optional.add_argument(
++            "--temp_dataset",
++            help='BigQuery dataset for the temporary tables Beam creates when reading'
++            ' via EXPORT, as "dataset" or "project.dataset". Without it Beam creates a'
++            ' new "beam_temp_dataset_*" dataset per read, which needs'
++            " bigquery.datasets.create -- a permission narrowly-scoped service accounts"
++            " are often not granted. Point this at an existing dataset to run under"
++            " such an account.",
++        )
++        optional.add_argument(
+             "--ssvid_filter",
+             help="Subquery or list of ssvid to limit processing to.\n"
+             "If prefixed by @, load from given path",
+--- a/create_raw_pipeline.py
++++ b/create_raw_pipeline.py
+@@ -124,7 +124,15 @@
+     schema = build_raw_encounter()
+ 
+     sources = [
+-        (p | f"Read_{i}" >> ReadSources(query=query, options=cloud_options))
++        (
++            p
++            | f"Read_{i}"
++            >> ReadSources(
++                query=query,
++                options=cloud_options,
++                temp_dataset=create_options.temp_dataset,
++            )
++        )
+         for (i, query) in enumerate(create_queries(create_options))
+     ]
+ 
+--- a/merge_pipeline.py
++++ b/merge_pipeline.py
+@@ -144,7 +144,15 @@
+     queries = create_queries(merge_options)
+ 
+     sources = [
+-        (p | f"Read_{i}" >> ReadSources(query=query, options=cloud_options))
++        (
++            p
++            | f"Read_{i}"
++            >> ReadSources(
++                query=query,
++                options=cloud_options,
++                temp_dataset=merge_options.temp_dataset,
++            )
++        )
+         for (i, query) in enumerate(queries)
+     ]
+ 

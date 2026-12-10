@@ -115,7 +115,7 @@ make dit-cloud PIPELINE=anchorages_pipeline WORKFLOW=workflows/port_visits/ais.p
 dit run workflows/composer_drift.py
 ```
 
-Install targets exist for four pipelines: `install-pipe-gaps`, `install-port-visits` (pipe-anchorages), `install-pipe-events` and `install-pipe-segment`, each with a `-ref` variant, plus `install-all`. Encounters has no install target; its workflows run the pipeline in a container ([`workflows/encounters/README.md`](workflows/encounters/README.md)). The Makefile expects the pipeline checkouts next to this repo; set `PROJECTS=/path` otherwise. Install modes, scenarios (uncommitted code, a named ref, two refs compared, cancelling a run) and the safety rules for snapshots are in [`docs/usage.md`](docs/usage.md).
+Install targets exist for five pipelines: `install-pipe-gaps`, `install-port-visits` (pipe-anchorages), `install-pipe-events`, `install-pipe-segment` and `install-encounters` (since 2026-12-10, pinned to v4.4.0's Beam; its workflows run the pipeline in a container and never import it, [`workflows/encounters/README.md`](workflows/encounters/README.md)), each with a `-ref` variant, plus `install-all` (without encounters). The Makefile expects the pipeline checkouts next to this repo; set `PROJECTS=/path` otherwise. Install modes, scenarios (uncommitted code, a named ref, two refs compared, cancelling a run) and the safety rules for snapshots are in [`docs/usage.md`](docs/usage.md).
 
 ## Features
 
@@ -139,14 +139,14 @@ What exists today. One line each; the linked doc has the detail. This section an
 | Output expiry: every output table of a run expires, 7 days when the largest table of its record is above 1 TiB, else 30 (views with their tables); `--output-expiration-days N` overrides; the run cache's TTL follows | `dit.bq.set_output_expiration`, `dit.workflow.expire_outputs` / `outputs_expire`, `run_with_cache` | 2026-12-03 | § 6 |
 | Every run executes a committed ref; automatic snapshots of dirty trees, with a secret scan | `dit.snapshot`, `scripts/snapshot.sh` | 2026-05 | § 7 |
 | Images built automatically for unreviewed code | `dit.worker_image` | 2026-05; docker runner 2026-06-02 | § 7 |
-| Overlay images, and the refusal of unreviewed code on an overlay default | `docker/overlays/`, `check_images` | 2026-07-30 (encounters, image built outside this repo); `docker/overlays/` 2026-10-22; overlay default and refusal 2026-11-19 | § 7 |
+| Overlay images, and the refusal of unreviewed code on an overlay default | `docker/overlays/`, `check_images` | 2026-07-30 (encounters, image built outside this repo); `docker/overlays/` 2026-10-22; overlay default and refusal 2026-11-19; encounters' recipe, overlay default and refusal 2026-12-10 | § 7 |
 | Experiment ids, structured Dataflow job names, labels | `dit.workflow`, `dit.job_names` | 2026-05 | § 8 |
 | Worker cap on every Dataflow workflow, with a global ceiling ([PIPELINE-4701](https://globalfishingwatch.atlassian.net/browse/PIPELINE-4701)) | `dit.workflow` | 2026-10-23 | § 8 |
 | Private worker IPs; worker sizing that mirrors production; a cost hint on staging data | `dit.workflow` | 2026-10-23 | § 8 |
 | Short jobs on DirectRunner (`--direct-runner-max-days`) | `dit.workflow.runner_for_days` | 2026-11-24 | § 8 |
 | Dataflow temp and staging paths under `gs://<bucket>/dit/` | `dit.dataflow_paths` | 2026-10-22 | § 8 |
 | Per-user settings through `DIT_*` environment variables | `dit.workflow`, `.envrc.example` | 2026-05-14 | § 8 |
-| Cloud Build runtime: `make dit-cloud`, `ditbox`, `make publish-ditbox` | `cloudbuild-dit.yaml`, `docker/ditbox/` | 2026-05-15 | § 9 |
+| Cloud Build runtime: `make dit-cloud`, `ditbox`, `make publish-ditbox` | `cloudbuild-dit.yaml`, `docker/ditbox/` | 2026-05-15; encounters 2026-12-10 (not yet run) | § 9 |
 | A Python 3.13 ditbox, opt-in per run (`DITBOX=py313`), for pipeline refs that need it | `docker/ditbox/`, `Makefile` | 2026-12-04 | § 8 |
 | Credentials in Cloud Build without a key file (`--network=cloudbuild`) | `dit.runners.docker` | 2026-06-03 | § 9 |
 | Production DAGs read as data; `dit composer-dag <snapshot>` ([PIPELINE-4700](https://globalfishingwatch.atlassian.net/browse/PIPELINE-4700)) | `dit.composer` | 2026-10-23 | [`composer-drift.md`](docs/composer-drift.md) |

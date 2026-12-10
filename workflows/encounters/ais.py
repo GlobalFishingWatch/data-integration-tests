@@ -86,24 +86,53 @@ job -- this is not a Cloud-Build-only problem. (Laptop DirectRunner escapes it
 because the dataset is then created under the user's own ADC.)
 
 Published ``pipe-encounters`` does not expose ``--temp_dataset`` (neither
-v4.4.0 nor v5.0.0). Pass the dit overlay image, the published v4.4.0 with
-the patch layered over site-packages, as BOTH ``--image-tag`` and
-``--worker-image``: the submitter parses ``--temp_dataset`` too. Same Beam
-version, same entrypoint, so one image serves as submitter and
-``sdk_container_image``::
+v4.4.0 nor v5.0.0). Since 2026-12-10 the default ``--image-tag`` and
+``--worker-image`` are DIT's overlay image: the published v4.4.0 with five
+patched files copied over its installed package
+(``docker/overlays/encounters-temp-dataset/``). It must be both: the
+submitter parses ``--temp_dataset`` too. Same Beam version, same entrypoint,
+so one image serves as submitter and ``sdk_container_image``.
 
-    --image-tag    gcr.io/world-fishing-827/dit/encounters:v4.4.0-temp-dataset-d2536aaf
-    --worker-image gcr.io/world-fishing-827/dit/encounters:v4.4.0-temp-dataset-d2536aaf
+``--temp_dataset`` is emitted unconditionally (mirroring
+``workflows/port_visits/ais.py``). The stock published image does NOT reject
+it: v4.4.0 parses its options with ``parse_known_args`` and Beam drops an
+unknown flag with a warning (checked offline in both images on 2026-12-10).
+So on the stock image the flag is silently ignored and the Dataflow job fails
+later, at its first read. That is why the stock image is no longer the
+default.
 
-``--bq-temp-dataset`` is emitted unconditionally (mirroring
-``workflows/port_visits/ais.py``); against a stock image the flag is simply
-rejected as unknown, which fails loudly rather than silently reverting to
-dataset creation.
+Images and the guard
+--------------------
+The default image holds pipe-encounters v4.4.0 and nothing else. A run that
+would execute it (the submitter unless ``--build-from-source``; the workers
+on Dataflow) is refused before any cloud call (``check_images``) when the
+pipeline checkout is unreviewed (dirty, a DIT snapshot, or not merged into
+``origin/main``), or when it is reviewed code at another commit than
+v4.4.0's (``origin/main`` holds pipe-encounters v5, a CLI this workflow does
+not drive). The run would otherwise record a commit that is not the code
+that ran. Nothing is auto-built: a plain build of the checkout has no
+overlay. In Cloud Build, ``make dit-cloud ... REF=v4.4.0`` records v4.4.0's
+commit. Explicit images (a value other than the default) are always
+respected.
+
+Dry run
+-------
+``--dry-run`` creates nothing and submits nothing. It reads the commit
+without a snapshot, applies the image guard, logs the plan (every job of
+every mode, with its window and Dataflow job name, and the comparisons),
+and checks what the run will need, with the identity it runs as: the images
+can be read (and the default still has its recorded digest), the output
+schemas can be read out of the submitter image, the output and staging
+datasets exist, and BigQuery dry runs of the reads the v4.4.0 queries make
+succeed. Their bytes give an estimate per job and in total. It exits 1 when
+a check fails. In Cloud Build it is the check of access before a paid run.
 """
 from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import dataclasses
+import functools
 import itertools
 import json
 import logging
@@ -114,13 +143,16 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Optional, Sequence
 
+from dit import bq as dit_bq
 from dit import cohorts as dit_cohorts
 from dit import compare as dit_compare
 from dit import dates as dit_dates
 from dit import workflow as dit_workflow
+from dit.cache import resolve_worker_image_to_digest
 from dit.dataflow_paths import dataflow_staging_location, dataflow_temp_location
 from dit.job_names import make_job_name
 from dit.runners import docker as dit_docker
+from dit.snapshot import resolve_pipeline_commit
 from dit.workflow import (
     NO_PUBLIC_IPS_OPTION,
     WorkerSizing,
@@ -246,25 +278,50 @@ DEFAULT_MIN_HOURS_BETWEEN_ENCOUNTERS = 4.0
 
 #: Compose service + the local tag docker-compose.yaml builds
 #: (`image: gfw/pipe-encounters`). Only used on the --build-from-source path.
-COMPOSE_SERVICE = "pipe_encounters"
+#: v4.4.0's docker-compose.yaml has `dev` (target dev, editable install, the
+#: working tree mounted); the `pipe_encounters` service DIT used before
+#: exists only up to v4.3.2. The runner passes --entrypoint pipe-encounters.
+#: Read in the v4.4.0 compose file, not run.
+COMPOSE_SERVICE = "dev"
 LOCAL_IMAGE_TAG = "gfw/pipe-encounters"
 
-# Submitter image. Pinned to the SAME canonical published tag as the worker
-# image rather than the local compose tag: an unversioned local tag is neither
-# pullable nor reproducible, so a default (no --build-from-source) run failed on
-# any machine that had not built it by hand. Note a default run against the
-# STOCK published image still fails fast on `--temp_dataset` being unknown --
-# that is the documented, deliberate loud failure, and pinning here means the
-# default simply starts working once upstream publishes the flag, with no code
-# change needed to retire the overlay.
+# The pipe-encounters release this workflow drives, and the commit its tag
+# names (`git rev-parse v4.4.0` in encounters_pipeline, 2026-12-10). The AIS
+# v3 DAG's `Versions.DETECT_ENCOUNTERS`; production's v5 DAGs run v5.
+DEFAULT_PIPELINE_VERSION = "v4.4.0"
+DEFAULT_PIPELINE_COMMIT = "df93ee4db5f1de1b1ba8b146baac9ae766dfe9c7"
 
-# Canonical published image, pinned at the version composer-dags-production
-# runs (`Versions.DETECT_ENCOUNTERS` in dags/core/ais/v3.py). Read-only to dit
-# per the absolute prod-infra boundary.
-DEFAULT_WORKER_IMAGE = (
+# The published release image. Read-only to dit per the absolute prod-infra
+# boundary. It has no --temp_dataset (see the module docstring), so it is the
+# base of the default image, not the default.
+PUBLISHED_IMAGE = (
     "us-central1-docker.pkg.dev/gfw-int-infrastructure/core/pipe-encounters:v4.4.0"
 )
-DEFAULT_IMAGE_TAG = DEFAULT_WORKER_IMAGE
+
+# DIT's overlay of PUBLISHED_IMAGE: five files of the installed package
+# patched so both steps pass --temp_dataset to Beam. Built on 2026-07-30; its
+# recipe is docker/overlays/encounters-temp-dataset/ since 2026-12-10, which
+# rebuilds the same five files (checked byte for byte against this image).
+# Submitter and worker: the submitter parses --temp_dataset too.
+DEFAULT_OVERLAY_IMAGE = (
+    "gcr.io/world-fishing-827/dit/encounters:v4.4.0-temp-dataset-d2536aaf"
+)
+# Its registry digest (gcloud container images list-tags, 2026-12-10). The
+# dry run warns when the tag no longer resolves to it.
+DEFAULT_OVERLAY_DIGEST = (
+    "sha256:5edc1f29b0197cacfd71eeb9ef87bf39a70d3b38b64f4ced4796be4c919ce964"
+)
+DEFAULT_WORKER_IMAGE = DEFAULT_OVERLAY_IMAGE
+DEFAULT_IMAGE_TAG = DEFAULT_OVERLAY_IMAGE
+
+# The Beam inside the default image (`pip show apache-beam` in it, 2026-12-10;
+# v4.4.0's requirements.txt pins the same). The Makefile's
+# ENCOUNTERS_PIPELINE_BEAM_VERSION must equal it (tests check): Beam-pin
+# symmetry, see CLAUDE.md.
+DEFAULT_PIPELINE_BEAM_VERSION = "2.71.0"
+
+#: Where the overlay is built; named in check_images' refusal.
+OVERLAY_DIR = "docker/overlays/encounters-temp-dataset"
 
 # Pre-existing BQ dataset Beam uses for ReadFromBigQuery EXPORT staging, so the
 # SA never needs bigquery.datasets.create. Same shape as
@@ -274,12 +331,11 @@ DEFAULT_BQ_TEMP_DATASET = os.environ.get(
     "DIT_BQ_TEMP_DATASET", f"{PROJECT}.{dit_workflow.DEFAULT_DEST_DATASET}"
 )
 
-# Entrypoint for the published image. The composer DAG passes
-# cmds=["pipe-encounters"], mirroring pipe-anchorages' convention, but
-# encounters' setup.py declares no console_scripts and Dockerfile-scheduler's
-# ENTRYPOINT is ./main.py -- so this is UNCONFIRMED against a real published
-# image (see docs/encounters-onboarding-2026-07.md). --build-from-source
-# sidesteps it by using the compose services, which carry explicit entrypoints.
+# Entrypoint for the image, as the composer DAG passes it
+# (cmds=["pipe-encounters"]). v4.4.0's pyproject.toml declares the console
+# script (`pipe-encounters = "pipe_encounters.cli:main"`), and the overlay
+# image ran with it on Dataflow on 2026-07-30. The image's own ENTRYPOINT is
+# Beam's boot launcher, so the runner always overrides it.
 CLI_ENTRYPOINT = "pipe-encounters"
 
 # GCP auth: shared named volume mounted at /root/.config, exactly as
@@ -653,44 +709,44 @@ def _run_slice(
 # Modes
 # --------------------------------------------------------------------------
 
+def mode_slices(mode: str, start: date, end: date, tail_days: int) -> list[tuple[date, date]]:
+    """The inclusive ``(first, last)`` slices a mode runs, in order. Pure.
+
+    One job per step per slice. The run and the dry run's plan both read it.
+    """
+    if mode == MODE_BF:
+        return [(start, end)]
+    # dit.dates.daterange_inclusive is half-open despite the name (pinned by
+    # tests/test_dates.py), so +1 day on the end to include `end` itself.
+    tail = [
+        (d, d)
+        for d in dit_dates.daterange_inclusive(
+            end - timedelta(days=tail_days - 1), end + timedelta(days=1))
+    ]
+    if mode == MODE_BFD:
+        return [(start, end - timedelta(days=tail_days))] + tail
+    if mode == MODE_BFTRUNCATE:
+        return [(start, end)] + tail
+    raise ValueError(f"unknown mode {mode!r}")
+
+
+def _execute_mode(args: argparse.Namespace, suffix: str, mode: str) -> None:
+    slices = mode_slices(mode, _parse_date(args.start), _parse_date(args.end), args.tail_days)
+    for iteration, (first, last) in enumerate(slices, start=1):
+        _run_slice(args, mode=mode, slice_start=first, slice_end=last,
+                   suffix=suffix, iteration=iteration, total_iterations=len(slices))
+
+
 def execute_bf(args: argparse.Namespace, suffix: str) -> None:
-    _run_slice(
-        args, mode=MODE_BF,
-        slice_start=_parse_date(args.start), slice_end=_parse_date(args.end),
-        suffix=suffix, iteration=1, total_iterations=1,
-    )
+    _execute_mode(args, suffix, MODE_BF)
 
 
 def execute_bfd(args: argparse.Namespace, suffix: str) -> None:
-    start = _parse_date(args.start)
-    end = _parse_date(args.end)
-    initial_end = end - timedelta(days=args.tail_days)
-    total = 1 + args.tail_days
-    _run_slice(args, mode=MODE_BFD, slice_start=start, slice_end=initial_end,
-               suffix=suffix, iteration=1, total_iterations=total)
-    # dit.dates.daterange_inclusive is half-open despite the name (pinned by
-    # tests/test_dates.py), so +1 day on the end to include `end` itself.
-    for i, d in enumerate(
-        dit_dates.daterange_inclusive(initial_end + timedelta(days=1), end + timedelta(days=1)),
-        start=2,
-    ):
-        _run_slice(args, mode=MODE_BFD, slice_start=d, slice_end=d,
-                   suffix=suffix, iteration=i, total_iterations=total)
+    _execute_mode(args, suffix, MODE_BFD)
 
 
 def execute_bftruncate(args: argparse.Namespace, suffix: str) -> None:
-    start = _parse_date(args.start)
-    end = _parse_date(args.end)
-    total = 1 + args.tail_days
-    _run_slice(args, mode=MODE_BFTRUNCATE, slice_start=start, slice_end=end,
-               suffix=suffix, iteration=1, total_iterations=total)
-    for i, d in enumerate(
-        dit_dates.daterange_inclusive(
-            end - timedelta(days=args.tail_days - 1), end + timedelta(days=1)),
-        start=2,
-    ):
-        _run_slice(args, mode=MODE_BFTRUNCATE, slice_start=d, slice_end=d,
-                   suffix=suffix, iteration=i, total_iterations=total)
+    _execute_mode(args, suffix, MODE_BFTRUNCATE)
 
 
 # --------------------------------------------------------------------------
@@ -734,8 +790,392 @@ def compare_all(
 
 
 # --------------------------------------------------------------------------
+# Images: the guard
+# --------------------------------------------------------------------------
+
+def _images_executed(args: argparse.Namespace) -> tuple[tuple[str, str], ...]:
+    """The image flags this run executes, with their images. Pure.
+
+    The submitter image runs unless ``--build-from-source`` replaces it; the
+    worker image runs only on Dataflow. A compare-only run executes neither.
+    """
+    if args.skip_pipelines:
+        return ()
+    candidates = (
+        ("--image-tag", args.image_tag, not args.build_from_source),
+        ("--worker-image", args.worker_image, args.runner == "dataflow"),
+    )
+    return tuple((flag, image) for flag, image, executed in candidates if executed)
+
+
+def _default_images_executed(args: argparse.Namespace) -> tuple[str, ...]:
+    """The image flags still at the default whose image this run executes. Pure."""
+    defaults = {"--image-tag": DEFAULT_IMAGE_TAG, "--worker-image": DEFAULT_WORKER_IMAGE}
+    return tuple(flag for flag, image in _images_executed(args) if image == defaults[flag])
+
+
+def is_default_release(commit: str) -> bool:
+    """Whether ``commit`` (a full or short sha, at least 7 characters) is the
+    commit of ``DEFAULT_PIPELINE_VERSION``. Pure."""
+    commit = commit.strip().lower()
+    return len(commit) >= 7 and DEFAULT_PIPELINE_COMMIT.startswith(commit)
+
+
+def check_images(args: argparse.Namespace, pipeline_commit: str, unreviewed: bool) -> None:
+    """Refuse a run that would execute the default image on code it does not hold.
+
+    The default image is pipe-encounters ``DEFAULT_PIPELINE_VERSION`` with
+    DIT's temp-dataset overlay. Two cases are refused, before any registry,
+    BigQuery or Dataflow call:
+
+    * unreviewed code (a dirty tree, a DIT snapshot, a commit not merged into
+      ``origin/main``): the shared harness would replace a default worker
+      image with a kaniko build of the commit, but that build is plain source,
+      with no overlay, and the submitter would stay on the default image;
+    * reviewed code at another commit than the release's: ``origin/main``
+      holds pipe-encounters v5, whose command line this workflow does not
+      drive, and the run would record that commit as the code that ran.
+
+    So nothing is auto-built for this workflow (``resolve_run_context`` calls
+    this in place of the auto-build). Explicit images are always respected.
+    """
+    flags = _default_images_executed(args)
+    if not flags:
+        return
+    used = " and ".join(flags)
+    choices = (
+        f"Choose one:\n"
+        f"  - run {DEFAULT_PIPELINE_VERSION} itself: in Cloud Build, make dit-cloud "
+        f"PIPELINE={PIPELINE_NAME} REF={DEFAULT_PIPELINE_VERSION} ...; on a laptop, a "
+        f"checkout of {DEFAULT_PIPELINE_VERSION} ({DEFAULT_PIPELINE_COMMIT[:7]})\n"
+        f"  - pass an image of {pipeline_commit} as BOTH --image-tag and --worker-image. "
+        f"It must accept the {DEFAULT_PIPELINE_VERSION} command line and --temp_dataset: "
+        f"{OVERLAY_DIR}/temp_dataset.patch applies to {DEFAULT_PIPELINE_VERSION}'s "
+        f"src/pipe_encounters (its build.sh rebuilds only the {DEFAULT_PIPELINE_VERSION} "
+        f"overlay)\n"
+        f"  - check the working tree locally, without Dataflow: --runner docker "
+        f"--build-from-source (no overlay there: Beam creates its own staging dataset, "
+        f"with your credentials)"
+    )
+    if unreviewed:
+        raise SystemExit(
+            f"error: this {PIPELINE_NAME} checkout is unreviewed (commit {pipeline_commit}: "
+            f"a dirty tree, a DIT snapshot, or not merged into origin/main), and the run "
+            f"would execute DIT's default image for {used}:\n  {DEFAULT_OVERLAY_IMAGE}\n"
+            f"That image holds pipe-encounters {DEFAULT_PIPELINE_VERSION} with DIT's "
+            f"temp-dataset overlay, not this code. DIT does not auto-build an image for "
+            f"encounters: a plain build has no overlay, and its Dataflow job would fail "
+            f"creating a BigQuery staging dataset. " + choices
+        )
+    if not is_default_release(pipeline_commit):
+        raise SystemExit(
+            f"error: the {PIPELINE_NAME} checkout is at commit {pipeline_commit}, not "
+            f"{DEFAULT_PIPELINE_VERSION} ({DEFAULT_PIPELINE_COMMIT[:7]}), and the run would "
+            f"execute DIT's default image for {used}:\n  {DEFAULT_OVERLAY_IMAGE}\n"
+            f"That image holds pipe-encounters {DEFAULT_PIPELINE_VERSION}; the run would "
+            f"record {pipeline_commit} as the code that ran. (origin/main holds "
+            f"pipe-encounters v5, whose command line this workflow does not drive.) "
+            + choices
+        )
+
+
+# --------------------------------------------------------------------------
+# Dry run: the plan, and what the run needs, checked with the run's identity
+# --------------------------------------------------------------------------
+
+#: How the plan names a table whose suffix is not known yet.
+_PLAN_SUFFIX = "<suffix>"
+
+#: BigQuery on-demand list price per TiB, only to put the estimate in dollars.
+#: GFW's actual billing (on demand or reserved slots) is not read here.
+ON_DEMAND_USD_PER_TIB = 6.25
+
+
+def describe_plan(args: argparse.Namespace) -> list[str]:
+    """Every selected mode's jobs and the comparisons that follow, as lines. Pure."""
+    start, end = _parse_date(args.start), _parse_date(args.end)
+    lines = [f"{flag}: {image}" for flag, image in _images_executed(args)]
+    jobs = 0
+    for mode in args.modes:
+        slices = mode_slices(mode, start, end, args.tail_days)
+        jobs += 2 * len(slices)
+        lines.append(
+            f"mode {mode}: {len(slices)} slice(s), {2 * len(slices)} job(s) in order; "
+            f"raw {_raw_table(args, _PLAN_SUFFIX, mode)}, "
+            f"merged {_encounters_table(args, _PLAN_SUFFIX, mode)}"
+        )
+        for iteration, (first, last) in enumerate(slices, start=1):
+            names = ""
+            if args.runner == "dataflow":
+                names = " ({}, {})".format(*(
+                    _make_job_name(args, step=step, mode=mode, iteration=iteration,
+                                   total_iterations=len(slices))
+                    for step in ("create_raw_encounters", "merge_encounters")
+                ))
+            lines.append(
+                f"  {iteration}/{len(slices)} create_raw_encounters [{first}, {last}], "
+                f"merge_encounters [{start}, {last}]{names}"
+            )
+    pairs = list(itertools.combinations(args.modes, 2))
+    lines += [
+        f"compare {table} {a} vs {b} on {','.join(COMPARE_KEYS)}"
+        for table in ("raw_encounters", "encounters") for a, b in pairs
+    ] or ["one mode selected: no comparison"]
+    lines.append(f"{jobs} pipeline job(s) on {args.runner}")
+    return lines
+
+
+def _ssvid_condition(args: argparse.Namespace) -> str:
+    """The create query's ssvid condition, as v4.4.0 builds it. An ``@path``
+    filter is read from here; when it cannot be, the estimate leaves it out."""
+    if args.ssvid_filter is None:
+        return ""
+    core = args.ssvid_filter
+    if core.startswith("@"):
+        try:
+            with open(core[1:]) as f:
+                core = f.read()
+        except OSError as exc:
+            logger.warning("cannot read %s here (%s): the estimate ignores the ssvid "
+                           "filter and is an upper bound", core, exc)
+            return ""
+    return f"AND ssvid in ({core})"
+
+
+def create_estimate_sql(args: argparse.Namespace, first: date, last: date) -> str:
+    """The query ``create_raw_encounters`` issues for ``[first, last]``. Pure.
+
+    Copied from v4.4.0's ``create_raw_pipeline.create_queries`` (no seg_id
+    prefix). The pipeline splits windows longer than 1000 days into several
+    queries; partition pruning makes their bytes add up to this one's.
+    """
+    return f"""
+    SELECT
+      lat        AS lat,
+      lon        AS lon,
+      speed      AS speed,
+      course     AS course,
+      UNIX_MILLIS(timestamp) / 1000.0  AS timestamp,
+      CONCAT("", seg_id) AS id
+    FROM
+        `{args.source_messages_fqn}`
+    WHERE
+        date(timestamp) BETWEEN '{first:%Y-%m-%d}' AND '{last:%Y-%m-%d}'
+        {_ssvid_condition(args)}
+    """
+
+
+def merge_estimate_sql(args: argparse.Namespace) -> str:
+    """The query ``merge_encounters`` issues, with a one-row stand-in for the
+    run's raw table, which does not exist before the run. Pure.
+
+    Copied from v4.4.0's ``merge_pipeline.create_queries``, with DIT's
+    bad-segments subquery and the unquoted ``FROM`` of ``segment_info`` it
+    builds. Its sources are read whole on every merge, whatever the window:
+    ``segment_info``, the bad segments (``segs_activity``) and the spatial
+    measures. The raw table's bytes (the run's own output) are not counted.
+    """
+    bad_segs = _bad_segs_sql(args)
+    return f"""
+    WITH
+
+    raw_encounters as (
+        SELECT *
+        FROM (SELECT '' AS vessel_1_seg_id, '' AS vessel_2_seg_id,
+                     'lon:+000.00_lat:+000.00' AS gridcode) events
+        WHERE TRUE
+          AND vessel_1_seg_id NOT IN (SELECT seg_id FROM {bad_segs})
+          AND vessel_2_seg_id NOT IN (SELECT seg_id FROM {bad_segs})
+    ),
+
+    vessel_ids as (
+        SELECT CONCAT("", seg_id) AS seg_id, vessel_id FROM {args.source_segment_info_fqn}
+    )
+
+    SELECT raw_encounters.* except(gridcode),
+            vid1.vessel_id as vessel_1_id,
+            vid2.vessel_id as vessel_2_id,
+            distance_from_shore_m, distance_from_port_m
+    FROM raw_encounters
+    JOIN vessel_ids as vid1
+    ON vessel_1_seg_id = vid1.seg_id
+    JOIN vessel_ids as vid2
+    ON vessel_2_seg_id = vid2.seg_id
+    JOIN  `{args.spatial_measures_fqn}`
+    USING (gridcode)
+    """
+
+
+@dataclasses.dataclass(frozen=True)
+class ReadEstimate:
+    """Bytes the pipeline's queries read: per create slice, and per merge."""
+
+    create_bytes: dict[tuple[date, date], int]
+    merge_bytes: int
+
+
+def estimate_bytes(
+    args: argparse.Namespace, *, dry_run=None,
+) -> tuple[Optional[ReadEstimate], list[str]]:
+    """BigQuery dry runs of every distinct create window and of one merge.
+    Returns the estimate, or ``None`` and the problems when a dry run fails
+    (an unreadable source shows here)."""
+    dry_run = dry_run or dit_bq.dry_run_bytes
+    start, end = _parse_date(args.start), _parse_date(args.end)
+    windows = dict.fromkeys(
+        window for mode in args.modes for window in mode_slices(mode, start, end, args.tail_days)
+    )
+    create: dict[tuple[date, date], int] = {}
+    for first, last in windows:
+        try:
+            create[(first, last)] = dry_run(create_estimate_sql(args, first, last))
+        except Exception as exc:  # noqa: BLE001 - reported, the run would fail here
+            return None, [f"the create step's read of {args.source_messages_fqn} over "
+                          f"[{first}, {last}] fails a BigQuery dry run: {exc}"]
+    try:
+        merge = dry_run(merge_estimate_sql(args))
+    except Exception as exc:  # noqa: BLE001 - reported, the run would fail here
+        return None, [f"the merge step's read of {args.source_segment_info_fqn}, "
+                      f"{args.source_segs_activity_fqn} and {args.spatial_measures_fqn} "
+                      f"fails a BigQuery dry run: {exc}"]
+    return ReadEstimate(create_bytes=create, merge_bytes=merge), []
+
+
+def describe_estimate(args: argparse.Namespace, estimate: ReadEstimate) -> list[str]:
+    """Bytes per mode and in total, as lines. Pure."""
+    start, end = _parse_date(args.start), _parse_date(args.end)
+    lines, total = [], 0
+    for mode in args.modes:
+        slices = mode_slices(mode, start, end, args.tail_days)
+        create = sum(estimate.create_bytes[window] for window in slices)
+        merge = estimate.merge_bytes * len(slices)
+        total += create + merge
+        lines.append(
+            f"mode {mode}: create {create / 1e9:.2f} GB over {len(slices)} job(s), merge "
+            f"{estimate.merge_bytes / 1e9:.2f} GB x {len(slices)} = {merge / 1e9:.2f} GB"
+        )
+    tib = total / 2**40
+    lines.append(
+        f"BigQuery reads, estimated from dry runs: {total / 1e9:.2f} GB ({tib:.3f} TiB; "
+        f"${tib * ON_DEMAND_USD_PER_TIB:.2f} at the on-demand list price of "
+        f"${ON_DEMAND_USD_PER_TIB} per TiB). Not counted: the merges' reads of the run's "
+        f"own raw table, the create step's pre-write deletes and the comparisons, all on "
+        f"the run's small outputs."
+    )
+    return lines
+
+
+def check_images_readable(
+    args: argparse.Namespace, *, resolve=None, pulled: Sequence[str] = (),
+) -> list[str]:
+    """Problems resolving the executed images to digests with this identity
+    (``gcloud container images describe``), and a default image whose tag no
+    longer names the recorded digest. An image in ``pulled`` was already pulled
+    by docker with the same identity, so a failed describe of it is only
+    logged: the image can be read."""
+    resolve = resolve or resolve_worker_image_to_digest
+    problems = []
+    for image in dict.fromkeys(image for _, image in _images_executed(args)):
+        try:
+            ref = resolve(image)
+        except RuntimeError as exc:
+            if image in pulled:
+                logger.warning("cannot resolve %s to a digest with gcloud (%s); docker pulled "
+                               "it for the schemas, so it can be read", image, exc)
+            else:
+                problems.append(f"image {image} cannot be read: {exc}")
+            continue
+        logger.info("image %s is %s", image, ref)
+        if image == DEFAULT_OVERLAY_IMAGE and not ref.endswith(DEFAULT_OVERLAY_DIGEST):
+            problems.append(
+                f"the default image's tag names {ref}, not the recorded "
+                f"{DEFAULT_OVERLAY_DIGEST}: the tag was moved; check what it holds")
+    return problems
+
+
+def check_schemas(args: argparse.Namespace, *, fetch=None) -> list[str]:
+    """Problems reading the output schemas out of the submitter image: the
+    first thing a run does (it pulls the image with docker)."""
+    if args.build_from_source:
+        logger.info("schemas: not read (--build-from-source builds the image at run time)")
+        return []
+    fetch = fetch or _fetch_schemas
+    try:
+        schemas = fetch(args.image_tag)
+    except (SystemExit, OSError) as exc:
+        return [f"the output schemas cannot be read from {args.image_tag}: {exc}"]
+    logger.info("schemas read from %s: raw %d fields, merged %d fields",
+                args.image_tag, len(schemas["raw"]), len(schemas["merged"]))
+    return []
+
+
+def _dataset_problem(fqn: str) -> Optional[str]:
+    """Why dataset ``fqn`` cannot be read, or ``None``. A metadata read."""
+    from google.cloud import bigquery
+
+    try:
+        bigquery.Client(project=PROJECT).get_dataset(fqn)
+    except Exception as exc:  # noqa: BLE001 - reported
+        return f"dataset {fqn} cannot be read: {exc}"
+    return None
+
+
+def check_datasets(args: argparse.Namespace, *, problem_of=None) -> list[str]:
+    """Problems with the output dataset and the BigQuery staging dataset."""
+    problem_of = problem_of or _dataset_problem
+    staging = args.bq_temp_dataset if "." in args.bq_temp_dataset else (
+        f"{PROJECT}.{args.bq_temp_dataset}")
+    datasets = dict.fromkeys([f"{PROJECT}.{args.dest_dataset}", staging])
+    return [p for p in (problem_of(fqn) for fqn in datasets) if p]
+
+
+def _dry_run(args: argparse.Namespace) -> int:
+    """Log the plan and check what the run needs; create and submit nothing.
+
+    The commit is read without a snapshot (``DIT_PIPELINE_COMMIT`` in Cloud
+    Build). The image guard raises as the run would. Exits 1 when a check
+    fails."""
+    commit, unreviewed = resolve_pipeline_commit(
+        os.getcwd(), PIPELINE_NAME, runner="docker", require_clean=False,
+    )
+    logger.info("dry run: nothing is created or submitted. commit %s%s", commit,
+                " (UNREVIEWED)" if unreviewed else "")
+    check_images(args, commit, unreviewed)
+    for line in describe_plan(args):
+        logger.info("%s", line)
+    schema_problems = check_schemas(args)
+    pulled = () if schema_problems or args.build_from_source else (args.image_tag,)
+    problems = [*schema_problems, *check_images_readable(args, pulled=pulled),
+                *check_datasets(args)]
+    estimate, read_problems = estimate_bytes(args)
+    problems += read_problems
+    if estimate is not None:
+        for line in describe_estimate(args, estimate):
+            logger.info("%s", line)
+    logger.info("not checked by a dry run: Dataflow (quota, the workers' service account, "
+                "the image pull by the workers) and writing to the output dataset")
+    for problem in problems:
+        logger.error("dry run check failed: %s", problem)
+    if problems:
+        return 1
+    logger.info("dry run: every check passed")
+    return 0
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
+
+def add_dry_run_arg(parser: argparse.ArgumentParser) -> None:
+    """``--dry-run``; shared with vms.py."""
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="Create and submit nothing. Apply the image guard, log the plan (every job, "
+             "its window and Dataflow job name) and check what the run needs with this "
+             "identity: the images can be read, the schemas come out of the submitter "
+             "image, the datasets exist, and BigQuery dry runs of the pipeline's reads "
+             "succeed (their bytes give a cost estimate). Exits 1 when a check fails.")
+
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
@@ -780,10 +1220,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         "comma-separated ssvid list, or @path. The cheapest way to "
                         "shrink a run -- encounters supports this on both steps.")
     p.add_argument("--image-tag", default=DEFAULT_IMAGE_TAG,
-                   help=f"Submitter image. Default: {DEFAULT_IMAGE_TAG}")
+                   help=f"Submitter image. Default: DIT's overlay of pipe-encounters "
+                        f"{DEFAULT_PIPELINE_VERSION}, {DEFAULT_IMAGE_TAG}. Refused for "
+                        f"unreviewed code or another commit than {DEFAULT_PIPELINE_VERSION}'s "
+                        f"(see the module docstring); an explicit image is always used.")
     p.add_argument("--worker-image", default=DEFAULT_WORKER_IMAGE,
-                   help=f"Dataflow worker image (sdk_container_image). "
-                        f"Default: {DEFAULT_WORKER_IMAGE}")
+                   help=f"Dataflow worker image (sdk_container_image). Default: the same "
+                        f"overlay, {DEFAULT_WORKER_IMAGE}")
     p.add_argument("--bq-temp-dataset", default=DEFAULT_BQ_TEMP_DATASET,
                    help="Pre-existing BQ dataset for Beam EXPORT staging; "
                         "env-var fallback DIT_BQ_TEMP_DATASET (defaults to "
@@ -812,6 +1255,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--skip-comparisons", action="store_true")
     p.add_argument("--parallel", "--async", dest="parallel", action="store_true",
                    help="Run the selected modes in parallel threads.")
+    add_dry_run_arg(p)
     add_infra_args(p)
     add_modes_arg(
         p, choices=SELECTABLE_MODES, cached=False,
@@ -874,6 +1318,11 @@ def run(
             f"--tail-days ({args.tail_days}) exceeds the [{args.start}, {args.end}] "
             "window, so the daily-slice modes would start before --start."
         )
+    dry_run = getattr(args, "dry_run", False)
+    if dry_run and args.skip_pipelines:
+        raise SystemExit("--dry-run plans the jobs; it has nothing to do with --skip-pipelines.")
+    if dry_run:
+        return _dry_run(args)
 
     ctx = resolve_run_context(
         repo_dir=os.getcwd(),
@@ -887,6 +1336,10 @@ def run(
         # No run-cache integration yet (mirrors pipe-events' deferral), so the
         # worker-image digest is unused -- skip the gcloud describe.
         resolve_digest=False,
+        # No auto-build: a plain build cannot replace the overlay default.
+        # Unreviewed code, or another commit than v4.4.0's, on a default
+        # image is refused (check_images).
+        check_images=functools.partial(check_images, args),
     )
     args.run_context = ctx
     args.commit_sha = ctx.pipeline_commit
