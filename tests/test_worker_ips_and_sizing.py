@@ -479,7 +479,8 @@ def test_encounters_direct_runner_gets_no_dataflow_options(module):
 
 
 @pytest.mark.parametrize("module, cli, hinted", [
-    (encounters_ais, [], True),           # AIS staging cohort
+    (encounters_ais, [], True),           # the staging datalake, the default since 2026-12-10
+    (encounters_ais, ["--cohort", "staging-2020"], True),     # the 2020 staging cohort
     (encounters_ais, SIZING_ARGV, False),
     (encounters_vms, [], False),          # VMS sources are production data
 ])

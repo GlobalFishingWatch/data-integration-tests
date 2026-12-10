@@ -4,7 +4,7 @@ DIT's tests of the encounters pipeline in `encounters_pipeline` (pipe-encounters
 
 > **DIT is one CLI generation behind production.** DIT drives pipe-encounters **v4.4.0** (`create_raw_encounters` / `merge_encounters`). Production's v5 DAGs, AIS and VMS, run **v5.0.0** (`partial-encounters` / `encounters`), a rewrite with new commands, flags and date semantics. A DIT result says something about v4.4.0, not about what production runs today. See [Behind production](#behind-production).
 
-> **`ais.py` still defaults to the 2020 staging cohort** (`pipe_ais_test_202408290000`, 2020). The AIS staging datalake became the default of the pipe-gaps, port-visits and `pipe_segment/ais.py` workflows on 2026-12-10, but not of encounters: its run on the datalake is pending. `--cohort staging-datalake` selects it, over the datalake's window, 2025-05-01 to 2026-07-31 (§ "Sources and guards").
+> **`ais.py` defaults to the AIS staging datalake since 2026-12-10** (`--cohort staging-datalake`, over its window, 2025-05-01 to 2026-07-31), like the pipe-gaps, port-visits and `pipe_segment/ais.py` workflows. The owner decided the switch after its run on the datalake passed the same day (Cloud Build `c6deaf47`, [Run history](#run-history)). `--cohort staging-2020` gives exactly the run a run without flags was before: the 2020 staging cohort (`pipe_ais_test_202408290000`) over 2020-01-01 to 2020-12-31, the same argv for every job. Results from before the switch are not comparable with the new default's: other vessels, years and lineage (§ "Sources and guards").
 
 ## The pipeline
 
@@ -47,8 +47,8 @@ Built on 2026-07-30 `FROM` the published v4.4.0, with five patched files copied 
 
 | file | source target | default window | use it when |
 |---|---|---|---|
-| `ais.py` | AIS staging cohort `pipe_ais_test_202408290000` (2020 data, 142 vessels) | 2020-01-01 to 2020-12-31 | a cheap check of re-run behaviour |
-| `vms.py` | VMS production tables | 2026-06-01 to 2026-06-07 | behaviour the AIS cohort cannot reach (dense tracks, hourly reporting) |
+| `ais.py` | AIS staging datalake (500 vessels, pipe5 lineage) since 2026-12-10; the 2020 staging cohort (142 vessels) with `--cohort staging-2020` | 2025-05-01 to 2026-07-31; 2020-01-01 to 2020-12-31 on the 2020 cohort | a check of re-run behaviour and determinism on AIS data dense enough to fill both tables |
+| `vms.py` | VMS production tables | 2026-06-01 to 2026-06-07 | behaviour the 2020 AIS cohort cannot reach (dense tracks, hourly reporting; not measured on the datalake) |
 | `composer_drift.py` | drift specs of both | | to see how far DIT is from production |
 | `orchestration.py` | per-step parallel-loading declarations | | read only; no encounters workflow has a parallel mode |
 
@@ -79,21 +79,21 @@ A green merged result means "the recompute is reproducible", not "the modes agre
 
 ## Sources and guards
 
-| input | `ais.py` default | `vms.py` default | flag |
-|---|---|---|---|
-| messages | cohort `_internal.messages_positions` | VMS `messages_positions` | `--source-messages-fqn` |
-| `segment_info` | cohort `_published.segment_info` | VMS `segment_info` (a third project) | `--source-segment-info-fqn` |
-| bad segments | cohort `_published.segs_activity` | VMS `segs_activity` | `--source-segs-activity-fqn` |
-| spatial measures | a static production reference table (not in the cohort) | the VMS version production uses | `--spatial-measures-fqn` |
+| input | `ais.py` default (the staging datalake) | `ais.py --cohort staging-2020` | `vms.py` default | flag |
+|---|---|---|---|---|
+| messages | `measures_v1.messages_positions` | cohort `_internal.messages_positions` | VMS `messages_positions` | `--source-messages-fqn` |
+| `segment_info` | `segments_v1.segment_info` | cohort `_published.segment_info` | VMS `segment_info` (a third project) | `--source-segment-info-fqn` |
+| bad segments | `summarized_positions_v1.segs_activity` | cohort `_published.segs_activity` | VMS `segs_activity` | `--source-segs-activity-fqn` |
+| spatial measures | a static production reference table, in no cohort | the same | the VMS version production uses | `--spatial-measures-fqn` |
 
 `--ssvid-filter` (a subquery, a comma-separated list or `@path`) is passed to **both** steps. It is the cheapest way to shrink a run, and the preferred one on VMS.
 
-**The staging datalake (`ais.py --cohort staging-datalake`, opt-in since 2026-12-09).** The three source flags left unset read `gfw-int-ais-staging-datalake.measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity`, the tables the staging DAG gives encounters v5.0.0. The window defaults to the cohort's: 2025-05-01 to 2026-07-31 since 2026-12-10 (owner decision; June 2026 before). Without `--cohort` the workflow still reads the 2020 cohort (not switched: its run on the datalake is pending).
+**The staging datalake (`ais.py`'s default since 2026-12-10; `--cohort staging-datalake`, opt-in since 2026-12-09).** The three source flags left unset read `gfw-int-ais-staging-datalake.measures_v1.messages_positions`, `segments_v1.segment_info` and `summarized_positions_v1.segs_activity`, the tables the staging DAG gives encounters v5.0.0. The window defaults to the cohort's: 2025-05-01 to 2026-07-31 since 2026-12-10 (owner decision; June 2026 before). The owner switched the default after the run on it passed (`c6deaf47`, 2026-12-10, [Run history](#run-history)).
 - Schema fit at v4.4.0: the raw step reads `lat`, `lon`, `speed`, `course`, `timestamp`, `seg_id` (and `ssvid` with a filter); the merge reads `seg_id`, `vessel_id` and `overlapping_and_short`. All present; the queries dry-run (2026-12-09). The raw step over the window is 11.30 GB (dry run, 2026-12-10); over June 2026 it was 1.24 GB.
 - The spatial measures are not part of the cohort and keep their default. The staging DAG uses `global-fishing-watch.pipe_static.spatial_measures_clustered_v20260403`, which has the three columns v4.4.0 reads and is clustered: a merge dry run with it reads 0.08 GB against 26.6 GB with today's default (an underestimate, from a one-row stand-in). Its gridcode format against v4.4.0's was not checked, so it is not switched.
-- No run cache; the sources' last-modified times are checked before the comparison, with a warning when one changed during the run.
+- No run cache, so the switch changes no cache key; it changes what a run without flags reads and over which days. The sources' last-modified times are checked before the comparison, with a warning when one changed during the run.
 - A v4.4.0 result on these tables says nothing about v5.0.0, which production runs.
-- Why opt-in: no run on it yet. The run that would decide the switch: `ais.py --cohort staging-datalake` in Cloud Build (18 Dataflow jobs; the nine merge jobs read the spatial measures, about 240 GB in total with today's default table). Command and cost: [Cloud Build](#cloud-build).
+- Results on the 2020 cohort (every run before 2026-12-10, [Run history](#run-history)) are not comparable with the new default's: other vessels, years and lineage. `--cohort staging-2020` reproduces those runs: the same tables, dates and argv for every job (`tests/test_cohorts.py`).
 
 Detection parameters default to production's: `--max-encounter-dist-km 0.5`, `--min-encounter-time-minutes 120`, `--min-hours-between-encounters 4`.
 
@@ -105,7 +105,7 @@ What the workflow does that production's DAG does not need:
 - **Always passes `--labels`**, on every runner: v4.4.0 fails without them.
 - **Sets `GOOGLE_CLOUD_PROJECT`** in the container: Beam's BigQuery write inside the container does not see `--project`.
 
-Workers: `--max-num-workers` 50 (production's cap on the AIS DAGs), e2-highmem-4 and 50 GB on both steps (production's), private IPs. A Dataflow run on the staging cohort logs a hint to choose smaller machines.
+Workers: `--max-num-workers` 50 (production's cap on the AIS DAGs), e2-highmem-4 and 50 GB on both steps (production's), private IPs. A Dataflow run on either staging cohort logs a hint to choose smaller machines. The datalake run of 2026-12-10 passed `--max-num-workers 10` (below).
 
 ### VMS specifics
 
@@ -121,8 +121,8 @@ The checkout must be at v4.4.0 (`git -C "$PROJECTS/encounters_pipeline" checkout
 DIT=<path to this repository>
 cd "$PROJECTS/encounters_pipeline"
 
-# Densest window of the AIS cohort; raw comparison is real, merged is 0 vs 0 here
-dit run "$DIT/workflows/encounters/ais.py" --runner dataflow \
+# Densest window of the 2020 cohort; raw comparison is real, merged is 0 vs 0 here
+dit run "$DIT/workflows/encounters/ais.py" --runner dataflow --cohort staging-2020 \
     --modes 1_bf,2_bfd --start 2020-01-19 --end 2020-01-22 --tail-days 1 \
     --experiment-id enc-smoke
 
@@ -131,12 +131,15 @@ dit run "$DIT/workflows/encounters/vms.py" --runner dataflow \
     --ssvid-filter '<ssvids>' --experiment-id enc-vms
 
 # Local DirectRunner, same image; the staging dataset is then created with your credentials
-dit run "$DIT/workflows/encounters/ais.py" --runner docker \
+dit run "$DIT/workflows/encounters/ais.py" --runner docker --cohort staging-2020 \
     --modes 1_bf --start 2020-01-19 --end 2020-01-22
 
-# The plan, the checks and a BigQuery estimate; creates and submits nothing
+# The plan, the checks and a BigQuery estimate for the default run (the staging
+# datalake over 2025-05-01 to 2026-07-31); creates and submits nothing
 dit run "$DIT/workflows/encounters/ais.py" --dry-run
 ```
+
+A run without `--cohort`, `--start` and `--end` is the staging datalake over its 15-month window: 18 Dataflow jobs and at most 273.9 GB read (§ Cloud Build, which is where to run it). For a quick laptop check, name the 2020 cohort and a few days, as above, or narrow the window on the datalake.
 
 The default image serves as both images. The submitter (`--image-tag`) must accept `--temp_dataset` too, so the overlay is needed there, not only on the workers. To run other code, pass an image of it as both flags (see the overlay's README).
 
@@ -152,7 +155,7 @@ The default image serves as both images. The submitter (`--image-tag`) must acce
 - **A fresh clone as the source.** `make dit-cloud` uploads the whole checkout, untracked files included. A working checkout may hold large or private untracked files; a clone holds only the repository.
 - **`--max-num-workers` in `ARGS`.** A local `DIT_MAX_NUM_WORKERS_CEILING` does not reach the build. With `--parallel` the three modes run at once, so the cap applies three times.
 
-The staging-datalake run (owner-approved), first as a dry run, then the paid run. Until this change is merged into `main`, add `DIT_REF=feat/encounters-cloud`.
+The default run, first as a dry run, then the paid run. Since 2026-12-10 it needs no `--cohort`, `--start` or `--end`: the staging datalake over 2025-05-01 to 2026-07-31 is the default. It ran this way as `c6deaf47` (with those three flags given explicitly, which was the same run).
 
 ```bash
 SRC="$(mktemp -d)"
@@ -163,19 +166,19 @@ cd <path to this repository>
 #    Free apart from a few build minutes; WAIT=1 streams the log; exit 1 if a check fails.
 make dit-cloud PROJECTS="$SRC" PIPELINE=encounters_pipeline REF=v4.4.0 WAIT=1 \
     WORKFLOW=workflows/encounters/ais.py \
-    ARGS="--cohort staging-datalake --start 2025-05-01 --end 2026-07-31 --experiment-id enc_datalake --max-num-workers 10 --parallel --dry-run"
+    ARGS="--experiment-id enc_datalake --max-num-workers 10 --parallel --dry-run"
 
 # 2. The run: the same without --dry-run. Returns a build id; check gcloud builds list --ongoing.
 make dit-cloud PROJECTS="$SRC" PIPELINE=encounters_pipeline REF=v4.4.0 \
     WORKFLOW=workflows/encounters/ais.py \
-    ARGS="--cohort staging-datalake --start 2025-05-01 --end 2026-07-31 --experiment-id enc_datalake --max-num-workers 10 --parallel"
+    ARGS="--experiment-id enc_datalake --max-num-workers 10 --parallel"
 ```
 
-The window 2025-05-01 to 2026-07-31 is passed explicitly: it is the datalake's default window once `dit.cohorts` changes it (owner decision, 2026-12-10; until then the default is June 2026). For June 2026, use `--start 2026-06-01 --end 2026-06-30`.
+`--max-num-workers 10 --parallel` stays the recommended choice: it is what passed (`c6deaf47`, about 66 minutes), and it holds the run to 30 workers at once (three modes side by side, each job capped at 10). Without `--max-num-workers` each job may scale to production's cap of 50, so up to 150 workers at once in `world-fishing-827`, whose regional Dataflow quota production shares. Without `--parallel` the modes run one after the other and the run takes longer. For June 2026, add `--start 2026-06-01 --end 2026-06-30`; for the 2020 cohort, `--cohort staging-2020`.
 
 **Cost estimate.** 18 Dataflow jobs either way (9 per step: `1_bf` 1, `2_bfd` 4, `3_bftruncate` 4).
 
-| | 2025-05-01 to 2026-07-31 | June 2026 |
+| | 2025-05-01 to 2026-07-31 (the default) | June 2026 |
 |---|---|---|
 | BigQuery, create jobs (messages over each slice) | 34.2 GB (11.30 + 11.41 + 11.52 per mode) | 4.0 GB |
 | BigQuery, merge jobs (9 x 26.63 GB, an upper bound) | 239.7 GB | 239.7 GB |
@@ -186,15 +189,15 @@ The window 2025-05-01 to 2026-07-31 is passed explicitly: it is the datalake's d
 - BigQuery: from the workflow's `--dry-run`, run as the operator on 2026-12-10 with the build's commit (`DIT_PIPELINE_COMMIT=df93ee4`); every check passed. Not counted: the merges' reads of the run's own raw table, the pre-write deletes and the comparisons, all on small outputs. Whether `world-fishing-827` pays on demand was not checked.
 - The merges dominate: each reads the whole spatial measures table, `segment_info` and `segs_activity`, whatever the window. The merge figure is an upper bound for those sources: the dry run uses a one-row stand-in for the raw table and counts the joined tables' columns whole; pruning at run time can only lower it. With the staging DAG's `global-fishing-watch.pipe_static.spatial_measures_clustered_v20260403` (`--spatial-measures-fqn`) the 15-month total would be 35.0 GB (dry run, same day). Its gridcode format against v4.4.0's was not checked, so the default is unchanged; the owner's call.
 - Dataflow, not measured: e2-highmem-4 workers at about $0.34 per worker-hour (batch list prices for 4 vCPU and 32 GB, from memory), about 4 minutes of worker start and stop per job, 1 to 3 workers per job for 500 vessels. 5 to 30 worker-hours.
-- Duration, not measured: with `--parallel` the longest mode runs 8 jobs in a row; guess 1 to 2 hours. The build's limit is 24 hours.
+- Duration, measured once: with `--parallel` the longest mode runs 8 jobs in a row; the default run took about 66 minutes (`c6deaf47`, 18 jobs, `--max-num-workers 10`). The build's limit is 24 hours. The run's exact Dataflow cost was not read.
 
-After the dry run: if it fails on a BigQuery read of a datalake table, `automated-testing@` lacks read access there (an IAM grant, not a workflow change).
+After the dry run: if it fails on a BigQuery read of a datalake table, `automated-testing@` lacks read access there (an IAM grant, not a workflow change). The Cloud Build dry run `145cad83` of 2026-12-10 read all three.
 
 ### Reading the result
 
 - Each pair logs `compare [raw_encounters / detects incrementality bugs] ...` and `compare [encounters (merged) / detects non-determinism] ...` with `rc`. Non-zero is a difference; the workflow exits non-zero.
 - A single mode logs "no pair to compare" and exits 0. That is not a pass.
-- Check the row counts before reading IDENTICAL as a pass. The AIS cohort has 2 to 3 co-located vessel pairs a day and many empty days; two empty tables compare identical.
+- Check the row counts before reading IDENTICAL as a pass. The 2020 cohort has 2 to 3 co-located vessel pairs a day and many empty days; two empty tables compare identical. The datalake's default window filled both tables (raw 11,252 rows, merged 576, `c6deaf47`).
 
 ### Cross-tenant self-encounters (VMS)
 
@@ -211,9 +214,9 @@ Recorded in this repository. All on v4.4.0. The first Cloud Build run is the las
 | AIS `1_bf`, overlay image | Dataflow, last job `2026-07-30_08_12_48-14117319945993493700` | done: raw 4 rows, merged 0 (one segment is a bad segment, correctly dropped). One mode, no comparison |
 | VMS A/B of the interpolation-boundary fix, 4 vessel pairs, 2026-06-01..07 | laptop, DirectRunner | DIFFERENT, as the fix intends: raw 60 vs 60 rows, 4 changed; merged 6 vs 6, 1 changed. The same fix on AIS staging was IDENTICAL: the cohort cannot reach that case |
 | VMS, all vessels, 2025, `1_bf`, A/B | Dataflow, about 76 min | source of the self-encounter figures above |
-| 2026-12-10: AIS on the staging datalake, `--cohort staging-datalake --start 2025-05-01 --end 2026-07-31 --max-num-workers 10 --parallel`, three modes, overlay image by digest (`sha256:5edc1f29…`), DIT at 6fe5922 | Cloud Build `145cad83` (`--dry-run`: every check passed; at most 273.9 GB estimated) then `c6deaf47`, run `dc9b83289af2`, 18 Dataflow jobs, about 66 min | IDENTICAL: raw encounters 11,252 rows in all three modes (3 of 3 pairs), merged 576 rows (3 of 3 pairs). The first encounters run in Cloud Build, and the first Dataflow job on a digest-referenced image |
+| 2026-12-10: AIS on the staging datalake, `--cohort staging-datalake --start 2025-05-01 --end 2026-07-31 --max-num-workers 10 --parallel`, three modes, overlay image by digest (`sha256:5edc1f29…`), DIT at 6fe5922 | Cloud Build `145cad83` (`--dry-run`: every check passed; at most 273.9 GB estimated) then `c6deaf47`, run `dc9b83289af2`, 18 Dataflow jobs, about 66 min | IDENTICAL: raw encounters 11,252 rows in all three modes (3 of 3 pairs), merged 576 rows (3 of 3 pairs). The first encounters run in Cloud Build, and the first Dataflow job on a digest-referenced image. The run that decided the switch of the default (owner, 2026-12-10); since then a run without `--cohort`, `--start` and `--end` reads the same tables over the same window |
 
-The merged comparison was never exercised on the 2020 cohort with rows in both tables; the staging-datalake run of 2026-12-10 is the first with rows (576 merged encounters per mode).
+The merged comparison was never exercised on the 2020 cohort with rows in both tables; the staging-datalake run of 2026-12-10 is the first with rows (576 merged encounters per mode). Every run before it is on the 2020 cohort or VMS, and not comparable with the new default's.
 
 ## Behind production
 
@@ -240,10 +243,9 @@ Until then, use these workflows only for questions about v4.4.0 behaviour, or as
 
 - One generation behind production (above).
 - The overlay's `build.sh` (2026-12-10) has not been run; its patch was checked against the image in use, file by file.
-- No encounters run has gone through Cloud Build yet (wired 2026-12-10, [Cloud Build](#cloud-build)).
-- No Dataflow job has run on the default as a digest reference yet (`--sdk_container_image=...@sha256:...`; Dataflow's custom-container guide advises "a versioned container SHA or tag"). Docker runs it locally.
+- One Cloud Build run so far (`c6deaf47`, 2026-12-10), the first on the default as a digest reference; its exact Dataflow cost was not read.
 - No run cache, no cross-version wrapper, no parallel-slices mode. `orchestration.py` declares raw encounters as allowed to load slices in parallel, on the owner's claim (2026-11-24), not verified.
 - Cleanup is partial: every job carries the `dit_run_id` label, so `make dit-cancel RUN_ID=<id>` cancels a run's Dataflow jobs, but without a run cache no `dit_runs` row records the output tables, so they are left for dropping by hand.
-- The AIS cohort is too sparse for the merged comparison; a denser cohort would be needed (the `dit.cohorts` proposal).
+- The 2020 cohort is too sparse for the merged comparison. The staging datalake, the default since 2026-12-10, is not: 576 merged encounters per mode on its window.
 - VMS read access for `automated-testing@` is not verified.
 - Upstream items found during onboarding (labels without a `None` guard, a pre-write delete that is not awaited) were found in v4.4.0 and not checked against v5.0.0.

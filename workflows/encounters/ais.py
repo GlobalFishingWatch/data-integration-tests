@@ -76,6 +76,19 @@ matching the v4.4.0 encounters CLI: ``--end_date`` help says "Last date
 an exclusive ``--end-date`` and other command names; this workflow drives
 v4.4.0 only (see ``workflows/encounters/README.md``).
 
+Defaults
+--------
+Since 2026-12-10 a run without ``--cohort`` reads the AIS staging datalake
+(``--cohort staging-datalake``) over its window, 2025-05-01 to 2026-07-31: its
+``messages_positions``, ``segment_info`` and ``segs_activity``. The owner
+decided the switch after the run on it passed (Cloud Build c6deaf47, run
+dc9b83289af2: 18 Dataflow jobs, every comparison IDENTICAL). ``--cohort
+staging-2020`` is the run a run without flags was before: the 2020 cohort's
+three tables over 2020-01-01 to 2020-12-31, the same argv. Results from
+before the switch are not comparable with the new default's: other vessels,
+years and lineage. The spatial measures are in no cohort and keep their
+default.
+
 ``--temp_dataset`` and the overlay image
 ----------------------------------------
 Both steps read via ``ReadFromBigQuery``'s EXPORT method, which creates a
@@ -217,11 +230,12 @@ _JOB_STEP_NAMES = {
     "merge_encounters": "merge",
 }
 
-# Staging cohort. NOTE the cohort name carries the upstream SNAPSHOT date
-# (2024-08-29), NOT the data date -- the messages inside are 2020 AIS. Date
+# The 2020 staging cohort's tables (`--cohort staging-2020`; the default until
+# 2026-12-10). NOTE the cohort name carries the upstream SNAPSHOT date
+# (2024-08-29), NOT the data date -- the messages inside are 2020 AIS. Its date
 # defaults below therefore sit in 2020, mirroring workflows/port_visits/ais.py.
-# See CLAUDE.md § Working agreements (staging-by-default) and README §
-# "Staging data sources".
+# See CLAUDE.md § Working agreements (source targets) and README § "Source
+# data targets".
 DEFAULT_SOURCE_DATASET_STEM = "pipe_ais_test_202408290000"
 
 DEFAULT_SOURCE_MESSAGES_FQN = (
@@ -234,12 +248,13 @@ DEFAULT_SOURCE_SEGS_ACTIVITY_FQN = (
     f"{PROJECT}.{DEFAULT_SOURCE_DATASET_STEM}_published.segs_activity"
 )
 
-# spatial_measures is NOT in the staging cohort -- it is a static prod
-# reference table, read-only. Same precedent as pipe_events/fishing.py's
-# --pipe-static flag.
+# spatial_measures is in no cohort -- it is a static prod reference table,
+# read-only. Same precedent as pipe_events/fishing.py's --pipe-static flag.
 DEFAULT_SPATIAL_MEASURES_FQN = f"{PROJECT}.pipe_static.spatial_measures_20201105"
 
-# Inclusive on both ends, matching the encounters CLI.
+# The dates on staging-2020, inclusive on both ends, matching the encounters
+# CLI. On any other cohort the dates default to the cohort's window
+# (dit.cohorts.fill_dates).
 DEFAULT_START = "2020-01-01"
 DEFAULT_END = "2020-12-31"
 DEFAULT_TAIL_DAYS = 3
@@ -247,8 +262,10 @@ DEFAULT_TAIL_DAYS = 3
 # --cohort (dit.cohorts): the three sources a flag left unset reads. The
 # staging datalake holds the tables its DAG gives encounters v5.0.0; v4.4.0's
 # queries read the same columns and dry-run on them (2026-12-09). The spatial
-# measures stay a reference table outside any cohort.
-DEFAULT_COHORT = dit_cohorts.STAGING_2020.name
+# measures stay a reference table outside any cohort. The datalake is the
+# default since 2026-12-10, after a run on it passed (Cloud Build c6deaf47,
+# run dc9b83289af2, 2025-05-01 to 2026-07-31: every comparison IDENTICAL).
+DEFAULT_COHORT = dit_cohorts.STAGING_DATALAKE.name
 COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
     "source_messages_fqn": dit_cohorts.ROLE_MESSAGES_POSITIONS,
     "source_segment_info_fqn": dit_cohorts.ROLE_SEGMENT_INFO,
@@ -1256,27 +1273,34 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help="dataflow: submit DataflowRunner from inside the container "
                         "(default). docker: DirectRunner inside the container.")
     dit_cohorts.add_cohort_arg(p, default=DEFAULT_COHORT)
+    datalake, s2020 = dit_cohorts.STAGING_DATALAKE, dit_cohorts.STAGING_2020
+    window_start, window_end = dit_cohorts.window_dates(datalake)
     p.add_argument("--source-messages-fqn", default=None,
                    help=f"Messages source (create_raw_encounters --source_table). "
-                        f"Default: the cohort's ({DEFAULT_COHORT}: {DEFAULT_SOURCE_MESSAGES_FQN})")
+                        f"Default: the cohort's ({datalake.name}: "
+                        f"{datalake.table(dit_cohorts.ROLE_MESSAGES_POSITIONS)}; "
+                        f"{s2020.name}: {DEFAULT_SOURCE_MESSAGES_FQN})")
     p.add_argument("--source-segment-info-fqn", default=None,
                    help=f"segment_info (merge_encounters --vessel_id_table). "
-                        f"Default: the cohort's ({DEFAULT_COHORT}: "
-                        f"{DEFAULT_SOURCE_SEGMENT_INFO_FQN})")
+                        f"Default: the cohort's ({datalake.name}: "
+                        f"{datalake.table(dit_cohorts.ROLE_SEGMENT_INFO)}; "
+                        f"{s2020.name}: {DEFAULT_SOURCE_SEGMENT_INFO_FQN})")
     p.add_argument("--source-segs-activity-fqn", default=None,
                    help=f"segs_activity, source of the bad-segs subquery. "
-                        f"Default: the cohort's ({DEFAULT_COHORT}: "
-                        f"{DEFAULT_SOURCE_SEGS_ACTIVITY_FQN})")
+                        f"Default: the cohort's ({datalake.name}: "
+                        f"{datalake.table(dit_cohorts.ROLE_SEGS_ACTIVITY)}; "
+                        f"{s2020.name}: {DEFAULT_SOURCE_SEGS_ACTIVITY_FQN})")
     p.add_argument("--spatial-measures-fqn", default=DEFAULT_SPATIAL_MEASURES_FQN,
-                   help="spatial_measures table. NOT in the staging cohort -- this "
-                        "default reads a static PROD reference table (read-only). "
+                   help="spatial_measures table. In no cohort -- this default reads a "
+                        "static PROD reference table (read-only), whatever --cohort. "
                         f"Default: {DEFAULT_SPATIAL_MEASURES_FQN}")
     p.add_argument("--start", default=None,
                    help=f"Inclusive start date (also the merge step's full-history start). "
-                        f"Default: {DEFAULT_START} on {DEFAULT_COHORT}, else the cohort's window.")
+                        f"Default: the cohort's window ({datalake.name}: {window_start}); "
+                        f"{DEFAULT_START} on {s2020.name}.")
     p.add_argument("--end", default=None,
-                   help=f"Inclusive end date. Default: {DEFAULT_END} on {DEFAULT_COHORT}, "
-                        f"else the cohort's window.")
+                   help=f"Inclusive end date. Default: the cohort's window "
+                        f"({datalake.name}: {window_end}); {DEFAULT_END} on {s2020.name}.")
     p.add_argument("--tail-days", type=int, default=DEFAULT_TAIL_DAYS,
                    help="Number of trailing days re-run day-by-day in the "
                         "daily-slice modes.")
@@ -1335,8 +1359,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     cohort = dit_cohorts.get(args.cohort)
     dit_cohorts.fill_sources(args, cohort, COHORT_SOURCES)
+    # The 2020 dates belong to staging-2020, whatever the default cohort, so
+    # --cohort staging-2020 is the run a run without flags was before
+    # 2026-12-10.
     dit_cohorts.fill_dates(
-        args, cohort, defaults_cohort=DEFAULT_COHORT, defaults=(DEFAULT_START, DEFAULT_END),
+        args, cohort, defaults_cohort=dit_cohorts.STAGING_2020.name,
+        defaults=(DEFAULT_START, DEFAULT_END),
     )
     # Validate before any cloud call: a typo'd mode that silently ran nothing
     # would look exactly like a passing run.

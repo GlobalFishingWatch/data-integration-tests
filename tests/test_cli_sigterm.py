@@ -38,6 +38,34 @@ def test_runstate_roundtrip() -> None:
     assert runstate.get_active_run_id() is None
 
 
+def test_runstate_stop_request_keeps_the_first_reason() -> None:
+    assert runstate.stop_requested() is None
+    runstate.request_stop("variant a failed")
+    runstate.request_stop("variant b failed")
+    assert runstate.stop_requested() == "variant a failed"
+    runstate.clear_stop()
+    assert runstate.stop_requested() is None
+
+
+def test_sigterm_requests_the_stop_before_listing_the_jobs() -> None:
+    """A worker thread between two jobs must see the stop before cancel_run
+    lists the run's Dataflow jobs, or it could submit one the listing misses."""
+    runstate.set_active_run_id("abc123def456")
+    seen: list = []
+
+    with patch("dit.cache.cancel_run",
+               side_effect=lambda run_id: seen.append(runstate.stop_requested())):
+        with pytest.raises(SystemExit):
+            cli._on_sigterm(signal.SIGTERM, None)
+    assert seen and seen[0] is not None and seen[0].startswith("SIGTERM")
+
+
+def test_sigterm_before_the_run_starts_also_requests_the_stop() -> None:
+    with patch("dit.cache.cancel_run"), pytest.raises(SystemExit):
+        cli._on_sigterm(signal.SIGTERM, None)
+    assert runstate.stop_requested() is not None
+
+
 def test_resolve_run_context_publishes_run_id() -> None:
     """The load-bearing wiring: the id minted inside the workflow's main()
     must reach the CLI's handler, or SIGTERM has nothing to cancel."""

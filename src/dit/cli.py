@@ -81,6 +81,11 @@ def _on_sigterm(signum: int, frame: object) -> None:
         # than stacking another cancel_run on top of the in-flight one.
         os._exit(_SIGTERM_EXIT_CODE)
     _cleanup_in_progress = True
+    # Before listing the run's jobs: a worker thread between two jobs checks
+    # this and submits no further job, so it cannot add one after
+    # cancel_run's listing (dit.runstate, "The stop request"). Best effort: a
+    # thread that checked just before may still submit. Never blocks.
+    runstate.request_stop("SIGTERM: the run is being cancelled")
 
     run_id = runstate.get_active_run_id()
     if run_id is None:

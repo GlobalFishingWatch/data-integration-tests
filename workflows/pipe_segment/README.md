@@ -35,7 +35,10 @@ day before its range. It has two segmenters:
 
 The owner's statement that `segment` must run sequentially (no parallel
 slices) is recorded in [`orchestration.py`](orchestration.py), as `claimed`,
-not verified. The other five steps are `unknown`.
+not verified. The other five steps are `unknown`. It is about the jobs that
+build one set of tables: `ais.py` runs its variants side by side by default
+since 2026-12-10, but each variant has its own tables and runs its jobs in
+order.
 
 ## Which versions production is configured for
 
@@ -110,6 +113,7 @@ Image rules shared by both workflows:
 | Exit code on a difference | 1 | 0 (differences are information); 1 only if a binding failed |
 | Run so far | yes, six Cloud Build runs (below), the last on the staging datalake | one laptop smoke of `segment`, 2026-06-03, on v5.0.3; never on the overlay images; its `--dry-run` fails in Cloud Build (§ "Known limits") |
 | Default source | the staging datalake since 2026-12-10 (`--cohort staging-2020` for the 2020 cohort) | the 2020 cohort |
+| Units run at once | every variant side by side since 2026-12-10 (`--no-parallel`: one after the other); a variant's jobs in order; the first failure stops the others after their current job | bindings one after the other |
 
 Use `ais.py` to test a change to how `segment` chains days (PR #227 was such a
 change), or to compare two versions on `segment` alone. Use
@@ -406,12 +410,36 @@ required.
   window yet. A rough estimate from the June 2026 run (`fd41ed7b`: a one-day job
   about 8 minutes, a 30-day job about 25, so about 6 minutes per job plus 0.65
   per day, assumed linear): a full-window job about 5 hours; the default run
-  about 21 hours with the variants one after the other, close to Cloud Build's
-  24-hour timeout, and about 5.4 hours with `--parallel`; `4_daily` alone about
-  51 hours. The plan log (and `--dry-run`) states the window, the jobs per
-  variant and this estimate, and warns when a variant has more than 100 jobs or
-  the estimate reaches 12 hours, naming `--parallel`, `--start`/`--end` and
-  `--modes`. Run the default with `--parallel`, or narrow the window.
+  about 5.4 hours with the variants side by side and about 21 hours one after
+  the other, close to Cloud Build's 24-hour timeout; `4_daily` alone about 51
+  hours. So since 2026-12-10 the variants run side by side by default (owner
+  decision; `--no-parallel` runs them one after the other, and `--parallel`
+  still names the default). The plan log (and `--dry-run`) states the window,
+  the jobs per variant, this estimate and the Dataflow workers at once, and
+  warns when a variant has more than 100 jobs or the estimate reaches 12 hours,
+  naming `--start`/`--end` and `--modes` (and, with `--no-parallel`, dropping
+  it).
+- **Dataflow workers at once.** Side by side, up to one job per variant runs
+  at a time, each capped at `--max-num-workers` (4 by default) as before. So
+  the default run's four variants may hold up to 16 workers at once (64 vCPU
+  on production's e2-standard-4), where one after the other they held 4 (16
+  vCPU); the PR #227 test with the base, six variants, up to 24 (96 vCPU).
+  Every job's own cap is unchanged; lower it, or pass `--no-parallel`, to hold
+  fewer at once. A variant whose jobs all run on DirectRunner
+  (`--direct-runner-max-days`) holds none. The plan log states both figures.
+- **A failure stops the run.** Every variant checks the run's stop request
+  (`dit.runstate`) before each job. The first variant to fail sets it, so the
+  others finish their current job and submit no further one (a failed
+  `1_bf:full-history` reference would make every comparison moot anyway).
+  Then every variant's outcome is reported, each failure and each stopped
+  variant, the run exits non-zero and nothing is compared. `dit run`'s SIGTERM
+  handler sets the same request before it cancels the run's Dataflow jobs, so
+  a variant between two jobs submits no new one (best effort: one that
+  checked just before may still submit); a Ctrl-C sets it too. A stop never
+  ends a running job: `cancel_run` cancels Dataflow jobs only, so a job on
+  DirectRunner (`--direct-runner-max-days`) runs to its end first. Each line a
+  variant's container writes starts with the variant's label
+  (`[2_bfd:incremental] ...`).
 
 Output tables go to `world-fishing-827.tech_great_expectations` by default
 (`--dest-dataset`). They expire after 30 days (7 when a table of the record is
@@ -493,7 +521,12 @@ columns of `segments` and `fragments` are compared as multisets by
 - **No parallel-slices mode** for either workflow; `segment` is declared
   sequential.
 - **`--direct-runner-max-days`:** memory on the build machine with many
-  parallel DirectRunner jobs (`--parallel`) is not tested.
+  DirectRunner jobs at once (the variants side by side, the default since
+  2026-12-10) is not tested.
+- **No run on the default window yet**, side by side or not. The estimate of
+  5.4 hours and the peak of 16 workers come from the plan, not from a run;
+  the stop on failure and on SIGTERM, and the labelled output, are tested
+  with every cloud call mocked, not in a run.
 
 ## Files here
 

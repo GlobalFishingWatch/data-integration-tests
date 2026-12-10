@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import sys
 import threading
 import uuid
 from collections.abc import Sequence
@@ -159,6 +160,7 @@ def run(
     entrypoint: str | None = None,
     volumes: Sequence[str] = (),
     service: str = "dev",
+    output_prefix: str | None = None,
 ) -> int:
     """Invoke a pipeline via docker.
 
@@ -228,6 +230,15 @@ def run(
     intentionally an env var rather than a parameter so workflows stay
     unaware of the execution context.
 
+    ``output_prefix`` (default ``None``: the container's stdout and stderr
+    are inherited, as before) labels the container's output: its stdout and
+    stderr are merged and every line is written to this process's stderr
+    with the prefix in front, e.g. ``"[2_bfd:incremental] "``. For callers
+    that run several containers side by side, whose output would otherwise
+    interleave without telling whose line is whose (``pipe_segment/ais.py``'s
+    variants; ``port_visits/cross_version_ais.py`` does the same for its
+    bindings' subprocesses). The return code is the same either way.
+
     Returns the docker subprocess exit code.
     """
     base = project_name or "dit-runner"
@@ -266,11 +277,41 @@ def run(
 
     logger.info("docker: %s", _redact_e_flags(cmd))
     try:
-        result = subprocess.run(cmd, check=False, env=proc_env)
-        return result.returncode
+        if output_prefix is None:
+            result = subprocess.run(cmd, check=False, env=proc_env)
+            return result.returncode
+        return _run_prefixed(cmd, env=proc_env, prefix=output_prefix)
     finally:
         if build_from_source:
             _teardown_compose_network(unique_project)
+
+
+def _run_prefixed(cmd: list[str], *, env: dict | None, prefix: str) -> int:
+    """Run ``cmd`` with its stdout and stderr merged, writing every line to
+    this process's stderr with ``prefix`` in front; return its exit code.
+
+    Read in the calling thread, line by line, so concurrent callers on other
+    threads interleave at line granularity. On any exception while reading
+    (an interrupt), the child is killed and waited for, as ``subprocess.run``
+    does, and the exception is re-raised. Undecodable bytes are replaced
+    rather than ending the run.
+    """
+    proc = subprocess.Popen(
+        cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace", bufsize=1,
+    )
+    try:
+        for line in proc.stdout:
+            sink = sys.stderr
+            sink.write(f"{prefix}{line}" if line.endswith("\n") else f"{prefix}{line}\n")
+            sink.flush()
+        return proc.wait()
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        proc.stdout.close()
 
 
 def _redact_e_flags(cmd: list[str]) -> str:

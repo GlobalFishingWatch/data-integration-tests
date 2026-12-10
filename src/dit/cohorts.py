@@ -9,9 +9,8 @@ one set of vessels, one data window. DIT has two AIS staging cohorts:
   (table metadata, read 2026-12-09), except ``normalized_messages``, last
   modified on 2026-06-03 (cause not checked). Only the pipe-segment workflows
   read that table, and they pin it by copy. So a run may read the cohort's
-  tables live. The default of ``encounters/ais.py`` and
-  ``pipe_segment/identity_match_key.py``; the pipe-events workflows read its
-  tables without ``--cohort``.
+  tables live. The default of ``pipe_segment/identity_match_key.py``; the
+  pipe-events workflows read its tables without ``--cohort``.
 * ``staging-datalake``: ``gfw-int-ais-staging-datalake``, the staging copy of
   production's pipe5 datalake (``gfw-int-ais-datalake``), one dataset per
   stage. 500 vessels (a superset of the 142), 2012-01-01 to 2026-11-19, about
@@ -19,8 +18,9 @@ one set of vessels, one data window. DIT has two AIS staging cohorts:
   Not frozen: the staging DAG rebuilt
   every partition on 2026-12-03 to 12-06, and appends a day of normalized
   messages daily. The default for new workflows, and since 2026-12-10 for
-  the pipe-gaps workflows, the port-visits workflows and
-  ``pipe_segment/ais.py``, after a passing run of each on it (2026-12-09).
+  the pipe-gaps workflows, the port-visits workflows, ``pipe_segment/ais.py``
+  and ``encounters/ais.py``, after a passing run of each on it (2026-12-09;
+  encounters' on 2026-12-10).
 
 What a cohort records (:class:`Cohort`):
 
@@ -177,7 +177,9 @@ _DATALAKE = "gfw-int-ais-staging-datalake"
 #: of a run. It spans the provider switch and stays off the live edge. Every
 #: table the workflows read has data over it and over pipe-gaps' one-day
 #: lookback (partition metadata, read 2026-12-10); a default run reads 30 to
-#: 135 GB, depending on the workflow (dry runs, README § "Source data targets").
+#: 135 GB, depending on the workflow, and encounters' at most 274 GB, mostly
+#: its merges' reads of the spatial measures (dry runs, README § "Source data
+#: targets").
 STAGING_DATALAKE = Cohort(
     name="staging-datalake",
     description=(

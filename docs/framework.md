@@ -69,8 +69,8 @@ A workflow reads one of four source targets. All four are first-class choices.
 
 | Target | Size | Use |
 |---|---|---|
-| AIS staging cohort, 2020 (`--cohort staging-2020`) | about 4 GB, 2020 only, 142 vessels; no running pipeline rewrites it | The default of `encounters/ais.py` and `identity_match_key.py`, read by the pipe-events workflows; an opt-in elsewhere, with the run each workflow had before 2026-12-10. Cheap and safe. Too thin for some behaviour. |
-| AIS staging datalake (`--cohort staging-datalake`) | about 260 GB, 2012 to 2026-11, 500 vessels, rebuilt by its DAG | The default for new workflows, and since 2026-12-10 for the pipe-gaps, port-visits and `pipe_segment/ais.py` workflows. Production's pipe5 structure. Default window 2025-05-01 to 2026-07-31. |
+| AIS staging cohort, 2020 (`--cohort staging-2020`) | about 4 GB, 2020 only, 142 vessels; no running pipeline rewrites it | The default of `identity_match_key.py`, read by the pipe-events workflows; an opt-in elsewhere, with the run each workflow had before 2026-12-10. Cheap and safe. Too thin for some behaviour. |
+| AIS staging datalake (`--cohort staging-datalake`) | about 260 GB, 2012 to 2026-11, 500 vessels, rebuilt by its DAG | The default for new workflows, and since 2026-12-10 for the pipe-gaps, port-visits, `pipe_segment/ais.py` and `encounters/ais.py` workflows. Production's pipe5 structure. Default window 2025-05-01 to 2026-07-31. |
 | VMS | about 500 GB, 2012 onward | Realistic data at a low cost per window. |
 | AIS production | tens of TB | Final integration tests only, on a narrow window. |
 
@@ -124,7 +124,7 @@ What the steps and tables mean for port visits is in the per-pipeline docs ([`wo
 
 | Runner | How the pipeline runs | Used by |
 |---|---|---|
-| `dit.runners.docker.run` | `docker run` of a published image, or `docker compose run` of an image built from the working tree (`build_from_source`). The pipeline inside may itself submit to Dataflow. | Port visits, encounters, pipe-events, pipe-segment |
+| `dit.runners.docker.run` | `docker run` of a published image, or `docker compose run` of an image built from the working tree (`build_from_source`). The pipeline inside may itself submit to Dataflow. `output_prefix` labels every line of the container's output (merged, to stderr), for containers run side by side. | Port visits, encounters, pipe-events, pipe-segment |
 | `dit.runners.dataflow.run` | Builds the Beam pipeline in the DIT process and submits it to Dataflow. Submission is serialised by a lock; waiting is not. | pipe-gaps |
 
 The split follows the pipelines, not taste. pipe-gaps exposes a pipeline factory that can be driven in-process. The others are driven through their container's command line, as production's Airflow does.
@@ -305,6 +305,8 @@ Every output table a run writes expires (owner decision 2026-12-03). `tech_great
 - **Permission, not verified.** Setting the expiry needs `bigquery.tables.update` on `tech_great_expectations`. `automated-testing@` can create tables there; that it can update them is likely (both come with the usual data-editor role) but has not been checked. A denied update shows as the warning above.
 
 `dit run` also traps SIGTERM and calls `cancel_run` for the active run, then exits 143 (`src/dit/cli.py`, `_on_sigterm`). Cloud Build sends SIGTERM when a build is cancelled, so a cancelled build stops its own Dataflow jobs. Limits: jobs are searched in `DIT_DATAFLOW_REGION` (default `us-central1`), and `DIT_NO_CANCEL_ON_SIGTERM` switches the trap off.
+
+Before it lists the run's jobs, the handler sets the run's stop request (`dit.runstate.request_stop`, since 2026-12-10). Threads that submit jobs one after the other check it before each job (`pipe_segment/ais.py`'s variants, which also set it on their first failure), so a thread between two jobs submits none after the listing. Best effort: a thread that checked just before may still submit. The request is a plain flag, not a `threading.Event`, so the handler never blocks on a lock.
 
 Design: [`run-cache.md`](run-cache.md). Milestones: [`run-cache-impl.md`](run-cache-impl.md).
 
@@ -712,7 +714,7 @@ Per-workflow gaps are in each pipeline's page (§ "Known limits and open items" 
 | `dit.compare` | The shim over `table-check summary` |
 | `dit.bq` | Pinning (copies, views), dropping tables by prefix, the legacy snapshot helpers |
 | `dit.cache` | The `dit_runs` table: key, read, write, `cancel_run` |
-| `dit.runstate` | Carries the active run id to the SIGTERM handler |
+| `dit.runstate` | Carries the active run id to the SIGTERM handler, and the run's stop request to its threads |
 | `dit.snapshot`, `dit.git_info` | Commit resolution, snapshots, reading a file at a ref |
 | `dit.worker_image` | The auto-built pipeline image |
 | `dit.dataflow_paths`, `dit.job_names` | GCS paths and Dataflow job names |

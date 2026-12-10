@@ -42,7 +42,7 @@ For encounters and pipe-events, a mode-equivalence run tests the old version DIT
 | [`encounters/ais.py`](encounters/ais.py) | modes pairwise on the raw and the merged table, key `encounter_id` | `1_bf`, `2_bfd`, `3_bftruncate` | none | no | `encounters/ais`, not in sync | `create_raw_encounters`: allowed (claimed); `merge_encounters`: unknown |
 | [`encounters/vms.py`](encounters/vms.py) | as `encounters/ais.py` (same code, VMS defaults) | as above | none | no | `encounters/vms`, not in sync | as above |
 | [`pipe_segment/identity_match_key.py`](pipe_segment/identity_match_key.py) | bindings pairwise over eight output tables of the six-step segment group, per-table keys | `--binding name=ref` | by copy: `normalized_messages` over the run's dates | no | `pipe_segment/identity_match_key`, in sync; plus a frozen spec for v5.0.3 | `segment`: forbidden (claimed); five steps unknown |
-| [`pipe_segment/ais.py`](pipe_segment/ais.py) | (mode, segmenter) variants pairwise on `segments`, `messages_segmented`, `fragments` | `1_bf`, `2_bfd`, `3_bftruncate`, opt-in `4_daily`; segmenter `incremental` or `full-history` | by copy, as above | no | `pipe_segment/ais`, in sync | as above |
+| [`pipe_segment/ais.py`](pipe_segment/ais.py) | (mode, segmenter) variants pairwise on `segments`, `messages_segmented`, `fragments`; the variants side by side by default since 2026-12-10 (`--no-parallel`: one after the other), each variant's jobs in order | `1_bf`, `2_bfd`, `3_bftruncate`, opt-in `4_daily`; segmenter `incremental` or `full-history` | by copy, as above | no | `pipe_segment/ais`, in sync | as above |
 | [`pipe_segment/segment_vessel_daily.py`](pipe_segment/segment_vessel_daily.py) | (mode, side) variants of the v6 `segment-vessel-daily` step, each with the reference `1_bf@base` (or every pair), exactly, key `seg_id`, `ssvid`, `day` | `1_bf`, `2_bfd`, `3_bftruncate`, `4_daily`, `8_chunks` (`--chunks`); `@base` on production's v6.1.1 image | by copy: `segment_identity_daily` over the window plus its 29-day lookback | yes | `pipe_segment/segment_vessel_daily`, in sync | `segment_vessel_daily`: unknown |
 
 Notes on the columns:
@@ -56,7 +56,7 @@ Notes on the columns:
 
 Two AIS staging cohorts are named source sets in `dit.cohorts` (README § "Source data targets"): `staging-2020` (142 vessels, 2020, not rewritten by a running pipeline) and `staging-datalake` (500 vessels, 2012 to 2026-11-19, production's pipe5 structure, rebuilt by its DAG). `--cohort` gives every source flag left unset the cohort's table and, on the datalake, the dates its window (2025-05-01 to 2026-07-31 since 2026-12-10; June 2026 before). On `staging-2020` a workflow keeps the dates it had before cohorts existed. Explicit flags win.
 
-**New workflows default to `staging-datalake`. An existing one switched after a passing run on it** (2026-12-09, Cloud Build, over June 2026; owner decision 2026-12-10). Five have switched; the others keep `staging-2020` for the reason in the table. `--cohort staging-2020` gives a switched workflow the run it had before: the same tables, dates and cache-key params (tested byte for byte in `tests/test_cohorts.py`).
+**New workflows default to `staging-datalake`. An existing one switched after a passing run on it** (2026-12-09, Cloud Build, over June 2026; owner decision 2026-12-10; encounters after its run of 2026-12-10 over the new window). Six have switched; the others keep `staging-2020` for the reason in the table. `--cohort staging-2020` gives a switched workflow the run it had before: the same tables, dates and cache-key params, and for encounters, which has no run cache, the same argv for every job (tested byte for byte in `tests/test_cohorts.py`).
 
 | Workflow | Datalake inputs | Schema fit at DIT's version | Live reads | Default cohort |
 |---|---|---|---|---|
@@ -64,14 +64,14 @@ Two AIS staging cohorts are named source sets in `dit.cohorts` (README § "Sourc
 | `pipe_gaps/outage_recovery.py` | the same | fits | pinned by copy; `--no-pin` refused | **staging-datalake** since 2026-12-10 (`cbaf5f56`: IDENTICAL); stage dates follow the window |
 | `port_visits/ais.py` | `messages_positions`, `segment_info`, `segs_activity` | fits v5.0.1, the version its DAG runs | source versions in the cache key, warning on change | **staging-datalake** since 2026-12-10 (`d3904432`: 2 of 2 IDENTICAL); `--source-dataset-stem` needs `--cohort staging-2020` |
 | `port_visits/cross_version_ais.py` | the same | fits | pinned by copy | **staging-datalake**, following `ais.py` (access checked by `--dry-run`, `c6f37f8f`); `--baseline-production` takes no cohort (any typed `--cohort` is refused) and pins production's inputs only |
-| `encounters/ais.py` | the same | fits v4.4.0: every column read, dry runs pass | warning on change (no run cache) | staging-2020: its run on the datalake is pending; spatial measures stay a flag |
+| `encounters/ais.py` | the same | fits v4.4.0: every column read, dry runs pass | warning on change (no run cache) | **staging-datalake** since 2026-12-10 (`c6deaf47`, over 2025-05-01 to 2026-07-31: every comparison IDENTICAL); spatial measures stay a flag |
 | `encounters/vms.py` | | VMS is its own target | | no `--cohort` |
 | `pipe_events/fishing.py`, `cross_version_fishing.py` | `research_messages`, `segs_activity`, `segment_vessel` fit v4.2.17 | `product_vessel_info_summary` is missing; the 2020 cohort's covers 132 of 500 vessels; no identity tables | | no `--cohort`; **not possible yet**: port to v9.0.0 first |
 | `pipe_segment/ais.py` | `vessel_transmissions_normalized_v1.messages` | fits v5.1.0: it keeps 20 named fields, all present | pinned by copy | **staging-datalake** since 2026-12-10 (`fd41ed7b`: 9 of 9 IDENTICAL) |
 | `pipe_segment/identity_match_key.py` | the same | fits | pinned by copy | staging-2020: not run on the datalake, and its `--dry-run` fails in Cloud Build (`c18ffe8f`, `e76e42c0`; see its page); source only, `--date-range` stays required |
 | `pipe_segment/segment_vessel_daily.py` | `segments_v1.segment_identity_daily` | v6.1.1 | pinned by copy | no `--cohort`: the datalake's table is its default input; its own window, 2024-12-25 to 2025-01-14 |
 
-A run on the datalake is not comparable with a 2020 result: other vessels, years and lineage. The switch changed each switched workflow's cache keys (other sources and dates, and the datalake's versions in the key), so a default run computes afresh once; the CHANGELOG and the pipelines' pages say so.
+A run on the datalake is not comparable with a 2020 result: other vessels, years and lineage. The switch changed each switched workflow's cache keys (other sources and dates, and the datalake's versions in the key), so a default run computes afresh once; encounters has no run cache, so for it only the meaning of a run without flags changed. The CHANGELOG and the pipelines' pages say so.
 
 ## Orchestration declarations (`orchestration.py`)
 

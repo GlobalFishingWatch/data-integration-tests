@@ -6,7 +6,10 @@ docker calls happen; assertions are on the constructed command vector.
 
 from __future__ import annotations
 
+import io
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from dit.runners import docker as dit_docker
 
@@ -507,4 +510,89 @@ def test_container_env_value_redacted_in_log(caplog):
     real_cmd = mock_run.call_args_list[0].args[0]
     assert "SECRET_TOKEN=hunter2" in real_cmd
     assert "GOOGLE_CLOUD_PROJECT=world-fishing-827" in real_cmd
+
+
+# --------------------------------------------------------------------------
+# output_prefix: each line of the container's output labelled
+# --------------------------------------------------------------------------
+
+class _FakePopen:
+    """Stands in for ``subprocess.Popen``: its merged output is ``lines``."""
+
+    instances: list[_FakePopen] = []
+
+    def __init__(self, cmd, **kwargs):
+        self.cmd, self.kwargs = cmd, kwargs
+        self.stdout = io.StringIO(self.output)
+        self.killed = False
+        _FakePopen.instances.append(self)
+
+    output = "starting\nwrote 3 rows\nno newline at the end"
+    returncode = 7
+
+    def wait(self):
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+
+
+def test_output_prefix_default_runs_as_before():
+    """Without a prefix the container's output is inherited: subprocess.run,
+    no Popen, the same call as ever."""
+    with patch.object(dit_docker.subprocess, "run",
+                      return_value=MagicMock(returncode=0)) as mock_run, \
+            patch.object(dit_docker.subprocess, "Popen") as popen:
+        assert dit_docker.run("img", ["op"]) == 0
+    popen.assert_not_called()
+    assert mock_run.call_args_list[0].kwargs == {"check": False, "env": None}
+
+
+def test_output_prefix_labels_every_line_and_returns_the_exit_code(capsys):
+    _FakePopen.instances = []
+    with patch.object(dit_docker.subprocess, "Popen", _FakePopen), \
+            patch.object(dit_docker.subprocess, "run") as mock_run:
+        rc = dit_docker.run("img", ["op"], output_prefix="[2_bfd:incremental] ")
+    assert rc == 7
+    mock_run.assert_not_called()  # published path: no build, no teardown
+    (proc,) = _FakePopen.instances
+    assert proc.cmd[:3] == ["docker", "run", "--rm"]
+    assert proc.kwargs["stdout"] is dit_docker.subprocess.PIPE
+    assert proc.kwargs["stderr"] is dit_docker.subprocess.STDOUT
+    assert proc.kwargs["text"] is True
+    assert capsys.readouterr().err == (
+        "[2_bfd:incremental] starting\n"
+        "[2_bfd:incremental] wrote 3 rows\n"
+        "[2_bfd:incremental] no newline at the end\n"
+    )
+
+
+def test_output_prefix_kills_the_child_on_an_interrupt(capsys):
+    class _Interrupted(_FakePopen):
+        def __init__(self, cmd, **kwargs):
+            super().__init__(cmd, **kwargs)
+            self.stdout = MagicMock()
+            self.stdout.__iter__.side_effect = KeyboardInterrupt
+
+    _FakePopen.instances = []
+    with patch.object(dit_docker.subprocess, "Popen", _Interrupted), \
+            pytest.raises(KeyboardInterrupt):
+        dit_docker.run("img", ["op"], output_prefix="[x] ")
+    assert _FakePopen.instances[0].killed is True
+
+
+def test_output_prefix_on_the_build_from_source_path_still_tears_down():
+    _FakePopen.instances = []
+    with patch.object(dit_docker.subprocess, "Popen", _FakePopen), \
+            patch.object(dit_docker.subprocess, "run",
+                         return_value=MagicMock(returncode=0, stderr="")) as mock_run, \
+            patch.object(dit_docker, "_BUILT_PROJECTS", set()):
+        dit_docker.run("img", ["op"], build_from_source=True, project_name="p",
+                       output_prefix="[x] ")
+    (proc,) = _FakePopen.instances
+    assert proc.cmd[:3] == ["docker", "compose", "-p"]
+    # The build and the network teardown still go through subprocess.run.
+    calls = [c.args[0] for c in mock_run.call_args_list]
+    assert any("build" in cmd for cmd in calls)
+    assert any(cmd[:3] == ["docker", "network", "rm"] for cmd in calls)
 

@@ -10,7 +10,8 @@ the two specs are built by one function from the workflow module.
 DIT's tokens are those of a plain single-slice run of the workflow at its
 defaults: ``--start`` / ``--end`` set to the snapshot run's first and last day
 (both inclusive, as the workflow's flags), mode ``1_bf``. Input tables stay at
-the workflow's defaults.
+the workflow's defaults: for ``encounters/ais.py`` its default cohort's, the
+AIS staging datalake since 2026-12-10.
 
 **Not expected in sync today.** Both workflows still drive the encounters CLI
 of v4.4.0 (``create_raw_encounters`` / ``merge_encounters``, underscore flags).
