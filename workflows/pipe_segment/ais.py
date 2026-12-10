@@ -40,7 +40,10 @@ reported (``raise_on_failures``: each failure and each stopped variant), the
 run exits non-zero, and nothing is compared. ``dit run``'s SIGTERM handler
 sets the same request before it cancels the run's Dataflow jobs, so a variant
 between two jobs submits no new one (best effort: one that checked just before
-may still submit).
+may still submit); a Ctrl-C of the main thread sets it too. A stop never ends
+a job that is running: ``cancel_run`` cancels Dataflow jobs only, so with
+``--direct-runner-max-days`` a job running on DirectRunner in its container
+finishes first, and the stop waits for it.
 
 Modes (``--modes``):
 
@@ -959,8 +962,19 @@ def _compose_project_name(experiment_id: str, variant: Variant) -> str:
 
 class VariantStopped(Exception):
     """A variant submitted no further job: a stop was requested
-    (``dit.runstate.request_stop``) by another variant's failure or by
-    ``dit run``'s SIGTERM handler."""
+    (``dit.runstate.request_stop``) by another variant's failure, by
+    ``dit run``'s SIGTERM handler or by an interrupt of the main thread."""
+
+
+def _raise_if_stopped(variant: Variant, job: Job) -> None:
+    """``VariantStopped`` before ``job`` when the run's stop was requested."""
+    reason = runstate.stop_requested()
+    if reason is not None:
+        raise VariantStopped(
+            f"{variant.label} stopped before job {job.iteration}/{job.total} "
+            f"[{job.start}, {job.end}] ({reason}); its tables hold the days "
+            f"written so far."
+        )
 
 
 def run_variant(
@@ -975,18 +989,17 @@ def run_variant(
     stopped (``dit.workflow.outputs_expire``)."""
     start, end = args.date_range
     image_tag, _ = variant_images(args, variant)
+    jobs = plan_jobs(variant, start, end, args.tail_days)
+    # Checked before the expiry block too: a variant stopped before its first
+    # job (a queued one with --no-parallel) created no table, so it reads no
+    # table metadata either.
+    _raise_if_stopped(variant, jobs[0])
     with dit_workflow.outputs_expire(
         list(_tables(args, suffix, variant).values()),
         days=getattr(args, "output_expiration_days", None), label=variant.label,
     ):
-        for job in plan_jobs(variant, start, end, args.tail_days):
-            reason = runstate.stop_requested()
-            if reason is not None:
-                raise VariantStopped(
-                    f"{variant.label} stopped before job {job.iteration}/{job.total} "
-                    f"[{job.start}, {job.end}] ({reason}); its tables hold the days "
-                    f"written so far."
-                )
+        for job in jobs:
+            _raise_if_stopped(variant, job)
             logger.info("%s", describe_job(args, job, suffix=suffix))
             rc = dit_docker.run(
                 image_tag,
@@ -1047,18 +1060,29 @@ def run_variants(args: argparse.Namespace, run) -> list[VariantOutcome]:
     Side by side (``--parallel``, the default) every variant gets a thread;
     with ``--no-parallel`` one thread takes them in order. Either way the
     variants run in worker threads, so the main thread only waits: a SIGTERM
-    (``dit run``'s handler, which requests the stop and then exits) ends the
-    wait, and leaving the pool waits for the variants, which submit nothing
-    more. The first failure stops the others after their current job
+    (``dit run``'s handler, which requests the stop and then exits) or a
+    Ctrl-C ends the wait, the wait requests the stop ("interrupted") and
+    re-raises, and leaving the pool waits for the variants, which submit
+    nothing more. The first failure stops the others after their current job
     (``_run_one``). A stop request left from before is cleared first."""
     runstate.clear_stop()
     workers = len(args.variants) if args.parallel else 1
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(_run_one, run, variant) for variant in args.variants]
-        outcomes = {
-            outcome.variant: outcome
-            for outcome in (f.result() for f in concurrent.futures.as_completed(futures))
-        }
+        try:
+            outcomes = {
+                outcome.variant: outcome
+                for outcome in (f.result() for f in concurrent.futures.as_completed(futures))
+            }
+        except BaseException:
+            # Raised in the main thread while it waits: Ctrl-C
+            # (KeyboardInterrupt) or a SystemExit (SIGTERM's handler, which
+            # has already requested the stop; the first reason is kept).
+            # Leaving the pool waits for the variants, so ask them to submit
+            # nothing more, then re-raise: an interrupt is not a variant's
+            # failure.
+            runstate.request_stop("interrupted")
+            raise
     return [outcomes[variant] for variant in args.variants]
 
 

@@ -435,8 +435,11 @@ required.
   variant, the run exits non-zero and nothing is compared. `dit run`'s SIGTERM
   handler sets the same request before it cancels the run's Dataflow jobs, so
   a variant between two jobs submits no new one (best effort: one that
-  checked just before may still submit). Each line a variant's container
-  writes starts with the variant's label (`[2_bfd:incremental] ...`).
+  checked just before may still submit); a Ctrl-C sets it too. A stop never
+  ends a running job: `cancel_run` cancels Dataflow jobs only, so a job on
+  DirectRunner (`--direct-runner-max-days`) runs to its end first. Each line a
+  variant's container writes starts with the variant's label
+  (`[2_bfd:incremental] ...`).
 
 Output tables go to `world-fishing-827.tech_great_expectations` by default
 (`--dest-dataset`). They expire after 30 days (7 when a table of the record is

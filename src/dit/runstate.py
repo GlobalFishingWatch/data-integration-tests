@@ -29,12 +29,16 @@ in-process to confuse the global with.
 **The stop request** (since 2026-12-10). A run's threads that submit jobs one
 after the other (``pipe_segment/ais.py``'s variants, side by side) check
 :func:`stop_requested` before each job and submit no further job once it is
-set. Two things set it: the workflow, on its first failed thread, so the
+set. Three things set it: the workflow, on its first failed thread, so the
 others stop after their current job instead of submitting jobs for hours;
-and ``dit run``'s SIGTERM handler, before it lists and cancels the run's
-Dataflow jobs, so a thread between two jobs does not submit one after the
-listing. Best effort: a thread that checked just before the request may
-still submit its job. A plain module-level flag rather than a
+the workflow's main thread when an interrupt (Ctrl-C, or a ``SystemExit``)
+ends its wait for the threads; and ``dit run``'s SIGTERM handler, before it
+lists and cancels the run's Dataflow jobs, so a thread between two jobs does
+not submit one after the listing. Best effort: a thread that checked just
+before the request may still submit its job. A stop never ends a job that is
+running: ``cancel_run`` cancels Dataflow jobs only, so a job on DirectRunner
+in a local container (``--direct-runner-max-days``) runs to its end, and the
+stop waits for it. A plain module-level flag rather than a
 ``threading.Event``, for the reason above: ``Event.set`` takes a lock, and the
 handler must never block on a lock its own (main) thread may hold. Threads
 only read it, so nothing needs to wait on it.
@@ -82,9 +86,14 @@ def clear_active_run_id() -> None:
 
 
 def request_stop(reason: str) -> None:
-    """Ask the run's threads to submit no further job. The first reason is
-    kept; later requests change nothing. Never blocks (no lock), so the
-    SIGTERM handler may call it."""
+    """Ask the run's threads to submit no further job. Never blocks (no lock),
+    so the SIGTERM handler may call it.
+
+    Not atomic between two threads: the check and the assignment are two
+    steps, so two concurrent requests may both pass the check, and the later
+    one's reason wins. Harmless: the flag only gates a boolean (stop or not),
+    and either reason is a true one. So the first reason is kept in practice,
+    not guaranteed."""
     global _stop_reason
     if _stop_reason is None:
         _stop_reason = reason

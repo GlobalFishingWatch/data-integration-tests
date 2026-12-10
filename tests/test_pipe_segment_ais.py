@@ -1192,6 +1192,62 @@ def test_a_stop_left_from_before_is_cleared_when_the_variants_start() -> None:
     assert rc == 0 and len(b.docker) == 5
 
 
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), SystemExit(143)],
+                         ids=["Ctrl-C", "SystemExit"])
+def test_an_interrupt_of_the_wait_requests_the_stop_and_is_no_variant_failure(
+        interrupt, caplog) -> None:
+    """An interrupt lands in the main thread while it waits for the variants.
+    Leaving the pool waits for them, so the wait requests the stop first: 2_bfd
+    finishes its running job and submits none of its other three. The interrupt
+    propagates as itself, not as a variant's failure."""
+    started = threading.Event()
+    seen: dict[str, str | None] = {}
+
+    def docker_rc(argv):
+        if _labelled(argv) == "2_bfd:1":
+            started.set()
+            _wait_for_stop()
+        return 0
+
+    def interrupted_wait(futures):
+        assert started.wait(30)  # 2_bfd's first job is running
+        raise interrupt
+
+    b = _Boundaries(docker_rc=docker_rc)
+    with (
+        b.patched(),
+        patch.object(mod.concurrent.futures, "as_completed", side_effect=interrupted_wait),
+        caplog.at_level("ERROR", logger=mod.logger.name),
+        pytest.raises(type(interrupt)) as raised,
+    ):
+        try:
+            mod.main([*_COHORT_2020, "--experiment-id", "exp", "--start", "2020-01-01",
+                      "--end", "2020-01-10", "--modes", "1_bf:full-history,2_bfd"])
+        finally:
+            seen["reason"] = mod.runstate.stop_requested()
+
+    assert raised.value is interrupt
+    assert seen["reason"] == "interrupted"
+    assert sorted(_labelled(argv) for _, argv, _ in b.docker) == ["1_bf:1", "2_bfd:1"]
+    assert "compare" not in b.calls
+    # No variant is reported as failed, and no summary of failures is raised.
+    assert "failed" not in caplog.text
+
+
+def test_a_variant_stopped_before_its_first_job_reads_no_table_metadata(output_expiry) -> None:
+    """One after the other: 2_bfd fails, so 3_bftruncate never starts. Only
+    2_bfd's tables get the expiry; 3_bftruncate created none and reads none."""
+    rc, b = _main(
+        "--modes", "2_bfd,3_bftruncate",
+        docker_rc=lambda argv: 1 if _one(argv, "--date_range").startswith("2020-01-09") else 0,
+    )
+
+    assert isinstance(rc, SystemExit) and "STOPPED 3_bftruncate:incremental" in str(rc)
+    assert len(output_expiry) == 1
+    (tables, _days), = output_expiry
+    assert all(fqn.endswith("_2_bfd_inc") for fqn in tables)
+
+
 def test_main_compares_every_pair_on_the_three_tables_discriminating_first() -> None:
     rc, b = _main("--modes", "1_bf:full-history,2_bfd,4_daily", "--compare", "all-pairs",
                   "--suffix", "s", "--skip-pipelines")
