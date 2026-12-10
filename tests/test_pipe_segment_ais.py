@@ -371,11 +371,11 @@ def test_no_parallel_on_the_default_window_raises_no_timeout_warning() -> None:
 
 def test_no_parallel_at_the_old_cap_warns_that_it_could_approach_the_timeout() -> None:
     """The four full-window jobs one variant after the other at an explicit cap
-    of 4 (the default until 2026-12-10): about 21 h, so the plan warns and
+    of 4 (the default until 2026-12-10): about 13 h, so the plan warns and
     names dropping --no-parallel first."""
     args = mod.parse_args(["--no-parallel", "--max-num-workers", "4"])
     plans = mod._plans(args)
-    assert 20 < mod.estimate_plan_hours(args, plans) < 22
+    assert 12.5 < mod.estimate_plan_hours(args, plans) < 14
     (warning,) = mod.plan_warnings(args, plans)
     assert ("with the variants one after the other (--no-parallel), could approach Cloud "
             "Build's 24 h timeout: drop --no-parallel") in warning
@@ -387,11 +387,11 @@ def test_4_daily_over_the_default_window_warns_about_its_job_count() -> None:
     warnings = mod.plan_warnings(args, mod._plans(args))
     assert ("variant 4_daily:incremental has 457 jobs (4_daily over the window's 457 days): "
             "narrow the window with --start/--end, or leave 4_daily out of --modes") in warnings
-    # 457 jobs of about 6 minutes (worker start and stop; a day of work on 100
-    # workers takes seconds): about 46 h even alone. Side by side and more
+    # 457 jobs of about 8 minutes (worker start and stop; a day of work on 100
+    # workers takes seconds): about 62 h even alone. Side by side and more
     # workers do not help, so the fixes name the window and the modes only.
     (timeout,) = [w for w in warnings if "timeout" in w]
-    assert "about 46 h with the variants side by side (the default)" in timeout
+    assert "about 62 h with the variants side by side (the default)" in timeout
     assert timeout.endswith(
         "narrow the window with --start/--end, or select fewer variants with --modes")
 
@@ -475,7 +475,7 @@ def test_the_plan_log_of_a_sequential_run_says_so(caplog) -> None:
     with caplog.at_level("INFO"):
         mod.log_plan(args, "exp_abc1234_aabbcc")
     log = "\n".join(r.getMessage() for r in caplog.records)
-    assert "about 20.8 h with the variants one after the other (--no-parallel)" in log
+    assert "about 13.2 h with the variants one after the other (--no-parallel)" in log
     assert ("Dataflow workers at once: up to 4 (one job at a time, each job capped at 4, "
             "from --max-num-workers); e2-standard-4: up to 16 vCPU of a budget of 400") in log
     assert "plan size: the plan's rough duration" in log

@@ -414,14 +414,14 @@ def test_pipe_segment_dry_run_follows_the_same_rule(monkeypatch):
 
 
 def test_pipe_segment_estimate_counts_at_most_100_vcpu_per_job():
-    """A job above 100 vCPU is estimated as if at 100 (ESTIMATE_MAX_VCPUS), so
-    a large cap cannot drive the estimate to the fixed 6 minutes and silence
-    the timeout warning."""
+    """A job above 100 vCPU is estimated as if at 100 (ESTIMATE_MAX_VCPUS, the
+    largest size measured), so a large cap cannot drive the estimate to the
+    fixed 8 minutes and silence the timeout warning."""
     assert segment_modes.ESTIMATE_MAX_VCPUS == 100
     at_100 = segment_modes.estimate_job_minutes("dataflow", 457, 100)
     assert segment_modes.estimate_job_minutes("dataflow", 457, 400) == pytest.approx(at_100)
     assert segment_modes.estimate_job_minutes("dataflow", 457, 4000) == pytest.approx(at_100)
-    assert at_100 == pytest.approx(6.0 + 0.65 * 457 * 0.16)
+    assert at_100 == pytest.approx(8.0 + 457 * (0.034 + 0.355 * 0.16))
     assert segment_modes.estimate_job_minutes("dataflow", 457, 50) > at_100
     default = segment_modes.parse_args([])
     huge = segment_modes.parse_args(["--max-num-workers", "1000"])
@@ -461,16 +461,55 @@ def test_pipe_segment_logs_the_budget_and_the_derived_cap_once(caplog):
         "25 worker(s) per job; worker cap 25 (budget): up to 400 vCPU at once"]
 
 
-def test_pipe_segment_estimate_scales_with_the_jobs_vcpus():
-    """The per-day part of a Dataflow job scales with 16 vCPU (the June 2026
-    run's 4 workers of e2-standard-4) over the job's; DirectRunner does not."""
+def test_pipe_segment_estimate_scales_part_of_the_per_day_cost_with_the_jobs_vcpus():
+    """8 minutes per job, 0.034 minutes per day that do not scale, and 0.355
+    minutes per day at 16 vCPU that scale with 16 / job vCPUs; DirectRunner
+    takes both per-day parts at the reference."""
     assert segment_modes.ESTIMATE_REFERENCE_VCPUS == 16
-    measured = segment_modes.estimate_job_minutes("dataflow", 30)
-    assert measured == pytest.approx(6.0 + 0.65 * 30)
-    assert segment_modes.estimate_job_minutes("dataflow", 30, 16) == pytest.approx(measured)
+    assert (segment_modes.ESTIMATE_DATAFLOW_JOB_MINUTES,
+            segment_modes.ESTIMATE_UNSCALED_MINUTES_PER_DAY,
+            segment_modes.ESTIMATE_SCALED_MINUTES_PER_DAY) == (8.0, 0.034, 0.355)
+    at_16 = segment_modes.estimate_job_minutes("dataflow", 30)
+    assert at_16 == pytest.approx(8.0 + 30 * (0.034 + 0.355))
+    assert segment_modes.estimate_job_minutes("dataflow", 30, 16) == pytest.approx(at_16)
     assert segment_modes.estimate_job_minutes("dataflow", 30, 100) == pytest.approx(
-        6.0 + 0.65 * 30 * 0.16)
-    assert segment_modes.estimate_job_minutes("docker", 1, 100) == pytest.approx(1.5 + 0.65)
+        8.0 + 30 * (0.034 + 0.355 * 0.16))
+    assert segment_modes.estimate_job_minutes("docker", 1, 100) == pytest.approx(
+        1.5 + 0.034 + 0.355)
+
+
+#: The Dataflow jobs of the two runs the estimate is fitted to (Cloud Build,
+#: 2026-12-10, default modes on the staging datalake's 457-day default window,
+#: e2-standard-4): (days, vCPU per job, measured minutes). 71f1a1fb with 6
+#: workers per job, e0f88d27 with 25. The 454-day job is 2_bfd's backfill.
+MEASURED_JOBS = [
+    (457, 24, 129.2), (457, 24, 134.3), (454, 24, 131.6), (457, 24, 131.0),
+    (457, 100, 44.9), (457, 100, 50.9), (454, 100, 51.7), (457, 100, 50.4),
+    *[(1, 24, m) for m in (7.8, 8.1, 7.7, 7.9, 7.8, 8.7)],
+    *[(1, 100, m) for m in (8.2, 8.1, 7.9, 10.5, 8.3, 7.7)],
+]
+
+
+@pytest.mark.parametrize("days, vcpus, measured", MEASURED_JOBS)
+def test_pipe_segment_estimate_reproduces_the_measured_jobs(days, vcpus, measured):
+    """Every measured job within 5 minutes (backfills) or 2.5 (one-day jobs)."""
+    estimate = segment_modes.estimate_job_minutes("dataflow", days, vcpus)
+    assert abs(estimate - measured) <= (5.0 if days > 1 else 2.5), (estimate, measured)
+
+
+@pytest.mark.parametrize("workers, build_minutes", [(6, 163), (25, 85)])
+def test_pipe_segment_estimate_reproduces_the_measured_builds(workers, build_minutes):
+    """71f1a1fb (6 workers per job, 2 h 43 min) and e0f88d27 (25, the derived
+    default, 1 h 25 min): the plan's estimate plus about 10 minutes of set-up,
+    pin and comparisons within 10 minutes of each build."""
+    def plan_minutes(*cli):
+        args = segment_modes.parse_args(list(cli))
+        return segment_modes.estimate_plan_hours(args, segment_modes._plans(args)) * 60
+
+    minutes = plan_minutes("--max-num-workers", str(workers))
+    assert abs(minutes + 10 - build_minutes) <= 10, minutes
+    # e0f88d27 passed the derived default explicitly: the same estimate.
+    assert plan_minutes() == pytest.approx(plan_minutes("--max-num-workers", "25"))
 
 
 # --------------------------------------------------------------------------

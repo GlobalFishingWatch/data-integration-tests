@@ -38,15 +38,18 @@ side on e2-standard-4 get 25 workers per job (100 workers, 400 vCPU at
 once); ``--no-parallel`` gives one job at a time 100. ``--max-num-workers``
 still wins, and ``DIT_MAX_NUM_WORKERS_CEILING`` still lowers the cap; a run
 whose explicit cap exceeds the budget logs a plan warning. The cap it
-replaces, a fixed 4, was sized for the 2020 cohort: on the staging datalake
-(500 vessels, about 600,000 messages a day) a run with 6 workers per job held
-every worker at 98 to 100 % CPU, evenly spread, with about 4 of 16 GiB of
-memory in use (Cloud Build 71f1a1fb, 2026-12-10). By the rough estimate below
-(``estimate_plan_hours``, which scales each job's per-day time with its
-vCPUs, counting at most 100 vCPU per job), the default run on the default
-window takes about 1.2 hours side by side and about 4.2 one after the other.
-A cap is a ceiling: Dataflow's autoscaler decides how many workers a job
-starts. With a machine type whose name states no vCPU count, the run is
+replaces, a fixed 4, was sized for the 2020 cohort. On the staging datalake's
+default window (500 vessels, about 421,000 messages a day on average) two
+runs of 2026-12-10 measured it, both 9 of 9 IDENTICAL: with 6 workers per job
+(Cloud Build 71f1a1fb) every worker was CPU-bound at 98 to 100 %, a backfill
+job took about 131 minutes and the build 2 h 43 min; with 25 (e0f88d27, the
+derived default) a backfill job took about 50 minutes and the build 1 h 25
+min; memory stayed at about 3 to 4 of 16 GiB per worker at both sizes. By the
+rough estimate below (``estimate_plan_hours``, fitted to those two runs,
+counting at most 100 vCPU per job), the default run's jobs take about 1.2
+hours side by side and about 4.1 one after the other; a build adds about 10
+minutes. A cap is a ceiling: Dataflow's autoscaler decides how many workers a
+job starts. With a machine type whose name states no vCPU count, the run is
 refused unless ``--max-num-workers`` is given, or no job runs on Dataflow
 (``--runner docker``, or every job on DirectRunner): then no cap is derived
 and the plan warns.
@@ -441,16 +444,17 @@ COHORT_SOURCES: dict[str, dit_cohorts.RoleSpec] = {
 #: variants side by side on e2-standard-4 get 25 workers per job, 100 with
 #: ``--no-parallel``. The fixed default of 4 it replaces was sized for the
 #: staging cohort (142 vessels, about 75,000 messages a day); the staging
-#: datalake has 500 vessels and about 600,000 messages a day, and a run of
-#: 2026-12-10 on it (Cloud Build 71f1a1fb, 6 workers per job) held every worker
-#: at 98 to 100 % CPU, evenly spread, with about 4 of 16 GiB of memory used.
-#: The AIS DAG caps its segment task at 50
-#: (``identity_match_key.STEP_MAX_NUM_WORKERS``).
+#: datalake has 500 vessels and, over its default window, about 421,000
+#: messages a day on average. A run of 2026-12-10 on it (Cloud Build 71f1a1fb,
+#: 6 workers per job) held every worker at 98 to 100 % CPU, evenly spread; the
+#: same run with 25 (e0f88d27) took 1 h 25 min where it took 2 h 43 min, with
+#: about 3 to 4 of 16 GiB of memory per worker at both sizes. The AIS DAG caps
+#: its segment task at 50 (``identity_match_key.STEP_MAX_NUM_WORKERS``).
 
 #: Whether the variants run side by side (``--parallel``, the default since
 #: 2026-12-10) or one after the other (``--no-parallel``). On the staging
 #: datalake's default window the default run takes about 1.2 hours side by side
-#: (25 workers per job) and about 4.2 one after the other (100 workers per job,
+#: (25 workers per job) and about 4.1 one after the other (100 workers per job,
 #: estimated as if at 100 vCPU) by the rough estimate (``estimate_plan_hours``).
 #: The jobs of one variant always run in order.
 DEFAULT_PARALLEL = True
@@ -666,33 +670,51 @@ def _plans(args: argparse.Namespace) -> dict[Variant, tuple[Job, ...]]:
 # The size of a plan: job counts, a rough duration, warnings
 # --------------------------------------------------------------------------
 
-#: Rough duration of one job, for the plan's log and warnings only. From the
-#: run of 2026-12-09 on June 2026 of the staging datalake (build fd41ed7b,
-#: about 600,000 messages a day, worker cap 4): a one-day job took about 8
-#: minutes, a 30-day job about 25. So about 6 minutes of worker start and stop
-#: per Dataflow job, plus about 0.65 minutes per day of data. A one-day job on
-#: DirectRunner took about 1.5 minutes (build 967b1030). Assumed linear in days,
-#: which no run has measured beyond 30 days. Production's normalized messages
-#: are about 14 times denser per day, so the estimate is low for them.
-ESTIMATE_DATAFLOW_JOB_MINUTES = 6.0
-ESTIMATE_DIRECT_JOB_MINUTES = 1.5
-ESTIMATE_MINUTES_PER_DAY = 0.65
+#: Rough duration of one Dataflow job, for the plan's log and warnings only:
+#:
+#:     minutes = ESTIMATE_DATAFLOW_JOB_MINUTES + days * (
+#:         ESTIMATE_UNSCALED_MINUTES_PER_DAY
+#:         + ESTIMATE_SCALED_MINUTES_PER_DAY * ESTIMATE_REFERENCE_VCPUS / job vCPUs)
+#:
+#: Fitted (least squares over their 20 Dataflow jobs) to the two runs of
+#: 2026-12-10 on the staging datalake's default window (2025-05-01 to
+#: 2026-07-31, 457 days, about 192.4 million messages: 421,000 a day on
+#: average), default modes, four variants side by side, e2-standard-4:
+#: Cloud Build 71f1a1fb with 6 workers per job (24 vCPU) and e0f88d27 with 25
+#: (100 vCPU). Backfill jobs took 129.2 to 134.3 minutes at 24 vCPU and 44.9
+#: to 51.7 at 100; one-day jobs 7.7 to 10.5 at either size. So:
+#:
+#: * about 8 minutes per job do not depend on its days (worker start-up and
+#:   shutdown; the one-day jobs);
+#: * about 0.034 minutes per day do not scale with vCPUs (the BigQuery export
+#:   at the start, the load jobs at the end, the shuffle): a backfill job sped
+#:   up 2.6 to 2.9 times for 4.2 times the vCPUs;
+#: * about 0.355 minutes per day at 16 vCPU scale with 16 / job vCPUs (the
+#:   workers were CPU-bound at 98 to 100 % throughout at 6 workers).
+#:
+#: The per-day cost tracks the number of messages a day: the June 2026 run
+#: (fd41ed7b, cap 4, 16 vCPU), on days of about 570,000 to 700,000 messages,
+#: took about 0.65 minutes per day, against 0.39 here (0.034 + 0.355). So the
+#: estimate is low for denser input (production's normalized messages are
+#: about 14 times denser per day) and high for thinner (the 2020 cohort).
+ESTIMATE_DATAFLOW_JOB_MINUTES = 8.0
+ESTIMATE_UNSCALED_MINUTES_PER_DAY = 0.034
+ESTIMATE_SCALED_MINUTES_PER_DAY = 0.355
 
-#: The Dataflow vCPUs per job ``ESTIMATE_MINUTES_PER_DAY`` was measured with:
-#: the June 2026 run's cap of 4 workers of e2-standard-4. On Dataflow the
-#: per-day part scales with ESTIMATE_REFERENCE_VCPUS / (the job's cap x vCPUs
-#: per worker): the run of 2026-12-10 (Cloud Build 71f1a1fb, 6 workers per job)
-#: was CPU-bound on every worker, evenly spread over the 500 vessels, so time
-#: should fall about linearly with vCPUs. Assumed, not measured above 6
-#: workers; likely optimistic for large caps, where per-vessel work and
-#: autoscaling take their share.
+#: The vCPUs ``ESTIMATE_SCALED_MINUTES_PER_DAY`` is stated at: 4 workers of
+#: e2-standard-4. A job's scaled part is that times 16 / its vCPUs.
 ESTIMATE_REFERENCE_VCPUS = 16
 
-#: The most vCPUs per job the scaling counts: 100, the default run's 25
-#: workers of e2-standard-4, the largest job size the estimate is meant for. A
+#: One DirectRunner job (``--direct-runner-max-days``): about 1.5 minutes of
+#: start and stop (a one-day job of the 2020 cohort, build 967b1030), plus the
+#: per-day cost at the reference 16 vCPU (not measured beyond one day).
+ESTIMATE_DIRECT_JOB_MINUTES = 1.5
+
+#: The most vCPUs per job the scaling counts: 100, the largest size measured
+#: (Cloud Build e0f88d27: 25 workers of e2-standard-4, the default run's). A
 #: job above it (a large explicit cap, or --no-parallel's 100 workers) is
 #: estimated as if at 100 vCPU: no run has measured a speed-up beyond that,
-#: and without a floor a large cap would drive the estimate to the fixed 6
+#: and without a floor a large cap would drive the estimate to the fixed 8
 #: minutes and silence the timeout warning.
 ESTIMATE_MAX_VCPUS = 100
 
@@ -707,15 +729,20 @@ LARGE_VARIANT_JOBS = 100
 
 def estimate_job_minutes(runner: str, days: int, job_vcpus: int | None = None) -> float:
     """Rough minutes of one job of ``days`` days on ``runner``. On Dataflow
-    with ``job_vcpus`` (the job's cap x vCPUs per worker) the per-day part
-    scales with ``ESTIMATE_REFERENCE_VCPUS / min(job_vcpus,
-    ESTIMATE_MAX_VCPUS)``; without it, it is the measured one. Pure."""
+    with ``job_vcpus`` (the job's cap x vCPUs per worker) the scaled per-day
+    part is multiplied by ``ESTIMATE_REFERENCE_VCPUS / min(job_vcpus,
+    ESTIMATE_MAX_VCPUS)``; without it, it is taken at the reference 16 vCPU.
+    On DirectRunner both per-day parts are taken at the reference. Pure."""
     if runner == "docker":
-        return ESTIMATE_DIRECT_JOB_MINUTES + ESTIMATE_MINUTES_PER_DAY * days
+        return ESTIMATE_DIRECT_JOB_MINUTES + days * (
+            ESTIMATE_UNSCALED_MINUTES_PER_DAY + ESTIMATE_SCALED_MINUTES_PER_DAY
+        )
     scale = (
         ESTIMATE_REFERENCE_VCPUS / min(job_vcpus, ESTIMATE_MAX_VCPUS) if job_vcpus else 1.0
     )
-    return ESTIMATE_DATAFLOW_JOB_MINUTES + ESTIMATE_MINUTES_PER_DAY * days * scale
+    return ESTIMATE_DATAFLOW_JOB_MINUTES + days * (
+        ESTIMATE_UNSCALED_MINUTES_PER_DAY + ESTIMATE_SCALED_MINUTES_PER_DAY * scale
+    )
 
 
 def job_vcpus(args: argparse.Namespace) -> int | None:
@@ -1643,7 +1670,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         "variant fails, the others finish their current job and submit no "
                         "further one; every variant's outcome is reported, the run exits "
                         "non-zero and nothing is compared. On the default window the default "
-                        "run takes about 1.2 h side by side and about 4.2 h one after the "
+                        "run takes about 1.2 h side by side and about 4.1 h one after the "
                         "other (a rough estimate, with the caps the default budget gives).")
     p.add_argument("--dry-run", action="store_true",
                    help="Report the pin estimate (a BigQuery dry run, checked against "
@@ -1733,8 +1760,10 @@ def log_plan(args: argparse.Namespace, suffix: str) -> None:
     logger.info("jobs per variant: %s",
                 ", ".join(f"{v.label} {len(jobs)}" for v, jobs in plans.items()))
     logger.info(
-        "rough duration of the jobs: about %.1f h %s (an estimate from the June 2026 "
-        "datalake run, linear in days; ESTIMATE_* in workflows/pipe_segment/ais.py)",
+        "rough duration of the jobs: about %.1f h %s (fitted to the two runs of "
+        "2026-12-10 on the datalake's 15-month window, linear in days and dense input "
+        "costing more per day; a build adds about 10 minutes of set-up, pin and "
+        "comparisons; ESTIMATE_* in workflows/pipe_segment/ais.py)",
         estimate_plan_hours(args, plans), describe_concurrency(args),
     )
     logger.info("%s", describe_peak_workers(args, plans))
