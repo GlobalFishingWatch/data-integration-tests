@@ -39,13 +39,15 @@ under the parent's invocation ("attached").
   matter for rows that are never updated. ``ignore_unknown_values`` lets code
   write a field before the migration adds its column.
 * Each write has a total deadline (:data:`WRITE_DEADLINE_S`; the call runs in
-  a daemon thread). A permanent failure (no table, no permission, a bad
-  request, rows rejected as invalid) switches that table off for the rest of
-  the process, with one loud message. A transient one (timeout, 5xx,
-  network) keeps the rows and retries after a cool-off (:data:`COOL_OFF_S`),
-  until :data:`MAX_FAILED_WRITE_S` have been spent in failed writes. So a
-  broken log costs a run at most about a minute per table, and a blip loses
-  nothing.
+  a daemon thread), in requests within BigQuery's streaming limits. A row
+  rejected as invalid is dropped and logged loudly; the others land. A
+  permanent failure (no table, no permission, a bad request, or rows rejected
+  in :data:`MAX_SCHEMA_REJECTIONS` requests in a row) switches that table off
+  for the rest of the process, with one loud message. A transient one
+  (timeout, 5xx, network) keeps the rows and retries after a cool-off
+  (:data:`COOL_OFF_S`), until :data:`MAX_FAILED_WRITE_S` have been spent in
+  failed writes since the last one that landed. So a broken log costs a run
+  at most about a minute per table in a row, and a blip loses nothing.
 * The Dataflow collection at the end has a deadline
   (:data:`DATAFLOW_BUDGET_ENV`; 120 s in Cloud Build, 30 s elsewhere); it is
   skipped on SIGTERM, as cancelling the jobs comes first.
@@ -131,8 +133,17 @@ MAX_FAILED_WRITE_S = 60.0
 PERMANENT_CODES = frozenset({400, 401, 403, 404})
 #: Seconds each git call at the start may take.
 GIT_TIMEOUT_S = 2.0
-#: Rows per insert call (the API takes up to 10 MB a request).
+#: Rows and bytes of JSON per insert request. BigQuery's streaming limits
+#: (quotas page, "Streaming inserts > System limits", read 2026-12-11): 10 MB
+#: per HTTP request and per row, at most 50,000 rows a request with 500
+#: recommended, and the request is translated into an internal structure with
+#: its own, larger, limit, unlikely to be hit at 10 MB or less. Half the request
+#: limit leaves room for that and for the HTTP envelope.
 WRITE_BATCH_ROWS = 100
+MAX_REQUEST_BYTES = 5_000_000
+#: Requests in a row with rows rejected as invalid before a table is switched
+#: off: one bad value costs its row, a schema mismatch every row.
+MAX_SCHEMA_REJECTIONS = 2
 #: Largest JSON value written, in characters; larger values are cut down.
 MAX_JSON_CHARS = 256_000
 #: Largest single string kept inside a JSON value.
@@ -497,31 +508,76 @@ def is_permanent(exc: BaseException) -> bool:
     return type(exc).__name__ == "DefaultCredentialsError"
 
 
-def rejected_for_schema(errors: Sequence[Mapping[str, Any]]) -> bool:
-    """True when ``insertAll`` rejected rows as ``invalid`` (a type, a missing
-    required field, a malformed JSON value): every later row of the same shape
-    would be rejected too. Rows reported only as ``stopped`` (not inserted
-    because another row was invalid), ``backendError`` or ``timeout`` are not.
-    Pure."""
-    return any(
-        isinstance(e, Mapping) and str(e.get("reason", "")).lower() == "invalid"
-        for row in errors if isinstance(row, Mapping) for e in (row.get("errors") or [])
-    )
+def classify_row_errors(
+    errors: Sequence[Mapping[str, Any]], count: int,
+) -> tuple[dict[int, str], set[int]]:
+    """``insertAll``'s per-row errors (``index`` into the request's rows) as
+    ``(invalid, transient)``: the rows rejected as ``invalid`` (a type, a
+    missing required field, a malformed JSON value, a row too large), each with
+    its message, and the rows that failed for another reason (``backendError``,
+    ``timeout``, ``stopped``). With ``skip_invalid_rows`` every row not named
+    landed. An error without a usable index counts against every row. Pure."""
+    invalid: dict[int, str] = {}
+    transient: set[int] = set()
+    for entry in errors:
+        if not isinstance(entry, Mapping):
+            continue
+        index = entry.get("index")
+        indexes = [index] if isinstance(index, int) and 0 <= index < count else range(count)
+        reasons = [e for e in (entry.get("errors") or []) if isinstance(e, Mapping)]
+        bad = [e for e in reasons if str(e.get("reason", "")).lower() == "invalid"]
+        for i in indexes:
+            if bad:
+                invalid[i] = "; ".join(
+                    f"{e.get('location') or '-'}: {e.get('message') or 'invalid'}" for e in bad
+                )[:500]
+            else:
+                transient.add(i)
+    return invalid, transient - set(invalid)
+
+
+def chunk_rows(
+    batch: Sequence[tuple[Mapping[str, Any], str]], *, max_rows: int, max_bytes: int,
+) -> list[list[tuple[Mapping[str, Any], str]]]:
+    """``batch`` split into requests of at most ``max_rows`` rows and about
+    ``max_bytes`` of JSON each (a single larger row goes alone). Pure."""
+    chunks: list[list[tuple[Mapping[str, Any], str]]] = []
+    current: list[tuple[Mapping[str, Any], str]] = []
+    size = 0
+    for item in batch:
+        row_size = len(json.dumps(item[0], default=str)) + len(item[1]) + 32
+        if current and (len(current) >= max_rows or size + row_size > max_bytes):
+            chunks.append(current)
+            current, size = [], 0
+        current.append(item)
+        size += row_size
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 class _Writer:
-    """Streaming inserts with a total deadline per call and, per table:
+    """Streaming inserts with a total deadline per call, in requests of at most
+    :data:`WRITE_BATCH_ROWS` rows and :data:`MAX_REQUEST_BYTES` of JSON
+    (``chunk_rows``), with ``skip_invalid_rows`` so the valid rows of a request
+    land, and, per table:
 
-    * a **permanent** failure (:func:`is_permanent`, or rows rejected as
-      invalid) switches the table off for the rest of the process, with one
-      loud message;
-    * a **transient** failure keeps the rows (at most :data:`MAX_PENDING_ROWS`)
-      and lets the table cool off for :data:`COOL_OFF_S`; writes in between
-      only add their rows to the pending ones, and the next write after the
-      cool-off sends them all (insert ids are kept, so a write that did land
-      despite a timeout is deduplicated, best effort). After
-      :data:`MAX_FAILED_WRITE_S` spent in failed writes the table is switched
-      off too.
+    * a row rejected as **invalid** is dropped and logged at error level with
+      its reason; the request's other rows land. Only
+      :data:`MAX_SCHEMA_REJECTIONS` requests in a row with invalid rows switch
+      the table off (every row of that shape is then rejected);
+    * a **permanent** HTTP failure (:func:`is_permanent`) switches the table
+      off for the rest of the process, with one loud message;
+    * a **transient** failure (of a request, or of single rows) keeps the rows
+      (at most :data:`MAX_PENDING_ROWS`) and lets the table cool off for
+      :data:`COOL_OFF_S`; writes in between only add their rows to the pending
+      ones, and the next write after the cool-off sends them all. After
+      :data:`MAX_FAILED_WRITE_S` spent in failed writes since the last write
+      that landed, the table is switched off too.
+
+    A resent row keeps its insert id, but BigQuery deduplicates on it for up
+    to a minute only, best effort; so every row also carries it as ``row_id``,
+    and queries take one row per ``row_id``.
     """
 
     def __init__(self, clock: Callable[[], float] | None = None) -> None:
@@ -533,7 +589,12 @@ class _Writer:
         self.broken: dict[str, str] = {}
         self.cooling_until: dict[str, float] = {}
         self.failed_seconds: dict[str, float] = {}
+        self.schema_rejections: dict[str, int] = {}
         self.pending: dict[str, list[tuple[Mapping[str, Any], str]]] = {}
+
+    def cooling(self, table: str) -> bool:
+        """True while ``table`` cools off after a transient failure."""
+        return self.cooling_until.get(table, 0.0) > self._clock()
 
     def _get_client(self) -> Any:
         with self._lock:
@@ -570,38 +631,81 @@ class _Writer:
 
     def insert(self, table: str, rows: Sequence[Mapping[str, Any]],
                row_ids: Sequence[str], *, deadline: float = WRITE_DEADLINE_S) -> bool:
-        """Send ``rows`` (and the table's pending rows). True when they landed."""
+        """Send ``rows`` (and the table's pending rows), request by request.
+        True when every row landed now."""
         if table in self.broken:
             return False
         with self._lock:
             batch = self.pending.pop(table, []) + list(zip(rows, row_ids, strict=True))
         if not batch:
             return False
-        started = self._clock()
-        if self.cooling_until.get(table, 0.0) > started:
+        if self.cooling(table):
             self._keep(table, batch)
             return False
+        chunks = chunk_rows(batch, max_rows=WRITE_BATCH_ROWS, max_bytes=MAX_REQUEST_BYTES)
+        all_landed = True
+        for n, chunk in enumerate(chunks):
+            outcome = self._send(table, chunk, deadline)
+            if outcome in ("failed", "off"):
+                if outcome == "failed":  # keep what was not sent yet
+                    self._keep(table, [item for rest in chunks[n + 1:] for item in rest])
+                return False
+            all_landed = all_landed and outcome == "ok"
+        return all_landed
+
+    def _send(self, table: str, chunk: list[tuple[Mapping[str, Any], str]],
+              deadline: float) -> str:
+        """One request. ``ok`` (every row landed), ``partial`` (some rows were
+        dropped as invalid or kept as transient), ``failed`` (transient: the
+        chunk is kept) or ``off`` (the table is switched off)."""
+        started = self._clock()
         try:
             errors = call_with_deadline(
                 lambda: self._get_client().insert_rows_json(
-                    table, [row for row, _ in batch], row_ids=[i for _, i in batch],
-                    ignore_unknown_values=True, timeout=min(WRITE_TIMEOUT_S, deadline),
-                    retry=self._retry(deadline),
+                    table, [row for row, _ in chunk], row_ids=[i for _, i in chunk],
+                    ignore_unknown_values=True, skip_invalid_rows=True,
+                    timeout=min(WRITE_TIMEOUT_S, deadline), retry=self._retry(deadline),
                 ),
                 deadline, name="dit-runlog-write",
             )
         except Exception as exc:  # noqa: BLE001 -- best effort, by contract
-            return self._failed(table, batch, f"{type(exc).__name__}: {exc}", started,
-                                permanent=is_permanent(exc))
-        if errors:
-            permanent = rejected_for_schema(errors)
-            logger.error("RUN LOG ROWS REJECTED by %s (%d of %d): %s", table, len(errors),
-                         len(batch), str(errors)[:1000])
-            return self._failed(table, batch, f"rejected rows: {str(errors)[:300]}", started,
-                                permanent=permanent)
+            self._failed(table, chunk, f"{type(exc).__name__}: {exc}", started,
+                         permanent=is_permanent(exc))
+            return "off" if table in self.broken else "failed"
+        # The request went through: the trouble budget starts again.
         with self._lock:
+            self.failed_seconds.pop(table, None)
             self.cooling_until.pop(table, None)
-        return True
+        if not errors:
+            with self._lock:
+                self.schema_rejections.pop(table, None)
+            return "ok"
+        invalid, transient = classify_row_errors(errors, len(chunk))
+        for index, reason in sorted(invalid.items()):
+            row = chunk[index][0]
+            logger.error(
+                "RUN LOG ROW REJECTED by %s, dropped: %s (row %s: %s %s)", table, reason,
+                chunk[index][1], row.get("event") or row.get("kind"), row.get("unit") or "",
+            )
+        if invalid:
+            with self._lock:
+                rejections = self.schema_rejections.get(table, 0) + 1
+                self.schema_rejections[table] = rejections
+            if rejections >= MAX_SCHEMA_REJECTIONS:
+                self._switch_off(table, f"rows rejected as invalid in {rejections} requests "
+                                        f"in a row: {next(iter(invalid.values()))}")
+                return "off"
+        else:
+            with self._lock:
+                self.schema_rejections.pop(table, None)
+        if transient:
+            kept = [chunk[i] for i in sorted(transient)]
+            self._keep(table, kept)
+            with self._lock:
+                self.cooling_until[table] = self._clock() + COOL_OFF_S
+            logger.warning("run log: %s did not take %d row(s) (%s); kept, retried in %.0f s",
+                           table, len(kept), str(errors)[:300], COOL_OFF_S)
+        return "partial"
 
     def _failed(self, table: str, batch: list[tuple[Mapping[str, Any], str]], reason: str,
                 started: float, *, permanent: bool) -> bool:
@@ -612,7 +716,8 @@ class _Writer:
         if permanent:
             self._switch_off(table, reason)
         elif spent > MAX_FAILED_WRITE_S:
-            self._switch_off(table, f"{reason}; {spent:.0f} s spent in failed writes")
+            self._switch_off(table, f"{reason}; {spent:.0f} s spent in failed writes "
+                                    "since the last write that landed")
         else:
             self._keep(table, batch)
             with self._lock:
@@ -623,11 +728,16 @@ class _Writer:
             )
         return False
 
-    def flush(self, table: str, *, deadline: float = WRITE_DEADLINE_S) -> bool:
-        """Send a table's pending rows now, cool-off or not (the end of a run)."""
+    def flush(self, table: str, *, deadline: float = WRITE_DEADLINE_S,
+              force: bool = True) -> bool:
+        """Send a table's pending rows now. ``force``: whatever the cool-off
+        says (the end of a run); else only when the table is not cooling off."""
         with self._lock:
             if not self.pending.get(table) or table in self.broken:
                 return False
+        if not force and self.cooling(table):
+            return False
+        with self._lock:
             self.cooling_until.pop(table, None)
         return self.insert(table, [], [], deadline=deadline)
 
@@ -648,8 +758,12 @@ def _write(table: str, rows: Sequence[Mapping[str, Any]], *,
     written = 0
     try:
         for start in range(0, len(rows), WRITE_BATCH_ROWS):
-            batch = rows[start:start + WRITE_BATCH_ROWS]
-            ids = [f"{r.get('invocation_id')}-{uuid.uuid4().hex[:12]}" for r in batch]
+            ids = [f"{r.get('invocation_id')}-{uuid.uuid4().hex[:12]}"
+                   for r in rows[start:start + WRITE_BATCH_ROWS]]
+            # The insert id is also a column: BigQuery's deduplication on it is
+            # best effort and lasts about a minute, so queries dedupe on it.
+            batch = [{**r, "row_id": i}
+                     for r, i in zip(rows[start:start + WRITE_BATCH_ROWS], ids, strict=True)]
             if _insert_rows(table, batch, ids, deadline=deadline):
                 written += len(batch)
     except Exception as exc:  # noqa: BLE001
@@ -724,7 +838,7 @@ def _reset() -> None:
     global _session
     _session = None
     for state in (_writer.broken, _writer.cooling_until, _writer.failed_seconds,
-                  _writer.pending):
+                  _writer.schema_rejections, _writer.pending):
         state.clear()
 
 
@@ -1011,12 +1125,15 @@ def finish(*, result: Any = None, error: BaseException | None = None) -> None:
                 _writer.cooling_until.pop(RUN_UNITS_TABLE, None)
                 _write(RUN_UNITS_TABLE, deferred)
             return
-        # The end of the run: try now, whatever a cool-off says.
+        # The end of the run: try now, whatever a cool-off says; the unit rows
+        # held after a transient failure go with the deferred ones, or alone.
         _writer.cooling_until.pop(RUN_LOG_TABLE, None)
         _write(RUN_LOG_TABLE, rows)
         if deferred:
             _writer.cooling_until.pop(RUN_UNITS_TABLE, None)
             _write(RUN_UNITS_TABLE, deferred)
+        else:
+            _writer.flush(RUN_UNITS_TABLE)
         if session.parsed is None:
             logger.info("run log: the workflow's parsed arguments were not captured (its "
                         "main does not call a module-level parse_args); config is empty")
@@ -1024,8 +1141,14 @@ def finish(*, result: Any = None, error: BaseException | None = None) -> None:
             collect_and_record(session, run_ids, since=session.started_at, until=finished_at,
                                region=dataflow_region(session.parsed),
                                budget_s=dataflow_budget(), collected_by="dit run")
+        # Rows the collection could not land: one last try, unless the table
+        # has just failed again (cooling off), which another try now would repeat.
         for table in (RUN_LOG_TABLE, RUN_UNITS_TABLE):
-            _writer.flush(table)
+            _writer.flush(table, force=False)
+        for table, kept in _writer.pending.items():
+            if kept:
+                logger.warning("run log: %d row(s) for %s could not be written before the "
+                               "run ended", len(kept), table)
     except Exception as exc:  # noqa: BLE001 -- best effort, by contract
         logger.warning("run log: could not finish (%s: %s)", type(exc).__name__, exc)
     finally:
@@ -1104,13 +1227,22 @@ def collect_and_record(session: _Session, run_ids: Sequence[str], *, since: date
                        collected_by: str) -> int:
     """Collect the Dataflow jobs of ``run_ids`` and write a ``dataflow_job``
     row each and one ``dataflow`` event row. Returns the jobs written.
-    Skipped when a write to either table has already failed in this process
-    (the circuit breaker): its rows would go nowhere, so reading Dataflow for
-    up to ``budget_s`` would only lengthen the run."""
+    Skipped when either table is switched off in this process, or the unit
+    table is cooling off after a write that just failed: the rows would go
+    nowhere (or only into the pending ones), so reading Dataflow for up to
+    ``budget_s`` would only lengthen the run. ``dit runlog enrich`` collects
+    them later."""
     broken = [t for t in (RUN_LOG_TABLE, RUN_UNITS_TABLE) if t in _writer.broken]
     if broken:
         logger.info("run log: Dataflow jobs not collected: %s cannot be written",
                     ", ".join(broken))
+        return 0
+    if _writer.cooling(RUN_UNITS_TABLE):
+        note_text = (f"skipped: {RUN_UNITS_TABLE} is cooling off after a failed write; "
+                     f"run `dit runlog enrich {session.invocation_id}` later")
+        logger.warning("run log: %s", note_text)
+        _write(RUN_LOG_TABLE, [_dataflow_event_row(session, run_ids, None, note_text,
+                                                   region=region, collected_by=collected_by)])
         return 0
     if budget_s <= 0:
         _write(RUN_LOG_TABLE, [_dataflow_event_row(

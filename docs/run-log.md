@@ -40,7 +40,7 @@ Both are append-only and joined by `invocation_id`, one per `dit run`. A row is 
 | `comparison` | `dit.compare.compare_tables` | `<table a> vs <table b>` (table names) | `identical`, `different`, `error` (no summary, or table-check could not start: the error is in `details`) | `table_a`, `table_b`, `verdict`, `rows_a`, `rows_b`, `rows_identical`, `rows_only_in_a`, `rows_only_in_b`, `rows_differing`; `details`: keys, `exact`, tolerances, table-check's exit code and its whole JSON summary (per-column counts and statistics, duplicate keys, schema drift; `sample_rows` left out) |
 | `dataflow_job` | the end of `dit run`, `dit runlog enrich` | the job name | the job state (`done`, `failed`, `cancelled`, ...) | `job_id`, `region`, `machine_type`, `max_workers`, `peak_workers`, `vcpu_seconds`, `memory_gb_seconds`, `pd_gb_seconds`, `shuffle_gb`, `started_at` (creation), `finished_at`, `duration_s`; `details`: labels (`dit_mode`, `step`, `dit_slice_start`, ...), disk, initial workers, worker image, SDK version, all resource totals, worker pool start and stop (`startup_s`), per-step spans, per-stage timings, error messages |
 
-Typed columns serve the common queries; everything else is in JSON (`config`, `details`), so most additions need no migration. The writer passes `ignore_unknown_values`, so code may write a field before its column exists; add the column to the migration to keep it.
+Typed columns serve the common queries; everything else is in JSON (`config`, `details`), so most additions need no migration. Every row of both tables also holds `row_id`, its insert id: a row resent after a transient failure may appear twice, and queries take one row per `row_id` (see Robustness). The writer passes `ignore_unknown_values`, so code may write a field before its column exists; add the column to the migration to keep it.
 
 No expiry: a run writes a few kilobytes (about ten rows plus one of about 12 KB per Dataflow job), so years of runs stay in the megabytes.
 
@@ -89,10 +89,12 @@ No workflow file was changed for this.
 - **Best effort everywhere.** Every function in `dit.runlog` catches its own errors (`Exception`) and logs a warning. `SystemExit` and `KeyboardInterrupt` (a second signal) are left alone.
 - **Streaming inserts, not DML.** A row needs no query job (so it adds nothing to the BigQuery job metadata view), lands in about a second, and the 90-minute streaming buffer does not matter for rows that are never updated. `dit_runs` keeps DML because `cancel_run` updates it.
 - **Bounded writes.** Each insert has a total deadline of 15 s: it runs in a daemon thread, abandoned at the deadline (the client's own timeout bounds each read, not the call). Writes are synchronous, on the thread that records (a parallel run's threads write their own rows); a healthy insert takes about a second. A single background writer thread was considered and left out: it adds a queue to drain at exit and on SIGTERM, for little gain over the rules below.
-- **Permanent and transient failures.** A permanent failure switches the table off for the rest of the process, with one message at error level: HTTP 400, 401, 403 or 404 (bad request, no credentials, no permission, no table), no credentials at all, or rows rejected as `invalid` (a type, a missing required field, a malformed JSON value), since every later row of that shape would be rejected too. Anything else is transient (a timeout, a 5xx, a 429, a dropped connection): the rows are kept (at most 500 per table), the table cools off for 60 s, and the next write after that sends the kept rows with its own, under their original insert ids (so a write that landed despite a timeout is deduplicated, best effort). After 60 s spent in failed writes in all, the table is switched off too. A transient failure of the `started` row therefore loses nothing and does not stop the Dataflow collection; the end of the run tries once more regardless of the cool-off.
-- **Rejected rows are loud.** Any row the API rejects is logged at error level as `RUN LOG ROWS REJECTED by <table>`, with the API's reasons.
+- **Requests within the streaming limits.** At most 100 rows and about 5 MB of JSON per request. BigQuery's limits (quotas page, "Streaming inserts > System limits", read 2026-12-11): 10 MB per HTTP request and per row, at most 50,000 rows per request with 500 recommended; the request is translated into an internal structure with its own limit, which "if you keep your HTTP requests to 10 MB or less" is unlikely to be hit. Half the request limit leaves room for that.
+- **A bad row costs only itself.** Requests go with `skip_invalid_rows`, so a request's valid rows land even when one is rejected. A row rejected as `invalid` (a type, a missing required field, a malformed JSON value, a row too large) is dropped and logged at error level as `RUN LOG ROW REJECTED by <table>, dropped`, with the API's reason and the row's event or kind. Only two requests in a row with invalid rows switch the table off (then every row of that shape is rejected: a schema mismatch); a clean request in between resets the count.
+- **Permanent and transient failures.** A permanent HTTP failure switches the table off for the rest of the process, with one message at error level (`RUN LOG: cannot write`): 400, 401, 403 or 404 (bad request, no credentials, no permission, no table), or no credentials at all. Anything else is transient (a timeout, a 5xx, a 429, a dropped connection, rows failing as `backendError`): the rows are kept (at most 500 per table), the table cools off for 60 s, and the next write after that sends the kept rows with its own. After 60 s spent in failed writes since the last write that landed, the table is switched off too: the budget bounds consecutive trouble, so short blips hours apart never add up. A transient failure of the `started` row therefore loses nothing and does not stop the Dataflow collection. The end of the run tries the run log and the held unit rows once more regardless of the cool-off, and after the collection sends what is still held, unless the table has just failed again; rows left over are named in a warning.
+- **Duplicates are possible.** A resent row keeps its insert id, but BigQuery deduplicates on it "for up to one minute", best effort (streaming docs, read 2026-12-11), and the retry comes after a 60-second cool-off. So every row also carries its insert id as `row_id`, and the queries below take one row per `row_id` (or per invocation for run-level events).
 - **Bounded start.** Before the workflow starts, the environment facts (git, package versions) get 5 s in all (each git call 2 s) and the `started` insert 5 s; a row that does not land is kept and sent with the next write.
-- **The Dataflow collection has a deadline**: `DIT_RUN_LOG_DATAFLOW_SECONDS`, default 120 s in Cloud Build (`BUILD_ID` set) and 30 s elsewhere, where the wait at the end of a run is felt more; 0 skips it. Every HTTP call has a total deadline (20 s, and never past the budget) and runs in a daemon thread; the workers are daemon threads; so neither the run nor the interpreter's exit waits for a hung call. What it did not reach is reported in the `dataflow` row (`complete=false`) and can be collected later with `dit runlog enrich`. It is skipped when either table has been switched off in this process (before the migration is applied, for one): its rows would go nowhere.
+- **The Dataflow collection has a deadline**: `DIT_RUN_LOG_DATAFLOW_SECONDS`, default 120 s in Cloud Build (`BUILD_ID` set) and 30 s elsewhere, where the wait at the end of a run is felt more; 0 skips it. Every HTTP call has a total deadline (20 s, and never past the budget) and runs in a daemon thread; the workers are daemon threads; so neither the run nor the interpreter's exit waits for a hung call. A page of the job list that gets no answer within its 20 s is tried once more; a second miss is reported as such in the `dataflow` row, apart from the budget running out (`list: out of time`). What it did not reach is reported in the `dataflow` row (`complete=false`) and can be collected later with `dit runlog enrich`. It is skipped when either table has been switched off in this process (before the migration is applied, for one), and while the unit table cools off after a write that just failed (the end of the run retries it first): its rows would go nowhere, or only pile up. The `dataflow` row then says so.
 - **On SIGTERM** the handler cancels the jobs first (unchanged). While a stop is requested (SIGTERM, or a failed variant of `pipe_segment/ais.py`), unit rows are not written but kept: the blocks unwinding through `outputs_expire` would otherwise spend the grace period on them. `finish` then writes the `finished` row (`status=cancelled`, with a `dataflow` row saying the collection was skipped) first, the kept unit rows second, and nothing else. A row may still be lost if Cloud Build kills the process before those writes end (its grace period was not measured). A child process (attached) has no finish of its own, so it writes its rows at once.
 - **Off** when no `dit run` started it (tests, a workflow called directly, `pytest`), for `--help`, and with `DIT_NO_RUN_LOG` set. `tests/conftest.py` replaces the writer and the Dataflow session for every test.
 - **No new IAM.** Writing needs `bigquery.tables.updateData` on `tech_great_expectations` (the DML insert into `dit_runs` needs the same); reading Dataflow needs `dataflow.jobs.list`, `dataflow.jobs.get`, `dataflow.messages.list` and `dataflow.metrics.get`, which come with the role that submits jobs. That `automated-testing@` has each of them is inferred, not checked: a denied call shows as a warning or a problem in the `dataflow` row.
@@ -104,7 +106,7 @@ At the end of a run with at least one run id and a Dataflow runner (not `docker`
 
 1. **Find them.** Dataflow's list call does not return labels: checked on 2026-12-11 against `projects.locations.jobs.list` with every `view`. So a filter on a label, as in `gcloud dataflow jobs list --filter=labels.dit_run_id=...`, matches nothing (also checked, with gcloud 594.0.1, on a run whose jobs carry the label). The collection lists the region's jobs created in the run's window (from 5 minutes before its start to 5 minutes after its end) whose name starts with `dit-`, reads each (`jobs.get`, which returns labels) and keeps those whose `dit_run_id` is one of the run's ids. The region is the run's `--dataflow-region`, else `DIT_DATAFLOW_REGION`, else `us-central1`.
 
-   **List order.** The REST reference of `projects.locations.jobs.list` says nothing about the order of the jobs (read 2026-12-11; it only says `pageSize` is capped by "an unspecified server-defined limit"). Observed the same day, read only, 10 pages of 100 jobs of `world-fishing-827` in `us-central1` (2026-11-23 to 2026-12-11; production's and DIT's jobs, all terminated at the time): newest first by `createTime`, with 28 inversions in 1,000 jobs, all under 0.8 s, one of them across a page boundary (page 3 began 0.35 s after page 2 ended). How running jobs are placed was not seen. So the listing does not stop at the first page older than the window: it stops only after two pages in a row whose newest job is more than an hour older than the window, at the last page, after 50 pages, or at the deadline. About 100 jobs a day were created in the project then, so a day-long run lists about three pages more than it needs.
+   **List order.** The REST reference of `projects.locations.jobs.list` says nothing about the order of the jobs (read 2026-12-11; it only says `pageSize` is capped by "an unspecified server-defined limit"). Observed the same day, read only, 10 pages of 100 jobs of `world-fishing-827` in `us-central1` (2026-11-23 to 2026-12-11; production's and DIT's jobs, all terminated at the time): newest first by `createTime`, with 28 inversions in 1,000 jobs, all under 0.8 s, one of them across a page boundary (page 3 began 0.35 s after page 2 ended). The evidence covers terminated jobs only: where running jobs fall in the order is unverified, which matters for `dit runlog enrich` on a run that is still going, and for a run's last jobs still being torn down when it ends. So the listing does not stop at the first page older than the window: it stops only after two pages in a row whose newest job is more than an hour older than the window, at the last page, after 50 pages, or at the deadline. About 100 jobs a day were created in the project then, so a day-long run lists about three pages more than it needs.
 2. **Read them.** Per job, four GETs, each optional: the job (`view=JOB_VIEW_DESCRIPTION`: state, times, labels, worker pool, SDK version, stage names), its metrics (the job-level totals: vCPU seconds, memory MB-seconds, persistent disk GB-seconds, shuffle GB; final once the job is done), its execution details (each fused stage's start and end) and its messages at error level (autoscaling events, so the worker pool's start and stop and the peak number of workers, and the error messages). Eight jobs at a time.
 
 Measured from a laptop on 2026-12-11, against the six jobs of one past run (`pipe_segment/ais.py`, 2026-12-10) in a 70-minute window: 400 jobs listed (with the stop rule above), 12 candidates read, 6 kept, 5.5 s in all, about 12 KB of row per job.
@@ -121,17 +123,23 @@ Measured from a laptop on 2026-12-11, against the six jobs of one past run (`pip
 
 ## Queries
 
-The tables are partitioned by day of `event_time`: filter on it. A run's rows are written within its duration plus a few minutes.
+The tables are partitioned by day of `event_time`: filter on it. A run's rows are written within its duration plus a few minutes. A row resent after a transient failure may appear twice (BigQuery's deduplication on insert ids lasts about a minute, best effort), so the queries take one row per `row_id`, or one `finished` row per invocation.
 
 **The last five runs of each workflow:**
 
 ```sql
+WITH finished AS (
+  SELECT *
+  FROM `world-fishing-827.tech_great_expectations.dit_run_log`
+  WHERE event = 'finished'
+    AND DATE(event_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY invocation_id ORDER BY event_time DESC) = 1
+)
 SELECT workflow, event_time, invocation_id, status, exit_code,
   ROUND(duration_s / 60, 1) AS minutes, cloud_build_id, experiment_id,
   comparisons_identical, comparisons_different, comparisons_error
-FROM `world-fishing-827.tech_great_expectations.dit_run_log`
-WHERE event = 'finished'
-  AND DATE(event_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)
+FROM finished
+WHERE TRUE
 QUALIFY ROW_NUMBER() OVER (PARTITION BY workflow ORDER BY event_time DESC) <= 5
 ORDER BY workflow, event_time DESC
 ```
@@ -144,6 +152,7 @@ SELECT event_time, workflow, invocation_id, status, exit_code, error_class, erro
 FROM `world-fishing-827.tech_great_expectations.dit_run_log`
 WHERE event = 'finished' AND status != 'succeeded'
   AND DATE(event_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)
+QUALIFY ROW_NUMBER() OVER (PARTITION BY invocation_id ORDER BY event_time DESC) = 1
 ORDER BY event_time DESC
 ```
 
@@ -159,19 +168,23 @@ WHERE s.event = 'started'
   AND DATE(s.event_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)
   AND s.event_time < TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 25 HOUR)
   AND f.invocation_id IS NULL
+QUALIFY ROW_NUMBER() OVER (PARTITION BY s.invocation_id ORDER BY s.event_time) = 1
 ORDER BY started DESC
 ```
 
 **One invocation, everything** (replace the id and the day):
 
 ```sql
-SELECT event_time, 'run' AS level, event AS what, status, duration_s, NULL AS unit
-FROM `world-fishing-827.tech_great_expectations.dit_run_log`
-WHERE invocation_id = 'abcdef123456' AND DATE(event_time) = '2026-12-11'
+(SELECT event_time, 'run' AS level, event AS what, status, duration_s,
+   CAST(NULL AS STRING) AS unit
+ FROM `world-fishing-827.tech_great_expectations.dit_run_log`
+ WHERE invocation_id = 'abcdef123456' AND DATE(event_time) = '2026-12-11'
+ QUALIFY ROW_NUMBER() OVER (PARTITION BY row_id ORDER BY event_time) = 1)
 UNION ALL
-SELECT event_time, 'unit' AS level, kind AS what, status, duration_s, unit
-FROM `world-fishing-827.tech_great_expectations.dit_run_units`
-WHERE invocation_id = 'abcdef123456' AND DATE(event_time) = '2026-12-11'
+(SELECT event_time, 'unit' AS level, kind AS what, status, duration_s, unit
+ FROM `world-fishing-827.tech_great_expectations.dit_run_units`
+ WHERE invocation_id = 'abcdef123456' AND DATE(event_time) = '2026-12-11'
+ QUALIFY ROW_NUMBER() OVER (PARTITION BY row_id ORDER BY event_time) = 1)
 ORDER BY event_time
 ```
 
@@ -186,10 +199,11 @@ SELECT u.event_time, u.workflow, u.invocation_id, u.unit, u.verdict, u.rows_a, u
 FROM `world-fishing-827.tech_great_expectations.dit_run_units` AS u
 WHERE u.kind = 'comparison' AND u.status != 'identical'
   AND DATE(u.event_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)
+QUALIFY ROW_NUMBER() OVER (PARTITION BY u.row_id ORDER BY u.event_time) = 1
 ORDER BY u.event_time DESC
 ```
 
-**Dataflow durations and resources per workflow and mode** (each job's latest row, since `enrich` may add one):
+**Dataflow durations and resources per workflow and mode** (each job's latest row: `enrich` may add one, and a resent row may appear twice):
 
 ```sql
 WITH jobs AS (
@@ -215,10 +229,15 @@ ORDER BY workflow, mode, machine_type
 **Execution time per mode or variant** (the workflow-side view, cache hits included):
 
 ```sql
+WITH executions AS (
+  SELECT workflow, unit, status, duration_s
+  FROM `world-fishing-827.tech_great_expectations.dit_run_units`
+  WHERE kind = 'execution'
+    AND DATE(event_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL 90 DAY)
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY row_id ORDER BY event_time) = 1
+)
 SELECT workflow, unit, status, COUNT(*) AS runs, ROUND(AVG(duration_s) / 60, 1) AS avg_minutes
-FROM `world-fishing-827.tech_great_expectations.dit_run_units`
-WHERE kind = 'execution'
-  AND DATE(event_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL 90 DAY)
+FROM executions
 GROUP BY workflow, unit, status
 ORDER BY workflow, unit, status
 ```
@@ -231,6 +250,7 @@ WITH runs AS (
   FROM `world-fishing-827.tech_great_expectations.dit_run_log`
   CROSS JOIN UNNEST(run_ids) AS run_id
   WHERE event = 'finished' AND DATE(event_time) = '2026-12-11'
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY invocation_id, run_id ORDER BY event_time) = 1
 )
 SELECT runs.workflow, runs.invocation_id, q.statement_type, COUNT(*) AS jobs,
   ROUND(SUM(q.total_bytes_billed) / 1e9, 2) AS gb_billed,
@@ -246,12 +266,17 @@ ORDER BY runs.workflow, runs.invocation_id, q.statement_type
 **The run cache rows of a run** (`dit_runs.run_id` is one of `run_ids`):
 
 ```sql
-SELECT r.invocation_id, c.run_id, c.cache_key, c.status, c.output_tables, c.expires_at
-FROM `world-fishing-827.tech_great_expectations.dit_run_log` AS r
-CROSS JOIN UNNEST(r.run_ids) AS run_id
-INNER JOIN `world-fishing-827.tech_great_expectations.dit_runs` AS c ON c.run_id = run_id
-WHERE r.event = 'finished' AND DATE(r.event_time) = '2026-12-11'
-  AND DATE(c.started_at) BETWEEN '2026-12-10' AND '2026-12-12'
+WITH runs AS (
+  SELECT invocation_id, run_id
+  FROM `world-fishing-827.tech_great_expectations.dit_run_log`
+  CROSS JOIN UNNEST(run_ids) AS run_id
+  WHERE event = 'finished' AND DATE(event_time) = '2026-12-11'
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY invocation_id, run_id ORDER BY event_time) = 1
+)
+SELECT runs.invocation_id, c.run_id, c.cache_key, c.status, c.output_tables, c.expires_at
+FROM runs
+INNER JOIN `world-fishing-827.tech_great_expectations.dit_runs` AS c ON c.run_id = runs.run_id
+WHERE DATE(c.started_at) BETWEEN '2026-12-10' AND '2026-12-12'
 ```
 
 ## Checking it in Cloud Build
@@ -284,4 +309,4 @@ What to check, for each build:
   ORDER BY event_time
   ```
 
-- The build log has no `RUN LOG ROWS REJECTED` and no `RUN LOG: cannot write` line (both are logged at error level when they happen, so a rejected insert cannot pass unnoticed), and no `run log:` warning. The run's duration is not noticeably longer than before (the collection's seconds are in the `dataflow` row).
+- The build log has no `RUN LOG ROW REJECTED` and no `RUN LOG: cannot write` line (both are logged at error level when they happen, so a rejected insert cannot pass unnoticed), and no `run log:` warning. The run's duration is not noticeably longer than before (the collection's seconds are in the `dataflow` row).

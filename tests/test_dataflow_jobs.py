@@ -361,9 +361,50 @@ def test_a_hung_http_call_ends_at_its_deadline(monkeypatch):
 
     monkeypatch.setattr(dj, "REQUEST_TIMEOUT_S", 0.2)
     api = dj._Api(1e9, Hung, lambda: 0.0)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(dj._RequestTimeout):
         api.get(BASE)
     release.set()
+
+
+def test_a_page_that_times_out_twice_is_reported_apart_from_the_deadline(monkeypatch):
+    def timing_out(params):
+        raise dj._RequestTimeout("no answer within 20 s")
+
+    session = FakeSession(_routes(**{BASE: timing_out}))
+    result = dj.collect(["rid01"], region="us-central1", since=T0,
+                        until=T0 + timedelta(hours=1), session_factory=lambda: session)
+    assert not result.complete
+    assert "a page request failed twice" in result.problems[0]
+    assert [p for p, _, _ in session.calls].count(BASE) == 2  # retried once
+
+
+def test_a_page_that_times_out_once_is_retried(monkeypatch):
+    first = {"done": False}
+
+    def flaky(params):
+        if not first["done"]:
+            first["done"] = True
+            raise dj._RequestTimeout("no answer within 20 s")
+        return _routes()[BASE](params)
+
+    session = FakeSession(_routes(**{BASE: flaky}))
+    result = dj.collect(["rid01"], region="us-central1", since=T0,
+                        until=T0 + timedelta(hours=1), session_factory=lambda: session)
+    assert result.complete and [j.job_id for j in result.jobs] == ["j1"]
+
+
+def test_the_deadline_is_reported_as_out_of_time():
+    now = [0.0]
+
+    def slow(params):
+        now[0] += 100.0
+        return _routes()[BASE](params)
+
+    session = FakeSession(_routes(**{BASE: slow}))
+    result = dj.collect(["rid01"], region="us-central1", since=T0,
+                        until=T0 + timedelta(hours=1), budget_s=50,
+                        session_factory=lambda: session, clock=lambda: now[0])
+    assert result.problems == ["list: out of time (budget 50 s)"]
 
 
 def test_call_with_deadline():

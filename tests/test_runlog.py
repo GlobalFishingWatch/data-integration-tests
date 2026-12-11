@@ -729,20 +729,115 @@ def test_pending_rows_are_capped():
     assert len(writer.pending["p.d.t"]) == runlog.MAX_PENDING_ROWS
 
 
-def test_rows_rejected_as_invalid_switch_the_table_off_loudly(caplog):
-    writer, _ = _writer([[{"index": 0, "errors": [{"reason": "invalid", "message": "bad"}]}]])
-    assert not writer.insert("p.d.t", [{"a": 1}], ["1"])
-    assert "p.d.t" in writer.broken
-    assert any("RUN LOG ROWS REJECTED" in r.message and r.levelname == "ERROR"
-               for r in caplog.records)
+def _invalid(index, message="bad value"):
+    return {"index": index, "errors": [{"reason": "invalid", "location": "details",
+                                        "message": message}]}
 
 
-def test_rows_rejected_for_a_backend_error_are_retried(caplog):
-    writer, _ = _writer([[{"index": 0, "errors": [{"reason": "backendError"}]}]])
-    assert not writer.insert("p.d.t", [{"a": 1}], ["1"])
+def test_a_row_rejected_as_invalid_is_dropped_loudly_and_the_table_stays_on(caplog):
+    writer, _ = _writer([[_invalid(0)]])
+    assert not writer.insert("p.d.t", [{"event": "finished"}], ["1"])
     assert "p.d.t" not in writer.broken
-    assert writer.pending["p.d.t"] == [({"a": 1}, "1")]
-    assert any("RUN LOG ROWS REJECTED" in r.message for r in caplog.records)
+    assert writer.pending.get("p.d.t") in (None, [])  # dropped, not retried
+    (record,) = [r for r in caplog.records if "RUN LOG ROW REJECTED" in r.message]
+    assert record.levelname == "ERROR"
+    assert "details: bad value" in record.message and "finished" in record.message
+    kwargs = writer._client.calls[0][2]
+    assert kwargs["skip_invalid_rows"] is True  # the request's valid rows land
+
+
+def test_a_mixed_batch_lands_its_good_rows():
+    writer, _ = _writer([[_invalid(1)]])
+    assert not writer.insert("p.d.t", [{"a": 0}, {"a": 1}, {"a": 2}], ["0", "1", "2"])
+    assert len(writer._client.calls) == 1  # one request; rows 0 and 2 landed in it
+    assert writer.pending.get("p.d.t") in (None, [])
+    assert "p.d.t" not in writer.broken
+
+
+def test_pending_rows_are_not_poisoned_by_one_bad_row():
+    writer, clock = _writer([HttpError(503), [_invalid(2)]])
+    writer.insert("p.d.t", [{"a": 0}, {"a": 1}], ["0", "1"])  # transient: kept
+    clock.now += runlog.COOL_OFF_S + 1
+    writer.insert("p.d.t", [{"a": "bad"}], ["2"])              # kept rows + one bad row
+    rows = writer._client.calls[-1][1]
+    assert rows == [{"a": 0}, {"a": 1}, {"a": "bad"}]          # sent together
+    assert writer.pending.get("p.d.t") in (None, [])           # 0 and 1 landed
+    assert "p.d.t" not in writer.broken
+    assert writer.insert("p.d.t", [{"a": 3}], ["3"])           # the table goes on
+
+
+def test_invalid_rows_in_two_requests_in_a_row_switch_the_table_off():
+    writer, _ = _writer([[_invalid(0)], [], [_invalid(0)], [_invalid(0)]])
+    writer.insert("p.d.t", [{"a": 0}], ["0"])
+    writer.insert("p.d.t", [{"a": 1}], ["1"])   # a clean request resets the count
+    writer.insert("p.d.t", [{"a": 2}], ["2"])
+    assert "p.d.t" not in writer.broken
+    writer.insert("p.d.t", [{"a": 3}], ["3"])
+    assert "p.d.t" in writer.broken
+
+
+def test_rows_failing_for_a_backend_error_are_kept_and_retried(caplog):
+    writer, clock = _writer([[{"index": 1, "errors": [{"reason": "backendError"}]}], []])
+    writer.insert("p.d.t", [{"a": 0}, {"a": 1}], ["0", "1"])
+    assert "p.d.t" not in writer.broken
+    assert writer.pending["p.d.t"] == [({"a": 1}, "1")]  # only the row that failed
+    assert any("did not take" in r.message for r in caplog.records)
+    clock.now += runlog.COOL_OFF_S + 1
+    assert writer.insert("p.d.t", [], [])
+    assert writer._client.calls[-1][1] == [{"a": 1}]
+
+
+def test_the_failed_write_budget_bounds_consecutive_trouble_only(monkeypatch):
+    writer, clock = _writer()
+    outcomes = iter([25, None, 25, None, 25, None, 25])  # failing 25 s, then a success
+
+    def insert(*a, **k):
+        seconds = next(outcomes)
+        if seconds is None:
+            return []
+        clock.now += seconds
+        raise HttpError(503)
+
+    monkeypatch.setattr(writer._client, "insert_rows_json", insert)
+    for _ in range(7):
+        writer.insert("p.d.t", [{"a": 1}], ["1"])
+        clock.now += runlog.COOL_OFF_S + 1
+    # 100 s of failures in all, but never more than 25 s in a row.
+    assert "p.d.t" not in writer.broken
+
+
+def test_inserts_are_chunked_by_rows_and_bytes():
+    writer, _ = _writer()
+    rows = [{"a": i} for i in range(runlog.WRITE_BATCH_ROWS * 2 + 5)]
+    assert writer.insert("p.d.t", rows, [str(i) for i in range(len(rows))])
+    assert [len(c[1]) for c in writer._client.calls] == [
+        runlog.WRITE_BATCH_ROWS, runlog.WRITE_BATCH_ROWS, 5]
+
+
+def test_chunk_rows_respects_the_byte_limit():
+    big = {"x": "y" * 1000}
+    chunks = runlog.chunk_rows([(big, str(i)) for i in range(10)], max_rows=100,
+                               max_bytes=3500)
+    assert [len(c) for c in chunks] == [3, 3, 3, 1]
+    alone = runlog.chunk_rows([({"x": "y" * 9000}, "1"), (big, "2")], max_rows=100,
+                              max_bytes=3500)
+    assert [len(c) for c in alone] == [1, 1]  # a larger row goes alone
+
+
+def test_a_transient_failure_mid_way_keeps_the_unsent_chunks():
+    writer, _ = _writer([[], HttpError(503)])
+    rows = [{"a": i} for i in range(runlog.WRITE_BATCH_ROWS * 3)]
+    writer.insert("p.d.t", rows, [str(i) for i in range(len(rows))])
+    assert len(writer._client.calls) == 2
+    assert len(writer.pending["p.d.t"]) == runlog.WRITE_BATCH_ROWS * 2  # chunks 2 and 3
+
+
+def test_classify_row_errors():
+    errors = [_invalid(0, "too big"), {"index": 2, "errors": [{"reason": "backendError"}]},
+              "junk", {"index": 9, "errors": [{"reason": "timeout"}]}]
+    invalid, transient = runlog.classify_row_errors(errors, 3)
+    assert invalid == {0: "details: too big"}
+    assert transient == {0, 1, 2} - {0}  # index 9 is out of range: counts against all
 
 
 def test_flush_sends_pending_rows_despite_the_cool_off():
@@ -787,6 +882,80 @@ def test_write_batches_rows(monkeypatch):
 def test_write_never_raises(monkeypatch):
     monkeypatch.setattr(runlog, "_insert_rows", lambda *a, **k: 1 / 0)
     assert runlog._write("p.d.t", [{"invocation_id": "i"}]) == 0
+
+
+def _real_writer(monkeypatch, outcomes):
+    writer, clock = _writer(outcomes)
+    monkeypatch.setattr(runlog, "_writer", writer)
+    monkeypatch.setattr(runlog, "_insert_rows", lambda t, r, i, **k: writer.insert(t, r, i, **k))
+    return writer, clock
+
+
+def test_finish_sends_unit_rows_held_after_a_transient_failure(tmp_path, run_log, monkeypatch):
+    # started lands; the execution row fails (held); finish lands finished, then
+    # must send the held execution row itself.
+    writer, _ = _real_writer(monkeypatch, [[], HttpError(503), [], []])
+    runlog.start(tmp_path / "workflows" / "x" / "wf.py", [])
+    runlog.record_execution("1_bf", run_id="r", status=runlog.UNIT_SUCCEEDED, started_at=T0)
+    assert writer.pending[runlog.RUN_UNITS_TABLE]
+    runlog.finish(result=0)
+    sent_units = [row for table, rows, _ in writer._client.calls[2:]
+                  if table == runlog.RUN_UNITS_TABLE for row in rows]
+    assert [r["kind"] for r in sent_units] == [runlog.KIND_EXECUTION]
+    assert writer.pending.get(runlog.RUN_UNITS_TABLE) in (None, [])
+
+
+def test_no_collection_while_the_unit_table_cools_off(tmp_path, run_log, monkeypatch):
+    # The execution row fails, and so does finish's retry of it: the unit table
+    # cools off, so Dataflow is not read for rows that would only pile up.
+    writer, _ = _real_writer(monkeypatch, [[], [], HttpError(503), [], HttpError(503), []])
+    runlog.start(tmp_path / "workflows" / "x" / "wf.py", [])
+    runlog.note_run_context(_ctx())
+    runlog.record_execution("1_bf", run_id="rid01", status=runlog.UNIT_SUCCEEDED,
+                            started_at=T0)
+    with patch.object(dataflow_jobs, "collect") as collect:
+        runlog.finish(result=0)
+    collect.assert_not_called()
+    events = [row.get("event") for table, rows, _ in writer._client.calls
+              if table == runlog.RUN_LOG_TABLE for row in rows]
+    assert runlog.EVENT_DATAFLOW in events
+
+
+def test_finish_sends_a_held_run_log_row_once_its_cool_off_is_over(
+        tmp_path, run_log, monkeypatch):
+    # The dataflow event row fails; writing the job rows takes past the
+    # cool-off; finish's last flush then lands the held event row.
+    writer, clock = _real_writer(monkeypatch, [])
+    calls = []
+
+    def insert(table, rows, **kwargs):
+        calls.append((table, [r.get("event") or r.get("kind") for r in rows]))
+        if table == runlog.RUN_LOG_TABLE and rows[0].get("event") == runlog.EVENT_DATAFLOW \
+                and not any(c == (table, [runlog.EVENT_DATAFLOW]) for c in calls[:-1]):
+            raise HttpError(503)
+        if table == runlog.RUN_UNITS_TABLE:
+            clock.now += runlog.COOL_OFF_S + 1
+        return []
+
+    monkeypatch.setattr(writer._client, "insert_rows_json", insert)
+    monkeypatch.setattr(dataflow_jobs, "collect",
+                        lambda run_ids, **kw: dataflow_jobs.Collection(jobs=[_job()]))
+    runlog.start(tmp_path / "workflows" / "x" / "wf.py", [])
+    runlog.note_run_context(_ctx())
+    runlog.finish(result=0)
+    dataflow_writes = [c for c in calls if c == (runlog.RUN_LOG_TABLE, [runlog.EVENT_DATAFLOW])]
+    assert len(dataflow_writes) == 2  # failed once, then sent by the last flush
+    assert writer.pending.get(runlog.RUN_LOG_TABLE) in (None, [])
+
+
+def test_every_row_carries_its_insert_id_as_row_id(monkeypatch):
+    seen = []
+    monkeypatch.setattr(runlog, "_insert_rows",
+                        lambda t, rows, ids, **k: seen.append((rows, ids)) or True)
+    runlog._write("p.d.t", [{"invocation_id": "i"}, {"invocation_id": "i"}])
+    ((rows, ids),) = seen
+    assert [r["row_id"] for r in rows] == ids
+    assert len(set(ids)) == 2
 
 
 def test_a_transient_failure_of_the_started_row_does_not_skip_the_collection(

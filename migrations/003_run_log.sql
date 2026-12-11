@@ -11,7 +11,9 @@
 -- warning, and the run log stays off for the rest of that run.
 --
 -- Two append-only tables, joined by invocation_id (one `dit run`). Rows are
--- written by streaming inserts and never updated. A few typed columns for
+-- written by streaming inserts and never updated. A row resent after a
+-- transient failure keeps its insert id (row_id), but BigQuery deduplicates on
+-- it for about a minute only, best effort: queries take one row per row_id. A few typed columns for
 -- common queries; everything else in the JSON columns `config` and `details`,
 -- so most additions need no migration. The writer passes
 -- ignore_unknown_values, so code may write a new field before its column
@@ -24,6 +26,7 @@
 
 CREATE TABLE IF NOT EXISTS `world-fishing-827.tech_great_expectations.dit_run_log` (
   invocation_id         STRING    NOT NULL OPTIONS(description = 'One `dit run`. Joins dit_run_units.'),
+  row_id                STRING    OPTIONS(description = "The row's insert id. A resent row keeps it; BigQuery dedupes on it for about a minute only, so take one row per row_id."),
   event                 STRING    NOT NULL OPTIONS(description = 'started | run_context | finished | dataflow'),
   event_time            TIMESTAMP NOT NULL,
   parent_invocation_id  STRING    OPTIONS(description = 'The dit run that started this one, if any.'),
@@ -58,6 +61,7 @@ OPTIONS (
 
 CREATE TABLE IF NOT EXISTS `world-fishing-827.tech_great_expectations.dit_run_units` (
   invocation_id     STRING    NOT NULL OPTIONS(description = 'Joins dit_run_log.'),
+  row_id            STRING    OPTIONS(description = "The row's insert id. A resent row keeps it; BigQuery dedupes on it for about a minute only, so take one row per row_id."),
   run_id            STRING    OPTIONS(description = 'The dit_run_id of the unit.'),
   event_time        TIMESTAMP NOT NULL,
   kind              STRING    NOT NULL OPTIONS(description = 'execution | comparison | dataflow_job'),

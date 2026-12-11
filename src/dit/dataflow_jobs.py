@@ -41,10 +41,13 @@ see ``docs/run-log.md`` § "Not collected".
 **List order.** The REST reference of ``projects.locations.jobs.list`` says
 nothing about the order of the jobs it returns (read 2026-12-11). Observed the
 same day, 10 pages of 100 jobs in ``world-fishing-827``/``us-central1``
-(2026-11-23 to 2026-12-11, all of them terminated): newest first by
-``createTime``, with 28 small inversions of at most 0.8 s, one of them across
-a page boundary. So the listing stops only after :data:`OLD_PAGES_TO_STOP`
-consecutive pages whose newest job is older than the window by more than
+(2026-11-23 to 2026-12-11): newest first by ``createTime``, with 28 small
+inversions of at most 0.8 s, one of them across a page boundary. Every job in
+that sample had terminated, so the evidence covers terminated jobs only: where
+running jobs fall in the order is unverified (it matters for ``dit runlog
+enrich`` on a live run, and for a run's own jobs still being torn down at its
+end). So the listing stops only after :data:`OLD_PAGES_TO_STOP` consecutive
+pages whose newest job is older than the window by more than
 :data:`STOP_MARGIN`, or at :data:`MAX_LIST_PAGES`, or at the deadline.
 
 The pure parsers (``parse_*``) take the API's JSON and are tested with
@@ -353,6 +356,10 @@ class _OutOfTime(Exception):
     """The deadline passed."""
 
 
+class _RequestTimeout(Exception):
+    """One HTTP call got no answer within its own deadline, with budget left."""
+
+
 def call_with_deadline(fn: Callable[[], Any], seconds: float, *, name: str = "dit-call") -> Any:
     """``fn()``, or :class:`TimeoutError` when it has not returned within
     ``seconds``. It runs in a daemon thread, which is abandoned at the
@@ -420,7 +427,7 @@ class _Api:
             self._local.session = None
             if self.remaining() <= 0:
                 raise _OutOfTime() from None
-            raise
+            raise _RequestTimeout(f"no answer within {limit:.0f} s") from None
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code} on {path.rsplit('/', 1)[-1]}")
         return response.json()
@@ -438,7 +445,11 @@ def _list_candidates(
     old_pages = 0
     params: dict[str, Any] = {"pageSize": LIST_PAGE_SIZE}
     for _ in range(MAX_LIST_PAGES):
-        page = api.get(f"/projects/{project}/locations/{region}/jobs", params)
+        try:
+            page = api.get(f"/projects/{project}/locations/{region}/jobs", params)
+        except _RequestTimeout:
+            # One retry of a page that got no answer; a second raises.
+            page = api.get(f"/projects/{project}/locations/{region}/jobs", params)
         jobs = page.get("jobs") or []
         listed += len(jobs)
         ids.extend(str(j.get("id")) for j in jobs if in_window(j, since, until))
@@ -526,9 +537,15 @@ def collect(
             lambda: _list_candidates(api, project, region, since, until),
             api.remaining(), name="dit-dataflow-list",
         )
+    except _RequestTimeout as exc:
+        result.complete = False
+        result.problems.append(f"list: a page request failed twice ({exc}), with "
+                               f"{max(0.0, api.remaining()):.0f} s of the budget left")
+        result.seconds = clock() - started
+        return result
     except (_OutOfTime, TimeoutError):
         result.complete = False
-        result.problems.append("list: out of time")
+        result.problems.append(f"list: out of time (budget {budget_s:.0f} s)")
         result.seconds = clock() - started
         return result
     except Exception as exc:  # best effort, by contract
