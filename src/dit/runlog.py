@@ -42,7 +42,7 @@ under the parent's invocation ("attached").
   a daemon thread), in requests within BigQuery's streaming limits. A row
   rejected as invalid is dropped and logged loudly; the others land. A
   permanent failure (no table, no permission, a bad request, or rows rejected
-  in :data:`MAX_SCHEMA_REJECTIONS` requests in a row) switches that table off
+  in :data:`MAX_SCHEMA_REJECTIONS` writes in a row) switches that table off
   for the rest of the process, with one loud message. A transient one
   (timeout, 5xx, network) keeps the rows and retries after a cool-off
   (:data:`COOL_OFF_S`), until :data:`MAX_FAILED_WRITE_S` have been spent in
@@ -141,8 +141,9 @@ GIT_TIMEOUT_S = 2.0
 #: limit leaves room for that and for the HTTP envelope.
 WRITE_BATCH_ROWS = 100
 MAX_REQUEST_BYTES = 5_000_000
-#: Requests in a row with rows rejected as invalid before a table is switched
-#: off: one bad value costs its row, a schema mismatch every row.
+#: Writes (``insert`` calls, however many requests each) in a row with rows
+#: rejected as invalid before a table is switched off: one bad value costs its
+#: row, a schema mismatch every row.
 MAX_SCHEMA_REJECTIONS = 2
 #: Largest JSON value written, in characters; larger values are cut down.
 MAX_JSON_CHARS = 256_000
@@ -509,31 +510,44 @@ def is_permanent(exc: BaseException) -> bool:
 
 
 def classify_row_errors(
-    errors: Sequence[Mapping[str, Any]], count: int,
-) -> tuple[dict[int, str], set[int]]:
+    errors: Sequence[Any], count: int,
+) -> tuple[dict[int, str], set[int], list[str]]:
     """``insertAll``'s per-row errors (``index`` into the request's rows) as
-    ``(invalid, transient)``: the rows rejected as ``invalid`` (a type, a
-    missing required field, a malformed JSON value, a row too large), each with
-    its message, and the rows that failed for another reason (``backendError``,
-    ``timeout``, ``stopped``). With ``skip_invalid_rows`` every row not named
-    landed. An error without a usable index counts against every row. Pure."""
+    ``(invalid, transient, problems)``:
+
+    * ``invalid``: rows rejected as ``invalid`` (a type, a missing required
+      field, a malformed JSON value, a row too large), each with its message:
+      dropped by the caller;
+    * ``transient``: rows that failed for another reason (``backendError``,
+      ``timeout``, ``stopped``), or whose error names no usable reason: kept
+      for the retry;
+    * ``problems``: errors that could not be read (no usable index, not a
+      mapping). They name no row, so every row of the request is treated as
+      transient: kept, neither dropped nor counted as landed. The caller warns.
+
+    With ``skip_invalid_rows`` every row not named landed. Pure."""
     invalid: dict[int, str] = {}
     transient: set[int] = set()
+    problems: list[str] = []
     for entry in errors:
-        if not isinstance(entry, Mapping):
+        index = entry.get("index") if isinstance(entry, Mapping) else None
+        if not (isinstance(index, int) and not isinstance(index, bool) and 0 <= index < count):
+            problems.append(f"an error naming no row of the request: {str(entry)[:200]}")
+            transient.update(range(count))
             continue
-        index = entry.get("index")
-        indexes = [index] if isinstance(index, int) and 0 <= index < count else range(count)
         reasons = [e for e in (entry.get("errors") or []) if isinstance(e, Mapping)]
         bad = [e for e in reasons if str(e.get("reason", "")).lower() == "invalid"]
-        for i in indexes:
-            if bad:
-                invalid[i] = "; ".join(
-                    f"{e.get('location') or '-'}: {e.get('message') or 'invalid'}" for e in bad
-                )[:500]
-            else:
-                transient.add(i)
-    return invalid, transient - set(invalid)
+        if bad:
+            invalid[index] = "; ".join(
+                f"{e.get('location') or '-'}: {e.get('message') or 'invalid'}" for e in bad
+            )[:500]
+        else:
+            transient.add(index)
+    if problems:
+        # A row named invalid by an error that can be read is still dropped;
+        # everything else of the request is kept.
+        transient -= set(invalid)
+    return invalid, transient - set(invalid), problems
 
 
 def chunk_rows(
@@ -564,8 +578,10 @@ class _Writer:
 
     * a row rejected as **invalid** is dropped and logged at error level with
       its reason; the request's other rows land. Only
-      :data:`MAX_SCHEMA_REJECTIONS` requests in a row with invalid rows switch
-      the table off (every row of that shape is then rejected);
+      :data:`MAX_SCHEMA_REJECTIONS` writes (``insert`` calls, however many
+      requests each) in a row with invalid rows switch the table off (every
+      row of that shape is then rejected). An error the writer cannot read
+      (no usable index) keeps the request's rows, with a warning;
     * a **permanent** HTTP failure (:func:`is_permanent`) switches the table
       off for the rest of the process, with one loud message;
     * a **transient** failure (of a request, or of single rows) keeps the rows
@@ -613,10 +629,16 @@ class _Writer:
         return DEFAULT_RETRY.with_deadline(seconds)
 
     def _keep(self, table: str, batch: list[tuple[Mapping[str, Any], str]]) -> None:
+        """Hold ``batch`` for the next write; beyond :data:`MAX_PENDING_ROWS`
+        the oldest rows are dropped, with a warning naming how many."""
         with self._lock:
             kept = self.pending.setdefault(table, [])
             kept.extend(batch)
-            del kept[:-MAX_PENDING_ROWS]
+            dropped = max(0, len(kept) - MAX_PENDING_ROWS)
+            del kept[:dropped]
+        if dropped:
+            logger.warning("run log: %d held row(s) for %s dropped: more than %d rows are "
+                           "waiting for a retry", dropped, table, MAX_PENDING_ROWS)
 
     def _switch_off(self, table: str, reason: str) -> None:
         with self._lock:
@@ -644,20 +666,46 @@ class _Writer:
             return False
         chunks = chunk_rows(batch, max_rows=WRITE_BATCH_ROWS, max_bytes=MAX_REQUEST_BYTES)
         all_landed = True
+        invalid_seen = False
+        went_through = False
         for n, chunk in enumerate(chunks):
-            outcome = self._send(table, chunk, deadline)
+            outcome, had_invalid = self._send(table, chunk, deadline)
+            invalid_seen = invalid_seen or had_invalid
             if outcome in ("failed", "off"):
                 if outcome == "failed":  # keep what was not sent yet
                     self._keep(table, [item for rest in chunks[n + 1:] for item in rest])
-                return False
+                all_landed = False
+                break
+            went_through = True
             all_landed = all_landed and outcome == "ok"
-        return all_landed
+        self._count_rejections(table, invalid_seen=invalid_seen, went_through=went_through)
+        return all_landed and table not in self.broken
+
+    def _count_rejections(self, table: str, *, invalid_seen: bool, went_through: bool) -> None:
+        """At most one schema rejection per :meth:`insert` call, however many
+        chunks a backlog was split into; a call whose requests went through
+        without an invalid row resets the count."""
+        if table in self.broken:
+            return
+        if invalid_seen:
+            with self._lock:
+                rejections = self.schema_rejections.get(table, 0) + 1
+                self.schema_rejections[table] = rejections
+            if rejections >= MAX_SCHEMA_REJECTIONS:
+                self._switch_off(table, f"rows rejected as invalid in {rejections} writes "
+                                        "in a row")
+        elif went_through:
+            with self._lock:
+                self.schema_rejections.pop(table, None)
 
     def _send(self, table: str, chunk: list[tuple[Mapping[str, Any], str]],
-              deadline: float) -> str:
-        """One request. ``ok`` (every row landed), ``partial`` (some rows were
-        dropped as invalid or kept as transient), ``failed`` (transient: the
-        chunk is kept) or ``off`` (the table is switched off)."""
+              deadline: float) -> tuple[str, bool]:
+        """One request: ``(outcome, had_invalid_rows)``. The outcome is ``ok``
+        (every row landed), ``partial`` (some rows were dropped as invalid or
+        kept as transient), ``failed`` (transient: the chunk is kept) or
+        ``off`` (the table is switched off). Never clears a cool-off: a table
+        is not cooling off when :meth:`insert` starts sending, so any cool-off
+        was set by an earlier chunk of this call and must stand."""
         started = self._clock()
         try:
             errors = call_with_deadline(
@@ -671,33 +719,22 @@ class _Writer:
         except Exception as exc:  # noqa: BLE001 -- best effort, by contract
             self._failed(table, chunk, f"{type(exc).__name__}: {exc}", started,
                          permanent=is_permanent(exc))
-            return "off" if table in self.broken else "failed"
+            return ("off" if table in self.broken else "failed"), False
         # The request went through: the trouble budget starts again.
         with self._lock:
             self.failed_seconds.pop(table, None)
-            self.cooling_until.pop(table, None)
         if not errors:
-            with self._lock:
-                self.schema_rejections.pop(table, None)
-            return "ok"
-        invalid, transient = classify_row_errors(errors, len(chunk))
+            return "ok", False
+        invalid, transient, problems = classify_row_errors(errors, len(chunk))
+        for problem in problems:
+            logger.warning("run log: %s answered with %s; the request's rows are kept for a "
+                           "retry", table, problem)
         for index, reason in sorted(invalid.items()):
             row = chunk[index][0]
             logger.error(
                 "RUN LOG ROW REJECTED by %s, dropped: %s (row %s: %s %s)", table, reason,
                 chunk[index][1], row.get("event") or row.get("kind"), row.get("unit") or "",
             )
-        if invalid:
-            with self._lock:
-                rejections = self.schema_rejections.get(table, 0) + 1
-                self.schema_rejections[table] = rejections
-            if rejections >= MAX_SCHEMA_REJECTIONS:
-                self._switch_off(table, f"rows rejected as invalid in {rejections} requests "
-                                        f"in a row: {next(iter(invalid.values()))}")
-                return "off"
-        else:
-            with self._lock:
-                self.schema_rejections.pop(table, None)
         if transient:
             kept = [chunk[i] for i in sorted(transient)]
             self._keep(table, kept)
@@ -705,7 +742,7 @@ class _Writer:
                 self.cooling_until[table] = self._clock() + COOL_OFF_S
             logger.warning("run log: %s did not take %d row(s) (%s); kept, retried in %.0f s",
                            table, len(kept), str(errors)[:300], COOL_OFF_S)
-        return "partial"
+        return "partial", bool(invalid)
 
     def _failed(self, table: str, batch: list[tuple[Mapping[str, Any], str]], reason: str,
                 started: float, *, permanent: bool) -> bool:

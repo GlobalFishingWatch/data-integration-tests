@@ -834,10 +834,78 @@ def test_a_transient_failure_mid_way_keeps_the_unsent_chunks():
 
 def test_classify_row_errors():
     errors = [_invalid(0, "too big"), {"index": 2, "errors": [{"reason": "backendError"}]},
-              "junk", {"index": 9, "errors": [{"reason": "timeout"}]}]
-    invalid, transient = runlog.classify_row_errors(errors, 3)
+              {"index": 1, "errors": []}]
+    invalid, transient, problems = runlog.classify_row_errors(errors, 3)
     assert invalid == {0: "details: too big"}
-    assert transient == {0, 1, 2} - {0}  # index 9 is out of range: counts against all
+    assert transient == {1, 2}  # 1: no usable reason, kept rather than dropped
+    assert problems == []
+
+
+@pytest.mark.parametrize("unreadable", [
+    {"errors": [{"reason": "invalid"}]},                 # invalid, but no index
+    {"index": 9, "errors": [{"reason": "invalid"}]},     # index out of range
+    {"index": True, "errors": [{"reason": "invalid"}]},  # not an index
+    "junk",                                              # not a mapping
+])
+def test_an_error_naming_no_row_keeps_the_whole_request(unreadable):
+    invalid, transient, problems = runlog.classify_row_errors([unreadable], 3)
+    assert invalid == {}               # nothing dropped
+    assert transient == {0, 1, 2}      # nothing counted as landed
+    assert len(problems) == 1
+
+
+def test_a_readable_invalid_row_is_still_dropped_next_to_an_unreadable_error():
+    invalid, transient, _ = runlog.classify_row_errors([_invalid(1), "junk"], 3)
+    assert invalid == {1: "details: bad value"}
+    assert transient == {0, 2}
+
+
+def test_the_writer_keeps_the_rows_of_an_error_it_cannot_read(caplog):
+    writer, _ = _writer([[{"errors": [{"reason": "invalid", "message": "?"}]}]])
+    assert not writer.insert("p.d.t", [{"a": 0}, {"a": 1}], ["0", "1"])
+    assert writer.pending["p.d.t"] == [({"a": 0}, "0"), ({"a": 1}, "1")]
+    assert "p.d.t" not in writer.broken
+    assert writer.schema_rejections.get("p.d.t") is None  # not a rejection
+    assert any("naming no row" in r.message and r.levelname == "WARNING"
+               for r in caplog.records)
+    assert not any("RUN LOG ROW REJECTED" in r.message for r in caplog.records)
+
+
+def test_a_backlog_split_into_chunks_counts_as_one_rejection():
+    # Three chunks, each with an invalid row: one logical write, one rejection.
+    n = runlog.WRITE_BATCH_ROWS
+    writer, _ = _writer([[_invalid(0)], [_invalid(0)], [_invalid(0)], [_invalid(0)]])
+    rows = [{"a": i} for i in range(n * 3)]
+    writer.insert("p.d.t", rows, [str(i) for i in range(len(rows))])
+    assert len(writer._client.calls) == 3
+    assert "p.d.t" not in writer.broken
+    assert writer.schema_rejections["p.d.t"] == 1
+    writer.insert("p.d.t", [{"a": "x"}], ["x"])  # a second write in a row
+    assert "p.d.t" in writer.broken
+
+
+def test_dropping_held_rows_beyond_the_cap_warns_with_the_count(caplog):
+    writer, _ = _writer()
+    writer._keep("p.d.t", [({"a": i}, str(i)) for i in range(runlog.MAX_PENDING_ROWS)])
+    assert not any("dropped" in r.message for r in caplog.records)
+    writer._keep("p.d.t", [({"a": "x"}, "x"), ({"a": "y"}, "y"), ({"a": "z"}, "z")])
+    (record,) = [r for r in caplog.records if "held row(s)" in r.message]
+    assert record.levelname == "WARNING"
+    assert "3 held row(s)" in record.message
+    assert len(writer.pending["p.d.t"]) == runlog.MAX_PENDING_ROWS
+    assert writer.pending["p.d.t"][-1] == ({"a": "z"}, "z")  # the newest kept
+
+
+def test_a_later_chunk_does_not_clear_a_cool_off_set_by_an_earlier_one():
+    n = runlog.WRITE_BATCH_ROWS
+    # Chunk 1: one row fails for a backend error (kept, cool-off); chunk 2 lands.
+    writer, clock = _writer([[{"index": 0, "errors": [{"reason": "backendError"}]}], []])
+    rows = [{"a": i} for i in range(n + 5)]
+    writer.insert("p.d.t", rows, [str(i) for i in range(len(rows))])
+    assert len(writer._client.calls) == 2
+    assert writer.cooling("p.d.t")
+    assert writer.cooling_until["p.d.t"] == clock.now + runlog.COOL_OFF_S
+    assert writer.pending["p.d.t"] == [({"a": 0}, "0")]
 
 
 def test_flush_sends_pending_rows_despite_the_cool_off():

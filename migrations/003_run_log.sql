@@ -97,3 +97,12 @@ CLUSTER BY kind, workflow, invocation_id
 OPTIONS (
   description = 'DIT run log, unit level: executions, comparisons and Dataflow jobs of each `dit run`. See docs/run-log.md.'
 );
+
+-- row_id came after the first version of this file. CREATE TABLE IF NOT
+-- EXISTS leaves a table from an earlier version as it is, so the column is
+-- also added here; both statements are idempotent.
+ALTER TABLE `world-fishing-827.tech_great_expectations.dit_run_log`
+  ADD COLUMN IF NOT EXISTS row_id STRING OPTIONS(description = "The row's insert id. A resent row keeps it; BigQuery dedupes on it for about a minute only, so take one row per row_id.");
+
+ALTER TABLE `world-fishing-827.tech_great_expectations.dit_run_units`
+  ADD COLUMN IF NOT EXISTS row_id STRING OPTIONS(description = "The row's insert id. A resent row keeps it; BigQuery dedupes on it for about a minute only, so take one row per row_id.");
