@@ -32,8 +32,20 @@ Sizes, gzip-compressed, of a 4-minute pipe-segment job of 2026-12-10: 35 KB,
 
 **Bounded.** :func:`collect` stops at a deadline (``budget_s``); what it did
 not reach is reported as incomplete, never waited for, and ``dit runlog
-enrich`` can collect it later. Cloud Monitoring (CPU and memory over time) is
-not read: see ``docs/run-log.md`` § "Not collected".
+enrich`` can collect it later. Every HTTP call runs in a daemon thread with a
+total deadline (``requests``' own timeout bounds each read, not the call), and
+the workers are daemon threads, so a hung call never holds the run or the
+interpreter's exit. Cloud Monitoring (CPU and memory over time) is not read:
+see ``docs/run-log.md`` § "Not collected".
+
+**List order.** The REST reference of ``projects.locations.jobs.list`` says
+nothing about the order of the jobs it returns (read 2026-12-11). Observed the
+same day, 10 pages of 100 jobs in ``world-fishing-827``/``us-central1``
+(2026-11-23 to 2026-12-11, all of them terminated): newest first by
+``createTime``, with 28 small inversions of at most 0.8 s, one of them across
+a page boundary. So the listing stops only after :data:`OLD_PAGES_TO_STOP`
+consecutive pages whose newest job is older than the window by more than
+:data:`STOP_MARGIN`, or at :data:`MAX_LIST_PAGES`, or at the deadline.
 
 The pure parsers (``parse_*``) take the API's JSON and are tested with
 synthetic payloads; only :func:`_default_session` touches the network.
@@ -41,7 +53,6 @@ synthetic payloads; only :func:`_default_session` touches the network.
 
 from __future__ import annotations
 
-import concurrent.futures
 import logging
 import re
 import threading
@@ -62,13 +73,22 @@ RUN_ID_LABEL = "dit_run_id"
 #: Jobs created this long before the run started or after it ended still count
 #: (clock skew between the submitter and Dataflow).
 WINDOW_SLACK = timedelta(minutes=5)
-#: Pages of the region's job list read at most (100 jobs a page).
+#: Pages of the region's job list read at most (100 jobs a page; the project
+#: had about 100 jobs a day in 2026-11 and 2026-12).
 MAX_LIST_PAGES = 50
 LIST_PAGE_SIZE = 100
+#: The listing stops after this many pages in a row whose newest job was
+#: created more than STOP_MARGIN before the window. The order is not
+#: documented; see the module docstring for what was observed.
+OLD_PAGES_TO_STOP = 2
+STOP_MARGIN = timedelta(hours=1)
 #: Jobs read at the same time.
 MAX_THREADS = 8
-#: Seconds one HTTP call may take, at most.
+#: Seconds one HTTP call may take, at most (a total deadline).
 REQUEST_TIMEOUT_S = 20.0
+#: Seconds the collection waits past its deadline for jobs that are handing
+#: back what they read.
+JOIN_GRACE_S = 0.5
 #: At most this many stages and error messages are kept per job.
 MAX_STAGES = 200
 MAX_ERRORS = 20
@@ -333,6 +353,30 @@ class _OutOfTime(Exception):
     """The deadline passed."""
 
 
+def call_with_deadline(fn: Callable[[], Any], seconds: float, *, name: str = "dit-call") -> Any:
+    """``fn()``, or :class:`TimeoutError` when it has not returned within
+    ``seconds``. It runs in a daemon thread, which is abandoned at the
+    deadline: neither the caller nor the interpreter's exit ever waits for it.
+    ``fn``'s own exception is re-raised. Used for network calls whose library
+    timeout bounds each read but not the whole call."""
+    result: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            result["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 -- handed to the caller
+            result["error"] = exc
+
+    thread = threading.Thread(target=target, name=name, daemon=True)
+    thread.start()
+    thread.join(max(0.0, seconds))
+    if thread.is_alive():
+        raise TimeoutError(f"no answer within {seconds:.1f} s")
+    if "error" in result:
+        raise result["error"]
+    return result.get("value")
+
+
 def _default_session() -> Any:
     """An authorised ``requests`` session on Application Default Credentials:
     the build's service account in Cloud Build, the operator's ADC on a laptop."""
@@ -365,8 +409,18 @@ class _Api:
         session = getattr(self._local, "session", None)
         if session is None:
             session = self._local.session = self._factory()
-        response = session.get(f"{API}{path}", params=dict(params or {}),
-                               timeout=min(REQUEST_TIMEOUT_S, max(1.0, remaining)))
+        limit = min(REQUEST_TIMEOUT_S, max(1.0, remaining))
+        try:
+            response = call_with_deadline(
+                lambda: session.get(f"{API}{path}", params=dict(params or {}), timeout=limit),
+                limit, name="dit-dataflow-get",
+            )
+        except TimeoutError:
+            # The abandoned call may still use the session: start a new one.
+            self._local.session = None
+            if self.remaining() <= 0:
+                raise _OutOfTime() from None
+            raise
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code} on {path.rsplit('/', 1)[-1]}")
         return response.json()
@@ -376,9 +430,12 @@ def _list_candidates(
     api: _Api, project: str, region: str, since: datetime, until: datetime,
 ) -> tuple[list[str], int]:
     """The ids of the region's jobs that :func:`in_window` keeps, and how many
-    jobs were listed. Stops at a page whose newest job is older than the window."""
+    jobs were listed. Stops after :data:`OLD_PAGES_TO_STOP` pages in a row whose
+    newest job is older than the window by more than :data:`STOP_MARGIN` (the
+    order is not documented), at the last page or at :data:`MAX_LIST_PAGES`."""
     ids: list[str] = []
     listed = 0
+    old_pages = 0
     params: dict[str, Any] = {"pageSize": LIST_PAGE_SIZE}
     for _ in range(MAX_LIST_PAGES):
         page = api.get(f"/projects/{project}/locations/{region}/jobs", params)
@@ -386,8 +443,10 @@ def _list_candidates(
         listed += len(jobs)
         ids.extend(str(j.get("id")) for j in jobs if in_window(j, since, until))
         created = [t for t in (parse_time(j.get("createTime")) for j in jobs) if t]
+        old = bool(created) and max(created) < since - WINDOW_SLACK - STOP_MARGIN
+        old_pages = old_pages + 1 if old else 0
         token = page.get("nextPageToken")
-        if not token or (created and max(created) < since - WINDOW_SLACK):
+        if not token or old_pages >= OLD_PAGES_TO_STOP:
             break
         params["pageToken"] = token
     return list(dict.fromkeys(ids)), listed
@@ -462,8 +521,12 @@ def collect(
     until = until or datetime.now(timezone.utc)
     api = _Api(started + budget_s, session_factory or _default_session, clock)
     try:
-        ids, result.listed = _list_candidates(api, project, region, since, until)
-    except _OutOfTime:
+        # In a daemon thread too: a hung list call ends at the deadline.
+        ids, result.listed = call_with_deadline(
+            lambda: _list_candidates(api, project, region, since, until),
+            api.remaining(), name="dit-dataflow-list",
+        )
+    except (_OutOfTime, TimeoutError):
         result.complete = False
         result.problems.append("list: out of time")
         result.seconds = clock() - started
@@ -474,29 +537,61 @@ def collect(
         result.seconds = clock() - started
         return result
     result.candidates = len(ids)
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_THREADS)
-    try:
-        futures = {pool.submit(_read_job, api, project, region, i, wanted): i for i in ids}
-        done, pending = concurrent.futures.wait(futures, timeout=max(0.0, api.remaining()))
-        for future in done:
-            try:
-                record = future.result()
-            except _OutOfTime:
-                result.complete = False
-                continue
-            except Exception as exc:
-                result.problems.append(f"{futures[future]}: {type(exc).__name__}: {exc}"[:300])
-                continue
-            if record is not None:
-                result.jobs.append(record)
-                if any("out of time" in p for p in record.problems):
-                    result.complete = False
-        if pending:
+    outcomes = _read_all(api, project, region, ids, wanted)
+    for job_id in ids:
+        if job_id not in outcomes:
+            continue
+        outcome = outcomes[job_id]
+        if isinstance(outcome, (_OutOfTime, TimeoutError)):
             result.complete = False
-            result.problems.append(f"{len(pending)} candidate(s) not read: out of time")
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+        elif isinstance(outcome, BaseException):
+            result.problems.append(f"{job_id}: {type(outcome).__name__}: {outcome}"[:300])
+        elif outcome is not None:
+            result.jobs.append(outcome)
+            if any("out of time" in p for p in outcome.problems):
+                result.complete = False
+    unread = len(ids) - len(outcomes)
+    if unread:
+        result.complete = False
+        result.problems.append(f"{unread} candidate(s) not read: out of time")
     result.jobs.sort(key=lambda j: (j.create_time or datetime.min.replace(tzinfo=timezone.utc),
                                     j.job_id))
     result.seconds = clock() - started
     return result
+
+
+def _read_all(
+    api: _Api, project: str, region: str, ids: Sequence[str], wanted: frozenset[str],
+) -> dict[str, Any]:
+    """:func:`_read_job` for every id, :data:`MAX_THREADS` at a time, in daemon
+    threads, until the deadline. Returns id -> record, None (another run's job)
+    or the exception; ids not reached are missing."""
+    queue = list(reversed(ids))
+    outcomes: dict[str, Any] = {}
+    lock = threading.Lock()
+
+    def worker() -> None:
+        while api.remaining() > 0:
+            with lock:
+                if not queue:
+                    return
+                job_id = queue.pop()
+            try:
+                outcome: Any = _read_job(api, project, region, job_id, wanted)
+            except BaseException as exc:  # noqa: BLE001 -- reported by collect
+                outcome = exc
+            with lock:
+                outcomes[job_id] = outcome
+
+    threads = [threading.Thread(target=worker, name=f"dit-dataflow-read-{n}", daemon=True)
+               for n in range(min(MAX_THREADS, len(ids)))]
+    for thread in threads:
+        thread.start()
+    # One end for all threads, in wall-clock time: the budget left plus a
+    # short grace for a job whose calls just ran out of time to hand back
+    # what it read.
+    end = time.monotonic() + max(0.0, api.remaining()) + JOIN_GRACE_S
+    for thread in threads:
+        thread.join(max(0.0, end - time.monotonic()))
+    with lock:
+        return dict(outcomes)

@@ -73,7 +73,7 @@ def run_log(monkeypatch) -> list[tuple[str, dict]]:
 
     rows: list[tuple[str, dict]] = []
 
-    def fake_insert(table, batch, row_ids):
+    def fake_insert(table, batch, row_ids, **_):
         rows.extend((table, dict(row)) for row in batch)
         return True
 

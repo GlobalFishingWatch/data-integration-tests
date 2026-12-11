@@ -52,9 +52,9 @@
 # The run log (docs/run-log.md): every `dit run` writes rows to
 # tech_great_expectations.dit_run_log and dit_run_units. Set to switch it off.
 # The Dataflow job collection at the end of a run takes at most this many
-# seconds (default 120; 0 skips it).
+# seconds (default 30 on a laptop, 120 in Cloud Build; 0 skips it).
 # export DIT_NO_RUN_LOG="1"
-# export DIT_RUN_LOG_DATAFLOW_SECONDS="120"
+# export DIT_RUN_LOG_DATAFLOW_SECONDS="30"
 
 # (pipe-gaps workflow only) Pre-existing BQ dataset used as Beam's temp
 # dataset for ReadFromBigQuery (avoids needing bigquery.datasets.create).

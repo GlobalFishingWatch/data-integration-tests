@@ -201,9 +201,16 @@ def _routes(**overrides):
     old = T0 - timedelta(days=2)
 
     def listing(params):
-        if params.get("pageToken") == "p2":
+        token = params.get("pageToken")
+        if token == "p2":
             return {"jobs": [{"id": "old", "name": "dit-old", "createTime": iso(old)}],
                     "nextPageToken": "p3"}
+        if token == "p3":
+            return {"jobs": [{"id": "older", "name": "dit-older",
+                              "createTime": iso(old - timedelta(days=1))}],
+                    "nextPageToken": "p4"}
+        if token == "p4":
+            raise AssertionError("read past two old pages")
         return {"jobs": [
             {"id": "j1", "name": "dit-a", "createTime": iso(T0 + timedelta(minutes=1))},
             {"id": "j2", "name": "dit-b", "createTime": iso(T0 + timedelta(minutes=2))},
@@ -228,8 +235,8 @@ def test_collect_finds_the_runs_jobs_by_label(monkeypatch):
                         until=T0 + timedelta(hours=1), session_factory=lambda: session)
 
     assert result.complete
-    assert result.listed == 4
-    assert result.candidates == 2  # j1, j2; prod has no dit- name; old is too old
+    assert result.listed == 5
+    assert result.candidates == 2  # j1, j2; prod has no dit- name; old ones too old
     (job,) = result.jobs
     assert job.job_id == "j1"
     assert job.metrics["TotalVcpuTime"] == 1165.0
@@ -238,7 +245,7 @@ def test_collect_finds_the_runs_jobs_by_label(monkeypatch):
     assert job.problems == []
     paths = [p for p, _, _ in session.calls]
     assert f"{BASE}/j2/metrics" not in paths  # another run's job: read once, then dropped
-    assert paths.count(BASE) == 2  # stopped at the page older than the window
+    assert paths.count(BASE) == 3  # stopped after two pages older than the window
     (describe,) = [c for c in session.calls if c[0] == f"{BASE}/j1"]
     assert describe[1] == {"view": "JOB_VIEW_DESCRIPTION"}
     assert all(timeout <= dj.REQUEST_TIMEOUT_S for _, _, timeout in session.calls)
@@ -320,6 +327,55 @@ def test_running_out_of_time_mid_job_keeps_what_was_read():
     assert job.metrics["TotalVcpuTime"] == 1165.0
     assert "executionDetails: out of time" in job.problems
     assert not result.complete
+
+
+def test_one_old_page_between_newer_ones_does_not_stop_the_listing():
+    # The list order is not documented: a page entirely older than the window
+    # followed by one with a job inside it must not end the search.
+    old = T0 - timedelta(days=2)
+    pages = {
+        None: ({"id": "a", "name": "dit-a", "createTime": iso(T0)}, "p2"),
+        "p2": ({"id": "o", "name": "dit-o", "createTime": iso(old)}, "p3"),
+        "p3": ({"id": "late", "name": "dit-late", "createTime": iso(T0 + timedelta(minutes=9))},
+               None),
+    }
+    session = FakeSession({BASE: lambda p: {"jobs": [pages[p.get("pageToken")][0]],
+                                            **({"nextPageToken": pages[p.get("pageToken")][1]}
+                                               if pages[p.get("pageToken")][1] else {})}})
+    api = dj._Api(1e9, lambda: session, lambda: 0.0)
+    ids, listed = dj._list_candidates(api, "world-fishing-827", "us-central1", T0,
+                                      T0 + timedelta(hours=1))
+    assert ids == ["a", "late"]
+    assert listed == 3
+
+
+def test_a_hung_http_call_ends_at_its_deadline(monkeypatch):
+    import threading
+
+    release = threading.Event()
+
+    class Hung:
+        def get(self, url, params=None, timeout=None):
+            release.wait(10)
+            return Response(200, {})
+
+    monkeypatch.setattr(dj, "REQUEST_TIMEOUT_S", 0.2)
+    api = dj._Api(1e9, Hung, lambda: 0.0)
+    with pytest.raises(TimeoutError):
+        api.get(BASE)
+    release.set()
+
+
+def test_call_with_deadline():
+    assert dj.call_with_deadline(lambda: 7, 1.0) == 7
+    with pytest.raises(ValueError, match="x"):
+        dj.call_with_deadline(lambda: (_ for _ in ()).throw(ValueError("x")), 1.0)
+    import threading
+
+    gate = threading.Event()
+    with pytest.raises(TimeoutError):
+        dj.call_with_deadline(lambda: gate.wait(10), 0.1)
+    gate.set()
 
 
 def test_collection_summary_is_json_friendly():

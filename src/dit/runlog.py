@@ -38,22 +38,30 @@ under the parent's invocation ("attached").
   job, lands in about a second, and the 90-minute streaming buffer does not
   matter for rows that are never updated. ``ignore_unknown_values`` lets code
   write a field before the migration adds its column.
-* Each write has a timeout (:data:`WRITE_TIMEOUT_S`, retries up to
-  :data:`WRITE_RETRY_S`); after the first failed write to a table (missing
-  table, permission, network), that table is left alone for the rest of the
-  process, with one warning. So a broken log costs a run one timeout, once.
+* Each write has a total deadline (:data:`WRITE_DEADLINE_S`; the call runs in
+  a daemon thread). A permanent failure (no table, no permission, a bad
+  request, rows rejected as invalid) switches that table off for the rest of
+  the process, with one loud message. A transient one (timeout, 5xx,
+  network) keeps the rows and retries after a cool-off (:data:`COOL_OFF_S`),
+  until :data:`MAX_FAILED_WRITE_S` have been spent in failed writes. So a
+  broken log costs a run at most about a minute per table, and a blip loses
+  nothing.
 * The Dataflow collection at the end has a deadline
-  (:data:`DATAFLOW_BUDGET_ENV`, default :data:`DEFAULT_DATAFLOW_BUDGET_S`); on
-  SIGTERM it is skipped, as cancelling the jobs comes first.
+  (:data:`DATAFLOW_BUDGET_ENV`; 120 s in Cloud Build, 30 s elsewhere); it is
+  skipped on SIGTERM, as cancelling the jobs comes first.
+* While a stop is requested (SIGTERM, a failed variant), unit rows are kept
+  and written by :func:`finish` after the ``finished`` row.
 * It is off when no ``dit run`` started it (tests, a workflow called
   directly), and with ``DIT_NO_RUN_LOG`` set.
 
 **Never recorded**: credentials. The environment is an allowlist (``DIT_*``,
 ``BUILD_ID``), any key that looks like a secret is redacted,
 in the environment, argv (also the build's ``DIT_BUILD_ARGS``) and the parsed
-arguments, the home directory is written as ``~``, and email addresses other
-than service accounts' as ``<email>`` (Google API errors name the caller). No
-user name or host name.
+arguments, URLs lose their user information, the home directory is written as
+``~``, and email addresses other than service accounts' as ``<email>`` (Google
+API errors name the caller). No host name or account. Values that are work
+artifacts (dataset names, branch names, experiment ids) are recorded as given,
+even when they hold a person's name.
 """
 
 from __future__ import annotations
@@ -75,6 +83,9 @@ from datetime import date, datetime, timezone
 from pathlib import Path, PurePath
 from typing import Any
 
+from dit import runstate
+from dit.dataflow_jobs import call_with_deadline
+
 logger = logging.getLogger(__name__)
 
 PROJECT = "world-fishing-827"
@@ -90,16 +101,36 @@ INVOCATION_ENV = "DIT_INVOCATION_ID"
 #: parent's Dataflow collection finds its children's jobs too.
 RUN_IDS_FILE_ENV = "DIT_RUN_LOG_RUN_IDS_FILE"
 #: Seconds the Dataflow collection at the end of a run may take (0: skip it).
+#: Default: DEFAULT_DATAFLOW_BUDGET_S in Cloud Build, LOCAL_DATAFLOW_BUDGET_S on
+#: a laptop (BUILD_ID unset), where waiting at the end of a run is felt more.
 DATAFLOW_BUDGET_ENV = "DIT_RUN_LOG_DATAFLOW_SECONDS"
 DEFAULT_DATAFLOW_BUDGET_S = 120.0
+LOCAL_DATAFLOW_BUDGET_S = 30.0
 DEFAULT_DATAFLOW_REGION = "us-central1"
 #: ``--runner`` values with which a run submits no Dataflow job (DirectRunner
 #: in a container or in-process), so no job is looked for.
 LOCAL_RUNNERS = ("docker", "DirectRunner")
 
-#: Seconds one insert call may wait on the network, and all its retries.
+#: Seconds one insert may take in all: a total deadline (the call runs in a
+#: daemon thread, abandoned at the deadline), and the read timeout and retry
+#: deadline handed to the client.
+WRITE_DEADLINE_S = 15.0
 WRITE_TIMEOUT_S = 10.0
-WRITE_RETRY_S = 15.0
+#: The ``started`` row is written before the workflow loads: a tighter deadline.
+STARTED_DEADLINE_S = 5.0
+#: After a transient failure, writes to that table wait this long; the rows of
+#: the failed write and of the writes in between are kept and sent with the
+#: next write (at most MAX_PENDING_ROWS per table).
+COOL_OFF_S = 60.0
+MAX_PENDING_ROWS = 500
+#: Seconds a table may spend in failed writes in all before it is switched off
+#: for the rest of the process.
+MAX_FAILED_WRITE_S = 60.0
+#: HTTP codes after which a table is switched off at once: the request itself
+#: is wrong (bad request, no credentials, no permission, no table).
+PERMANENT_CODES = frozenset({400, 401, 403, 404})
+#: Seconds each git call at the start may take.
+GIT_TIMEOUT_S = 2.0
 #: Rows per insert call (the API takes up to 10 MB a request).
 WRITE_BATCH_ROWS = 100
 #: Largest JSON value written, in characters; larger values are cut down.
@@ -140,15 +171,19 @@ _INTERRUPT_EXIT_CODE = 130
 
 #: Environment keys kept besides ``DIT_*``.
 ENV_KEYS = ("BUILD_ID",)
-#: A key (env var, flag, attribute) whose value is never recorded. ``auth``
-#: and ``authorization`` only as words of their own (``auth``,
-#: ``--auth-header``, ``authorization``), so names such as
-#: ``public_authorizations`` are kept.
+#: A key (env var, flag, attribute) whose value is never recorded. ``auth``,
+#: ``authorization`` and ``key`` only as words of their own (``auth``,
+#: ``--auth-header``, ``key``, ``ssh_key``, ``private_key``), so names such as
+#: ``public_authorizations``, ``cache_key`` and ``compare_keys`` are kept.
 SECRET_RE = re.compile(
-    r"token|secret|passw|credential|private|api_?key|access_?key|account_?key|key_?file"
-    r"|oauth|(?:^|[_-])auth(?:orization)?(?:[_-]|$)",
+    r"token|secret|passw|credential|private|ssh|oauth"
+    r"|api[_-]?key|access[_-]?key|account[_-]?key|key[_-]?file"
+    r"|(?:^|[_-])auth(?:orization)?(?:[_-]|$)|^-*key$",
     re.IGNORECASE,
 )
+#: A URL's user information (``https://user:token@host``), dropped from every
+#: recorded value.
+_URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]*://)[^/@\s]+@", re.IGNORECASE)
 REDACTED = "<redacted>"
 #: The environment variable holding the build's ``_ARGS``: its value is argv,
 #: so it is redacted as argv is.
@@ -198,13 +233,16 @@ def _home() -> str:
 
 
 def scrub(text: str, home: str | None = None) -> str:
-    """``text`` with the home directory written as ``~``, personal email
-    addresses as ``<email>`` (:data:`_EMAIL_RE`), and cut to
-    :data:`MAX_STRING_CHARS`."""
+    """``text`` with the home directory written as ``~``, any URL's user
+    information dropped (``https://user:token@host`` -> ``https://host``),
+    personal email addresses as ``<email>`` (:data:`_EMAIL_RE`), and cut to
+    :data:`MAX_STRING_CHARS`. Every recorded string goes through it: argv,
+    the parsed arguments, the environment, errors."""
     home = _home() if home is None else home
     if home and home != "/" and home in text:
         text = text.replace(home, "~")
     if "@" in text:
+        text = _URL_USERINFO_RE.sub(r"\1", text)
         text = _EMAIL_RE.sub(_email, text)
     if len(text) > MAX_STRING_CHARS:
         text = text[:MAX_STRING_CHARS] + f"...[{len(text) - MAX_STRING_CHARS} chars cut]"
@@ -385,7 +423,7 @@ def run_status(exit_code: int, error: BaseException | None, stop_reason: str | N
 def _git(repo: str | os.PathLike[str], *args: str) -> str | None:
     try:
         out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                             text=True, timeout=5, check=False)
+                             text=True, timeout=GIT_TIMEOUT_S, check=False)
     except Exception:  # noqa: BLE001
         return None
     return out.stdout.strip() or None if out.returncode == 0 else None
@@ -448,14 +486,54 @@ def environment_details(environ: Mapping[str, str] | None = None) -> dict[str, A
 # The writer: the only part that touches BigQuery
 # --------------------------------------------------------------------------
 
-class _Writer:
-    """Streaming inserts with a timeout and a per-table circuit breaker."""
+def is_permanent(exc: BaseException) -> bool:
+    """True for an error that will not go away by waiting: HTTP 400, 401, 403
+    or 404 (``google.api_core`` exceptions carry the status as ``code``), or no
+    credentials at all. Anything else (timeouts, 5xx, 429, connection errors)
+    is transient. Pure."""
+    code = getattr(exc, "code", None)
+    if isinstance(code, int) and code in PERMANENT_CODES:
+        return True
+    return type(exc).__name__ == "DefaultCredentialsError"
 
-    def __init__(self) -> None:
+
+def rejected_for_schema(errors: Sequence[Mapping[str, Any]]) -> bool:
+    """True when ``insertAll`` rejected rows as ``invalid`` (a type, a missing
+    required field, a malformed JSON value): every later row of the same shape
+    would be rejected too. Rows reported only as ``stopped`` (not inserted
+    because another row was invalid), ``backendError`` or ``timeout`` are not.
+    Pure."""
+    return any(
+        isinstance(e, Mapping) and str(e.get("reason", "")).lower() == "invalid"
+        for row in errors if isinstance(row, Mapping) for e in (row.get("errors") or [])
+    )
+
+
+class _Writer:
+    """Streaming inserts with a total deadline per call and, per table:
+
+    * a **permanent** failure (:func:`is_permanent`, or rows rejected as
+      invalid) switches the table off for the rest of the process, with one
+      loud message;
+    * a **transient** failure keeps the rows (at most :data:`MAX_PENDING_ROWS`)
+      and lets the table cool off for :data:`COOL_OFF_S`; writes in between
+      only add their rows to the pending ones, and the next write after the
+      cool-off sends them all (insert ids are kept, so a write that did land
+      despite a timeout is deduplicated, best effort). After
+      :data:`MAX_FAILED_WRITE_S` spent in failed writes the table is switched
+      off too.
+    """
+
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
+        import time
+
         self._client: Any = None
         self._lock = threading.Lock()
+        self._clock = clock or time.monotonic
         self.broken: dict[str, str] = {}
-        self._row_warnings = 0
+        self.cooling_until: dict[str, float] = {}
+        self.failed_seconds: dict[str, float] = {}
+        self.pending: dict[str, list[tuple[Mapping[str, Any], str]]] = {}
 
     def _get_client(self) -> Any:
         with self._lock:
@@ -466,55 +544,113 @@ class _Writer:
             return self._client
 
     @staticmethod
-    def _retry() -> Any:
+    def _retry(seconds: float) -> Any:
         from google.cloud.bigquery.retry import DEFAULT_RETRY
 
         if hasattr(DEFAULT_RETRY, "with_timeout"):
-            return DEFAULT_RETRY.with_timeout(WRITE_RETRY_S)
-        return DEFAULT_RETRY.with_deadline(WRITE_RETRY_S)
+            return DEFAULT_RETRY.with_timeout(seconds)
+        return DEFAULT_RETRY.with_deadline(seconds)
+
+    def _keep(self, table: str, batch: list[tuple[Mapping[str, Any], str]]) -> None:
+        with self._lock:
+            kept = self.pending.setdefault(table, [])
+            kept.extend(batch)
+            del kept[:-MAX_PENDING_ROWS]
+
+    def _switch_off(self, table: str, reason: str) -> None:
+        with self._lock:
+            first = table not in self.broken
+            self.broken[table] = reason[:500]
+            self.pending.pop(table, None)
+        if first:
+            logger.error(
+                "RUN LOG: cannot write to %s (%s); the run goes on, and nothing more is "
+                "written to that table in this process", table, reason[:500],
+            )
 
     def insert(self, table: str, rows: Sequence[Mapping[str, Any]],
-               row_ids: Sequence[str]) -> bool:
-        if table in self.broken or not rows:
+               row_ids: Sequence[str], *, deadline: float = WRITE_DEADLINE_S) -> bool:
+        """Send ``rows`` (and the table's pending rows). True when they landed."""
+        if table in self.broken:
+            return False
+        with self._lock:
+            batch = self.pending.pop(table, []) + list(zip(rows, row_ids, strict=True))
+        if not batch:
+            return False
+        started = self._clock()
+        if self.cooling_until.get(table, 0.0) > started:
+            self._keep(table, batch)
             return False
         try:
-            errors = self._get_client().insert_rows_json(
-                table, list(rows), row_ids=list(row_ids), ignore_unknown_values=True,
-                timeout=WRITE_TIMEOUT_S, retry=self._retry(),
+            errors = call_with_deadline(
+                lambda: self._get_client().insert_rows_json(
+                    table, [row for row, _ in batch], row_ids=[i for _, i in batch],
+                    ignore_unknown_values=True, timeout=min(WRITE_TIMEOUT_S, deadline),
+                    retry=self._retry(deadline),
+                ),
+                deadline, name="dit-runlog-write",
             )
         except Exception as exc:  # noqa: BLE001 -- best effort, by contract
-            self.broken[table] = f"{type(exc).__name__}: {exc}"[:500]
-            logger.warning(
-                "run log: could not write to %s (%s); the run goes on, and nothing more "
-                "is written to that table in this process", table, self.broken[table],
-            )
-            return False
+            return self._failed(table, batch, f"{type(exc).__name__}: {exc}", started,
+                                permanent=is_permanent(exc))
         if errors:
-            self._row_warnings += 1
-            if self._row_warnings <= 3:
-                logger.warning("run log: %s rejected %d row(s): %s", table, len(errors),
-                               str(errors)[:500])
-            return False
+            permanent = rejected_for_schema(errors)
+            logger.error("RUN LOG ROWS REJECTED by %s (%d of %d): %s", table, len(errors),
+                         len(batch), str(errors)[:1000])
+            return self._failed(table, batch, f"rejected rows: {str(errors)[:300]}", started,
+                                permanent=permanent)
+        with self._lock:
+            self.cooling_until.pop(table, None)
         return True
+
+    def _failed(self, table: str, batch: list[tuple[Mapping[str, Any], str]], reason: str,
+                started: float, *, permanent: bool) -> bool:
+        now = self._clock()
+        with self._lock:
+            spent = self.failed_seconds.get(table, 0.0) + max(0.0, now - started)
+            self.failed_seconds[table] = spent
+        if permanent:
+            self._switch_off(table, reason)
+        elif spent > MAX_FAILED_WRITE_S:
+            self._switch_off(table, f"{reason}; {spent:.0f} s spent in failed writes")
+        else:
+            self._keep(table, batch)
+            with self._lock:
+                self.cooling_until[table] = now + COOL_OFF_S
+            logger.warning(
+                "run log: write to %s failed (%s); %d row(s) kept, retried in %.0f s",
+                table, reason[:300], len(batch), COOL_OFF_S,
+            )
+        return False
+
+    def flush(self, table: str, *, deadline: float = WRITE_DEADLINE_S) -> bool:
+        """Send a table's pending rows now, cool-off or not (the end of a run)."""
+        with self._lock:
+            if not self.pending.get(table) or table in self.broken:
+                return False
+            self.cooling_until.pop(table, None)
+        return self.insert(table, [], [], deadline=deadline)
 
 
 _writer = _Writer()
 
 
-def _insert_rows(table: str, rows: Sequence[Mapping[str, Any]], row_ids: Sequence[str]) -> bool:
+def _insert_rows(table: str, rows: Sequence[Mapping[str, Any]], row_ids: Sequence[str], *,
+                 deadline: float = WRITE_DEADLINE_S) -> bool:
     """Write ``rows`` to ``table``. The single entry point to BigQuery; the
     tests replace it (``tests/conftest.py``)."""
-    return _writer.insert(table, rows, row_ids)
+    return _writer.insert(table, rows, row_ids, deadline=deadline)
 
 
-def _write(table: str, rows: Sequence[Mapping[str, Any]]) -> int:
-    """Write ``rows`` in batches; returns how many were accepted. Never raises."""
+def _write(table: str, rows: Sequence[Mapping[str, Any]], *,
+           deadline: float = WRITE_DEADLINE_S) -> int:
+    """Write ``rows`` in batches; returns how many landed now. Never raises."""
     written = 0
     try:
         for start in range(0, len(rows), WRITE_BATCH_ROWS):
             batch = rows[start:start + WRITE_BATCH_ROWS]
             ids = [f"{r.get('invocation_id')}-{uuid.uuid4().hex[:12]}" for r in batch]
-            if _insert_rows(table, batch, ids):
+            if _insert_rows(table, batch, ids, deadline=deadline):
                 written += len(batch)
     except Exception as exc:  # noqa: BLE001
         logger.warning("run log: write to %s failed (%s: %s)", table, type(exc).__name__, exc)
@@ -542,6 +678,9 @@ class _Session:
     counts: dict[str, int] = dataclasses.field(default_factory=dict)
     run_ids_file: str | None = None
     owns_run_ids_file: bool = False
+    #: Unit rows recorded while a stop is requested (SIGTERM, a failed
+    #: variant): written by finish after the finished row.
+    deferred: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
 
 _session: _Session | None = None
@@ -584,7 +723,9 @@ def _reset() -> None:
     """Forget the invocation (test isolation)."""
     global _session
     _session = None
-    _writer.broken.clear()
+    for state in (_writer.broken, _writer.cooling_until, _writer.failed_seconds,
+                  _writer.pending):
+        state.clear()
 
 
 def _count(key: str) -> None:
@@ -628,7 +769,11 @@ def started_row(session: _Session, argv: Sequence[str],
 def start(workflow_path: str | os.PathLike[str], argv: Sequence[str]) -> str | None:
     """Begin logging this ``dit run``: mint the invocation id, export it for
     child processes, write the ``started`` row. Returns the id, or None when
-    the log is off (``DIT_NO_RUN_LOG``, or ``-h``/``--help`` in argv)."""
+    the log is off (``DIT_NO_RUN_LOG``, or ``-h``/``--help`` in argv).
+
+    Bounded before the workflow starts: the environment facts (git, package
+    versions) get :data:`STARTED_DEADLINE_S` in all, and so does the insert;
+    a row that does not land is kept and sent with the next write."""
     global _session
     try:
         if disabled() or any(a in ("-h", "--help") for a in argv):
@@ -651,8 +796,15 @@ def start(workflow_path: str | os.PathLike[str], argv: Sequence[str]) -> str | N
         with _lock:
             _session = session
         logger.info("run log: invocation %s", session.invocation_id)
-        _write(RUN_LOG_TABLE,
-               [started_row(session, argv, os.environ, environment_details(os.environ))])
+        environ = dict(os.environ)
+        try:
+            details = call_with_deadline(lambda: environment_details(environ),
+                                         STARTED_DEADLINE_S, name="dit-runlog-env")
+        except Exception as exc:  # noqa: BLE001 -- the row goes out without them
+            details = {"env": redact_env(environ),
+                       "problem": f"environment details: {type(exc).__name__}: {exc}"[:300]}
+        _write(RUN_LOG_TABLE, [started_row(session, argv, environ, details)],
+               deadline=STARTED_DEADLINE_S)
         return session.invocation_id
     except Exception as exc:  # noqa: BLE001 -- best effort, by contract
         logger.warning("run log: could not start (%s: %s)", type(exc).__name__, exc)
@@ -806,11 +958,15 @@ def finished_row(
 
 
 def dataflow_budget(environ: Mapping[str, str] | None = None) -> float:
+    """Seconds for the Dataflow collection: :data:`DATAFLOW_BUDGET_ENV` when
+    set, else :data:`DEFAULT_DATAFLOW_BUDGET_S` in Cloud Build (``BUILD_ID``
+    set) and :data:`LOCAL_DATAFLOW_BUDGET_S` elsewhere. Pure."""
     environ = os.environ if environ is None else environ
+    default = DEFAULT_DATAFLOW_BUDGET_S if environ.get("BUILD_ID") else LOCAL_DATAFLOW_BUDGET_S
     try:
-        return max(0.0, float(environ.get(DATAFLOW_BUDGET_ENV, DEFAULT_DATAFLOW_BUDGET_S)))
+        return max(0.0, float(environ.get(DATAFLOW_BUDGET_ENV, default)))
     except ValueError:
-        return DEFAULT_DATAFLOW_BUDGET_S
+        return default
 
 
 def dataflow_region(parsed: Any, environ: Mapping[str, str] | None = None) -> str:
@@ -822,16 +978,15 @@ def dataflow_region(parsed: Any, environ: Mapping[str, str] | None = None) -> st
 
 
 def finish(*, result: Any = None, error: BaseException | None = None) -> None:
-    """End the invocation: write the ``finished`` row, then collect the run's
-    Dataflow jobs (bounded; skipped on SIGTERM) and write their rows. Never
-    raises an ``Exception``; leaves ``SystemExit`` and ``KeyboardInterrupt``
-    from a second signal alone."""
+    """End the invocation: write the ``finished`` row first, then the unit rows
+    deferred during a stop, then collect the run's Dataflow jobs (bounded;
+    skipped on SIGTERM) and write their rows, then send any rows still pending
+    after a transient failure. Never raises an ``Exception``; leaves
+    ``SystemExit`` and ``KeyboardInterrupt`` from a second signal alone."""
     session = _session
     if session is None or session.attached:
         return
     try:
-        from dit import runstate
-
         stop_reason = runstate.stop_requested()
         exit_code = exit_code_of(error, result)
         status = run_status(exit_code, error, stop_reason)
@@ -841,15 +996,27 @@ def finish(*, result: Any = None, error: BaseException | None = None) -> None:
             session, exit_code=exit_code, status=status, error=error,
             stop_reason=stop_reason, run_ids=run_ids, finished_at=finished_at,
         )]
+        with _lock:
+            deferred, session.deferred = list(session.deferred), []
         if status == STATUS_CANCELLED:
-            # One write only: the grace period after SIGTERM is short, and
-            # cancelling the jobs (the handler, already done) comes first.
+            # The grace period after SIGTERM is short, and cancelling the jobs
+            # (the handler, already done) comes first: the finished row goes in
+            # the first write, the deferred unit rows in the second, nothing else.
             if run_ids:
                 reason = "skipped: cancelled (run `dit runlog enrich` later)"
                 rows.append(_dataflow_event_row(session, run_ids, None, reason))
+            _writer.cooling_until.pop(RUN_LOG_TABLE, None)
             _write(RUN_LOG_TABLE, rows)
+            if deferred:
+                _writer.cooling_until.pop(RUN_UNITS_TABLE, None)
+                _write(RUN_UNITS_TABLE, deferred)
             return
+        # The end of the run: try now, whatever a cool-off says.
+        _writer.cooling_until.pop(RUN_LOG_TABLE, None)
         _write(RUN_LOG_TABLE, rows)
+        if deferred:
+            _writer.cooling_until.pop(RUN_UNITS_TABLE, None)
+            _write(RUN_UNITS_TABLE, deferred)
         if session.parsed is None:
             logger.info("run log: the workflow's parsed arguments were not captured (its "
                         "main does not call a module-level parse_args); config is empty")
@@ -857,6 +1024,8 @@ def finish(*, result: Any = None, error: BaseException | None = None) -> None:
             collect_and_record(session, run_ids, since=session.started_at, until=finished_at,
                                region=dataflow_region(session.parsed),
                                budget_s=dataflow_budget(), collected_by="dit run")
+        for table in (RUN_LOG_TABLE, RUN_UNITS_TABLE):
+            _writer.flush(table)
     except Exception as exc:  # noqa: BLE001 -- best effort, by contract
         logger.warning("run log: could not finish (%s: %s)", type(exc).__name__, exc)
     finally:
@@ -1006,13 +1175,26 @@ def record_execution(
         return
     try:
         _count(f"{KIND_EXECUTION}:{status}")
-        _write(RUN_UNITS_TABLE, [execution_row(
+        _write_unit(session, execution_row(
             session, unit, run_id=run_id, status=status, started_at=started_at,
             finished_at=finished_at or _now(), output_tables=output_tables, error=error,
             details=details,
-        )])
+        ))
     except Exception as exc:  # noqa: BLE001
         logger.warning("run log: could not record execution %s (%s)", unit, exc)
+
+
+def _write_unit(session: _Session, row: dict[str, Any]) -> None:
+    """Write one unit row, or, while a stop is requested (SIGTERM, a failed
+    variant), keep it for :func:`finish`, which writes the ``finished`` row
+    first: after SIGTERM the grace period is short, and the blocks unwinding
+    through ``outputs_expire`` would otherwise spend it on unit rows. A child
+    process (attached) has no finish of its own, so it writes at once."""
+    if runstate.stop_requested() and not session.attached:
+        with _lock:
+            session.deferred.append(row)
+        return
+    _write(RUN_UNITS_TABLE, [row])
 
 
 #: table-check summary fields kept in a comparison row's details (v0.3.1);
@@ -1074,13 +1256,11 @@ def record_comparison(
     if session is None:
         return
     try:
-        from dit import runstate
-
         row = comparison_row(session, table_a, table_b, rc=rc, summary=summary,
                              started_at=started_at, finished_at=finished_at or _now(),
                              run_id=runstate.get_active_run_id(), details=details)
         _count(f"{KIND_COMPARISON}:{row['status']}")
-        _write(RUN_UNITS_TABLE, [row])
+        _write_unit(session, row)
     except Exception as exc:  # noqa: BLE001
         logger.warning("run log: could not record comparison (%s)", exc)
 

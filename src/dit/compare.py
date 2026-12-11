@@ -132,7 +132,17 @@ def compare_tables(
             cmd += ["--tolerance=0", "--rel-tolerance=0"]
 
         logger.info("running: %s", " ".join(cmd))
-        result = subprocess.run(cmd, check=False)
+        try:
+            result = subprocess.run(cmd, check=False)
+        except Exception as exc:
+            # table-check could not even start (not installed, ...): log a
+            # comparison row with the error, then raise as before.
+            runlog.record_comparison(
+                target_a, target_b, rc=1, summary=None, started_at=started_at,
+                details={**options, "error_class": type(exc).__name__,
+                         "error_message": str(exc)[:2000]},
+            )
+            raise
 
         if not json_path.exists() or json_path.stat().st_size == 0:
             # Subprocess didn't produce a summary -- treat as failure.

@@ -184,11 +184,28 @@ def test_the_builds_args_are_redacted_as_argv():
 
 @pytest.mark.parametrize(("key", "secret"), [
     ("auth", True), ("--auth-header", True), ("x_auth", True), ("authorization", True),
-    ("oauth_client", True), ("public_authorizations", False), ("author", False),
-    ("compare_keys", False), ("cache_key", False), ("service_account", False),
+    ("oauth_client", True), ("key", True), ("--key", True), ("ssh_key", True),
+    ("private_key", True), ("credentials", True), ("GOOGLE_APPLICATION_CREDENTIALS", True),
+    ("--api-key", True), ("api_key", True), ("access-key", True), ("key_file", True),
+    ("public_authorizations", False), ("author", False), ("compare_keys", False),
+    ("cache_key", False), ("keys", False), ("service_account", False),
+    ("skip_snapshots", False), ("source_dataset_stem", False),
 ])
 def test_secret_keys(key, secret):
     assert runlog.is_secret_key(key) is secret
+
+
+def test_url_user_information_is_dropped_everywhere():
+    url = "https://someone:ghp_abc123@github.com/o/r.git"
+    assert runlog.scrub(url, home="") == "https://github.com/o/r.git"
+    assert runlog.scrub("gs://bucket/dit/x", home="") == "gs://bucket/dit/x"
+    assert runlog.redact_argv(["--repo", url], home="") == ["--repo", "https://github.com/o/r.git"]
+    assert runlog.to_jsonable(argparse.Namespace(repo=url), home="") == {
+        "repo": "https://github.com/o/r.git"}
+    assert runlog.redact_env({"DIT_X": url, "DIT_BUILD_ARGS": f"--repo {url}"}, home="") == {
+        "DIT_BUILD_ARGS": "--repo https://github.com/o/r.git",
+        "DIT_X": "https://github.com/o/r.git",
+    }
 
 
 def test_sanitize_remote_drops_credentials():
@@ -435,6 +452,65 @@ def _job(run_id="rid01") -> dataflow_jobs.JobRecord:
     )
 
 
+def test_during_a_stop_unit_rows_wait_until_the_finished_row_is_written(session, run_log):
+    runstate.set_active_run_id("rid01")
+    runstate.request_stop("SIGTERM: the run is being cancelled")
+    with pytest.raises(SystemExit):
+        with dit_workflow.outputs_expire(["p.d.a"], label="1_bf"):
+            raise SystemExit(143)
+    runlog.record_comparison("p.d.a", "p.d.b", rc=0, started_at=T0, summary={})
+    assert not _rows(run_log, table=runlog.RUN_UNITS_TABLE)  # deferred, not written
+
+    runlog.finish(error=SystemExit(143))
+    after_start = [table for table, row in run_log if row.get("event") != runlog.EVENT_STARTED]
+    # The finished row first, then the two deferred unit rows.
+    assert after_start == [runlog.RUN_LOG_TABLE, runlog.RUN_UNITS_TABLE,
+                           runlog.RUN_UNITS_TABLE]
+    (finished,) = _rows(run_log, event=runlog.EVENT_FINISHED)
+    assert finished["status"] == runlog.STATUS_CANCELLED
+    units = _rows(run_log, table=runlog.RUN_UNITS_TABLE)
+    assert [u["kind"] for u in units] == [runlog.KIND_EXECUTION, runlog.KIND_COMPARISON]
+    runstate.clear_active_run_id()
+
+
+def test_a_child_writes_its_units_at_once_even_during_a_stop(monkeypatch, run_log):
+    monkeypatch.setenv(runlog.INVOCATION_ENV, "parent123456")
+    runstate.request_stop("SIGTERM: x")
+    runlog.record_execution("binding", run_id="r", status=runlog.UNIT_FAILED, started_at=T0)
+    assert len(_rows(run_log, kind=runlog.KIND_EXECUTION)) == 1
+
+
+@pytest.mark.parametrize(("env", "budget"), [
+    ({}, runlog.LOCAL_DATAFLOW_BUDGET_S),
+    ({"BUILD_ID": "b1"}, runlog.DEFAULT_DATAFLOW_BUDGET_S),
+    ({"BUILD_ID": "b1", runlog.DATAFLOW_BUDGET_ENV: "7"}, 7.0),
+    ({runlog.DATAFLOW_BUDGET_ENV: "0"}, 0.0),
+    ({runlog.DATAFLOW_BUDGET_ENV: "x"}, runlog.LOCAL_DATAFLOW_BUDGET_S),
+])
+def test_the_dataflow_budget_is_shorter_off_cloud_build(env, budget):
+    assert runlog.dataflow_budget(env) == budget
+
+
+def test_slow_environment_facts_do_not_hold_the_start(tmp_path, run_log, monkeypatch):
+    import threading
+
+    gate = threading.Event()
+    monkeypatch.setattr(runlog, "STARTED_DEADLINE_S", 0.2)
+    monkeypatch.setattr(runlog, "environment_details", lambda environ: gate.wait(10) or {})
+    assert runlog.start(tmp_path / "wf.py", []) is not None
+    (row,) = _rows(run_log, event=runlog.EVENT_STARTED)
+    assert "environment details" in _json(row, "details")["problem"]
+    gate.set()
+
+
+def test_the_started_row_has_the_tighter_deadline(tmp_path, monkeypatch):
+    deadlines = []
+    monkeypatch.setattr(runlog, "_insert_rows",
+                        lambda t, r, i, deadline=None: deadlines.append(deadline) or True)
+    runlog.start(tmp_path / "wf.py", [])
+    assert deadlines == [runlog.STARTED_DEADLINE_S]
+
+
 def test_finish_collects_the_runs_dataflow_jobs(session, run_log, monkeypatch):
     monkeypatch.setenv(runlog.DATAFLOW_BUDGET_ENV, "45")
     runlog._remember_parsed(argparse.Namespace(dataflow_region="europe-west1",
@@ -549,19 +625,44 @@ def test_a_child_started_by_python_logs_under_the_parents_invocation(monkeypatch
 # --------------------------------------------------------------------------
 
 class FakeClient:
-    def __init__(self, fail=None, errors=None):
-        self.fail, self.errors, self.calls = fail, errors or [], []
+    """``insert_rows_json`` that raises or rejects as told, call by call."""
+
+    def __init__(self, outcomes=()):
+        self.outcomes, self.calls = list(outcomes), []
 
     def insert_rows_json(self, table, rows, **kwargs):
-        self.calls.append((table, rows, kwargs))
-        if self.fail:
-            raise self.fail
-        return self.errors
+        self.calls.append((table, list(rows), kwargs))
+        outcome = self.outcomes.pop(0) if self.outcomes else []
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
 
 
-def test_the_writer_streams_with_a_timeout_and_unknown_values_ignored():
-    writer = runlog._Writer()
-    writer._client = FakeClient()
+class HttpError(Exception):
+    """Stands in for a ``google.api_core`` exception: the status is ``code``."""
+
+    def __init__(self, code, message="x"):
+        super().__init__(message)
+        self.code = code
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _writer(outcomes=()):
+    clock = Clock()
+    writer = runlog._Writer(clock=clock)
+    writer._client = FakeClient(outcomes)
+    return writer, clock
+
+
+def test_the_writer_streams_with_a_deadline_and_unknown_values_ignored():
+    writer, _ = _writer()
     assert writer.insert("p.d.t", [{"a": 1}], ["id1"])
     ((table, rows, kwargs),) = writer._client.calls
     assert kwargs["ignore_unknown_values"] is True
@@ -570,37 +671,144 @@ def test_the_writer_streams_with_a_timeout_and_unknown_values_ignored():
     assert kwargs["retry"] is not None
 
 
-def test_a_failed_write_breaks_the_table_for_the_process(caplog):
-    writer = runlog._Writer()
-    writer._client = FakeClient(fail=RuntimeError("Not found: Table"))
+@pytest.mark.parametrize("error", [HttpError(404, "Not found: Table"), HttpError(403),
+                                   HttpError(400), type("DefaultCredentialsError",
+                                                        (Exception,), {})("no ADC")])
+def test_a_permanent_error_switches_the_table_off_for_the_process(error, caplog):
+    writer, clock = _writer([error])
     assert not writer.insert("p.d.t", [{"a": 1}], ["1"])
+    clock.now += 10_000
     assert not writer.insert("p.d.t", [{"a": 2}], ["2"])
-    assert len(writer._client.calls) == 1  # the second write was not tried
+    assert len(writer._client.calls) == 1  # never tried again
     assert "p.d.t" in writer.broken
-    assert sum("could not write" in r.message for r in caplog.records) == 1
-    writer._client.fail = None
+    assert sum("RUN LOG: cannot write" in r.message for r in caplog.records) == 1
     assert writer.insert("p.d.other", [{"a": 3}], ["3"])  # other tables go on
 
 
-def test_rejected_rows_warn_but_do_not_break_the_table():
-    writer = runlog._Writer()
-    writer._client = FakeClient(errors=[{"index": 0, "errors": ["bad"]}])
+def test_a_transient_error_keeps_the_rows_and_retries_after_the_cool_off():
+    writer, clock = _writer([HttpError(503, "backend"), []])
+    assert not writer.insert("p.d.t", [{"a": 1}], ["1"])   # fails, kept
+    assert not writer.insert("p.d.t", [{"a": 2}], ["2"])   # cooling off: kept, not sent
+    assert len(writer._client.calls) == 1
+    clock.now += runlog.COOL_OFF_S + 1
+    assert writer.insert("p.d.t", [{"a": 3}], ["3"])       # all three in one write
+    rows, ids = writer._client.calls[-1][1], writer._client.calls[-1][2]["row_ids"]
+    assert rows == [{"a": 1}, {"a": 2}, {"a": 3}]
+    assert ids == ["1", "2", "3"]  # insert ids kept: a landed retry is deduplicated
+    assert "p.d.t" not in writer.broken
+    assert writer.pending.get("p.d.t") in (None, [])
+
+
+def test_a_timeout_is_transient():
+    writer, _ = _writer([TimeoutError("no answer")])
     assert not writer.insert("p.d.t", [{"a": 1}], ["1"])
     assert "p.d.t" not in writer.broken
+    assert writer.pending["p.d.t"] == [({"a": 1}, "1")]
+
+
+def test_too_much_time_in_failed_writes_switches_the_table_off(monkeypatch):
+    writer, clock = _writer([HttpError(503)] * 10)
+
+    def slow_failure(*a, **k):
+        clock.now += 25
+        raise HttpError(503)
+
+    monkeypatch.setattr(writer._client, "insert_rows_json", slow_failure)
+    for _ in range(3):
+        writer.insert("p.d.t", [{"a": 1}], ["1"])
+        clock.now += runlog.COOL_OFF_S + 1
+    assert "p.d.t" in writer.broken  # 75 s spent > MAX_FAILED_WRITE_S
+    assert "p.d.t" not in writer.pending
+
+
+def test_pending_rows_are_capped():
+    writer, clock = _writer([HttpError(503)])
+    writer.insert("p.d.t", [{"a": 0}], ["0"])
+    for i in range(runlog.MAX_PENDING_ROWS + 10):
+        writer.insert("p.d.t", [{"a": i}], [str(i)])
+    assert len(writer.pending["p.d.t"]) == runlog.MAX_PENDING_ROWS
+
+
+def test_rows_rejected_as_invalid_switch_the_table_off_loudly(caplog):
+    writer, _ = _writer([[{"index": 0, "errors": [{"reason": "invalid", "message": "bad"}]}]])
+    assert not writer.insert("p.d.t", [{"a": 1}], ["1"])
+    assert "p.d.t" in writer.broken
+    assert any("RUN LOG ROWS REJECTED" in r.message and r.levelname == "ERROR"
+               for r in caplog.records)
+
+
+def test_rows_rejected_for_a_backend_error_are_retried(caplog):
+    writer, _ = _writer([[{"index": 0, "errors": [{"reason": "backendError"}]}]])
+    assert not writer.insert("p.d.t", [{"a": 1}], ["1"])
+    assert "p.d.t" not in writer.broken
+    assert writer.pending["p.d.t"] == [({"a": 1}, "1")]
+    assert any("RUN LOG ROWS REJECTED" in r.message for r in caplog.records)
+
+
+def test_flush_sends_pending_rows_despite_the_cool_off():
+    writer, _ = _writer([HttpError(503), []])
+    writer.insert("p.d.t", [{"a": 1}], ["1"])
+    assert writer.flush("p.d.t")
+    assert writer._client.calls[-1][1] == [{"a": 1}]
+    assert not writer.flush("p.d.t")  # nothing left
+
+
+def test_a_hung_insert_ends_at_the_deadline(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    writer, _ = _writer()
+    monkeypatch.setattr(writer._client, "insert_rows_json",
+                        lambda *a, **k: release.wait(10) and [])
+    assert not writer.insert("p.d.t", [{"a": 1}], ["1"], deadline=0.2)
+    assert "p.d.t" not in writer.broken  # transient
+    release.set()
+
+
+def test_is_permanent():
+    assert runlog.is_permanent(HttpError(404))
+    assert runlog.is_permanent(HttpError(401))
+    assert not runlog.is_permanent(HttpError(500))
+    assert not runlog.is_permanent(HttpError(429))
+    assert not runlog.is_permanent(ConnectionError("reset"))
+    assert not runlog.is_permanent(TimeoutError())
 
 
 def test_write_batches_rows(monkeypatch):
     batches = []
     monkeypatch.setattr(runlog, "_insert_rows",
-                        lambda table, rows, ids: batches.append((len(rows), len(ids))) or True)
+                        lambda table, rows, ids, **kw: batches.append((len(rows), len(ids)))
+                        or True)
     rows = [{"invocation_id": "i"} for _ in range(runlog.WRITE_BATCH_ROWS + 5)]
     assert runlog._write("p.d.t", rows) == len(rows)
     assert batches == [(runlog.WRITE_BATCH_ROWS,) * 2, (5, 5)]
 
 
 def test_write_never_raises(monkeypatch):
-    monkeypatch.setattr(runlog, "_insert_rows", lambda *a: 1 / 0)
+    monkeypatch.setattr(runlog, "_insert_rows", lambda *a, **k: 1 / 0)
     assert runlog._write("p.d.t", [{"invocation_id": "i"}]) == 0
+
+
+def test_a_transient_failure_of_the_started_row_does_not_skip_the_collection(
+        tmp_path, run_log, monkeypatch):
+    # The real writer, with a client that fails once (transiently), then works.
+    writer, _ = _writer([HttpError(503), [], [], [], []])
+    monkeypatch.setattr(runlog, "_writer", writer)
+    monkeypatch.setattr(runlog, "_insert_rows", lambda t, r, i, **k: writer.insert(t, r, i, **k))
+    runlog.start(tmp_path / "workflows" / "x" / "wf.py", [])
+    runlog.note_run_context(_ctx())  # cooling off: kept with the started row
+    seen = []
+    monkeypatch.setattr(dataflow_jobs, "collect",
+                        lambda run_ids, **kw: seen.append(list(run_ids))
+                        or dataflow_jobs.Collection())
+    runlog.finish(result=0)
+    assert seen == [["rid01"]]
+    first, second = writer._client.calls[0][1], writer._client.calls[1][1]
+    assert [r["event"] for r in first] == [runlog.EVENT_STARTED]  # failed: kept
+    # The finished write carries the started and run_context rows kept since.
+    assert [r["event"] for r in second] == [
+        runlog.EVENT_STARTED, runlog.EVENT_RUN_CONTEXT, runlog.EVENT_FINISHED,
+    ]
 
 
 # --------------------------------------------------------------------------
@@ -759,6 +967,19 @@ def test_compare_tables_without_a_summary_is_an_error_row(session, run_log):
     (row,) = _rows(run_log, kind=runlog.KIND_COMPARISON)
     assert row["status"] == runlog.COMPARISON_ERROR
     assert row["rows_a"] is None
+
+
+def test_compare_tables_that_cannot_start_table_check_logs_an_error_row(session, run_log):
+    with patch.object(compare.subprocess, "run",
+                      side_effect=FileNotFoundError("table-check: not found")):
+        with pytest.raises(FileNotFoundError):
+            compare.compare_tables("p.d.a", "p.d.b", keys=["k"])
+    (row,) = _rows(run_log, kind=runlog.KIND_COMPARISON)
+    assert row["status"] == runlog.COMPARISON_ERROR
+    assert _json(row, "details")["error_class"] == "FileNotFoundError"
+    runlog.finish(result=1)
+    (finished,) = _rows(run_log, event=runlog.EVENT_FINISHED)
+    assert finished["comparisons_error"] == 1
 
 
 def test_compare_tables_returns_the_same_with_and_without_the_log(session, run_log):
