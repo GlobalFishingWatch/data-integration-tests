@@ -59,6 +59,41 @@ def source_modified(monkeypatch) -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
+def run_log(monkeypatch) -> list[tuple[str, dict]]:
+    """Every test runs with a fake run-log writer (``dit.runlog._insert_rows``,
+    its only entry point to BigQuery) and a Dataflow API session that refuses
+    to be built (``dit.dataflow_jobs._default_session``). The fake records each
+    row as ``(table, row)``; a test that asks for this fixture reads the list.
+    The run log is only on inside ``dit run`` (or a child of one, through
+    ``DIT_INVOCATION_ID``): the variables are cleared before each test, and the
+    invocation is forgotten after it."""
+    import os
+
+    from dit import dataflow_jobs, runlog
+
+    rows: list[tuple[str, dict]] = []
+
+    def fake_insert(table, batch, row_ids):
+        rows.extend((table, dict(row)) for row in batch)
+        return True
+
+    def no_session():
+        raise RuntimeError("tests never call the Dataflow API")
+
+    for name in (runlog.INVOCATION_ENV, runlog.RUN_IDS_FILE_ENV, runlog.DISABLE_ENV,
+                 runlog.DATAFLOW_BUDGET_ENV):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(runlog, "_insert_rows", fake_insert)
+    monkeypatch.setattr(dataflow_jobs, "_default_session", no_session)
+    runlog._reset()
+    yield rows
+    runlog._reset()
+    # `dit run` exports these with os.environ, not through monkeypatch.
+    for name in (runlog.INVOCATION_ENV, runlog.RUN_IDS_FILE_ENV):
+        os.environ.pop(name, None)
+
+
+@pytest.fixture(autouse=True)
 def output_expiry(monkeypatch) -> list[tuple[tuple[str, ...], int | None]]:
     """Every test runs with a fake ``dit.bq.set_output_expiration``: setting an
     output's expiry would otherwise build a BigQuery client and patch real

@@ -42,6 +42,7 @@ from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from dit import runlog
 from dit.cache import (
     STATUS_FAILED,
     STATUS_SUCCEEDED,
@@ -55,7 +56,7 @@ from dit.cache import (
     write_cache,
 )
 from dit.git_info import git_info
-from dit.runstate import set_active_run_id
+from dit.runstate import get_active_run_id, set_active_run_id
 from dit.snapshot import is_unreviewed, resolve_pipeline_commit, snapshot_parent
 from dit.worker_image import ensure_pipeline_image
 
@@ -1309,7 +1310,7 @@ def resolve_run_context(
         dc,
     )
 
-    return RunContext(
+    ctx = RunContext(
         pipeline_commit=pipeline_commit,
         unreviewed=unreviewed,
         pipeline_commit_parent=pipeline_commit_parent,
@@ -1318,6 +1319,9 @@ def resolve_run_context(
         run_id=run_id,
         dit_commit=dc,
     )
+    # The run log's run_context row (best effort; a no-op outside `dit run`).
+    runlog.note_run_context(ctx, pipeline=pipeline_name, runner=runner)
+    return ctx
 
 
 # --------------------------------------------------------------------------
@@ -1380,17 +1384,36 @@ def expire_outputs(
 @contextlib.contextmanager
 def outputs_expire(
     fqns: Sequence[str], *, days: int | None = None, label: str = "",
+    log_unit: bool = True,
 ) -> Iterator[None]:
     """Run the block, then :func:`expire_outputs` on ``fqns``, whether the block
     succeeded or raised: a failed run's tables expire too. The expiry is best
     effort, so the block's own exception is the one that propagates.
 
     On SIGTERM, ``dit run`` calls ``cancel_run`` first and then exits through
-    this block: tables ``cancel_run`` dropped are skipped as missing."""
+    this block: tables ``cancel_run`` dropped are skipped as missing.
+
+    The block is one unit of the run (a mode, variant or binding of the
+    workflows without the run cache), so it also writes the run log's
+    ``execution`` row: ``label``, the outputs, its time and whether it raised
+    (:func:`dit.runlog.record_execution`; best effort, a no-op outside ``dit
+    run``). ``log_unit=False`` leaves that to the caller (``run_with_cache``
+    writes its own, with the cache outcome)."""
+    started_at = datetime.now(timezone.utc)
+    error: BaseException | None = None
     try:
         yield
+    except BaseException as exc:
+        error = exc
+        raise
     finally:
         expire_outputs(fqns, days=days, label=label)
+        if log_unit:
+            runlog.record_execution(
+                label or "outputs", run_id=get_active_run_id(),
+                status=runlog.UNIT_FAILED if error is not None else runlog.UNIT_SUCCEEDED,
+                started_at=started_at, output_tables=fqns, error=error,
+            )
 
 
 # --------------------------------------------------------------------------
@@ -1501,6 +1524,12 @@ def run_with_cache(
                 "cache HIT  %skey=%s -> %s",
                 label, key_short, cached.output_tables[0],
             )
+            runlog.record_execution(
+                log_label or key_short, run_id=ctx.run_id, status=runlog.UNIT_CACHED,
+                started_at=datetime.now(timezone.utc), output_tables=cached.output_tables,
+                details={"cache": "hit", "cache_key": computed_key,
+                         "cached_run_id": getattr(cached, "run_id", None)},
+            )
             return cached.output_tables[0]
         reason = "empty output_tables" if not cached.output_tables else "tables expired"
         logger.info(
@@ -1524,36 +1553,60 @@ def run_with_cache(
         ))
 
     started_at = datetime.now(timezone.utc)
+    # The run log's execution row (best effort; a no-op outside `dit run`).
+    outcome = "bypass" if not use_cache else ("stale" if cached is not None else "miss")
+
+    def log_unit(error: BaseException | None) -> None:
+        runlog.record_execution(
+            log_label or key_short, run_id=ctx.run_id,
+            status=runlog.UNIT_FAILED if error is not None else runlog.UNIT_SUCCEEDED,
+            started_at=started_at, output_tables=output_tables, error=error,
+            details={"cache": outcome, "cache_key": computed_key},
+        )
+
     try:
         # The expiry is set on leaving the block, success or not, so the row
         # written below (succeeded or failed) reads it through expires_at_for.
         with outputs_expire(output_tables, days=output_expiration_days,
-                            label=log_label or key_short):
+                            label=log_label or key_short, log_unit=False):
             execute_fn(**execute_kwargs)
-    except record_failures:
-        # The run may have written part of its tables. A failed row is never
-        # a cache hit (read_cache takes succeeded rows only), but cancel_run
-        # finds it by run id, so `make dit-cancel` can drop those tables.
-        # Writing the row must not replace the run's own error: if it fails
-        # too (BigQuery, auth), log that and re-raise the original.
-        try:
-            record(STATUS_FAILED, started_at)
-        except Exception:
-            logger.exception(
-                "cache FAILED %skey=%s: could not write the failed row of run %s; "
-                "its tables are not registered for `make dit-cancel`",
-                label, key_short, ctx.run_id,
-            )
-        else:
-            logger.info("cache FAILED %skey=%s -> wrote run %s (status=%s)",
-                        label, key_short, ctx.run_id, STATUS_FAILED)
+    except BaseException as exc:
+        log_unit(exc)
+        if not isinstance(exc, record_failures):
+            raise
+        _record_failed_run(record, started_at, label=label, key_short=key_short,
+                           run_id=ctx.run_id)
         raise
     record(STATUS_SUCCEEDED, started_at)
+    log_unit(None)
     logger.info(
         "cache MISS %skey=%s -> wrote run %s",
         label, key_short, ctx.run_id,
     )
     return output_fqn
+
+
+def _record_failed_run(
+    record: Callable[[str, datetime], None], started_at: datetime, *,
+    label: str, key_short: str, run_id: str,
+) -> None:
+    """Write the ``status='failed'`` row of :func:`run_with_cache` after one of
+    its ``record_failures``. The run may have written part of its tables. A
+    failed row is never a cache hit (read_cache takes succeeded rows only), but
+    cancel_run finds it by run id, so `make dit-cancel` can drop those tables.
+    Writing the row must not replace the run's own error: if it fails too
+    (BigQuery, auth), log that; the caller re-raises the original."""
+    try:
+        record(STATUS_FAILED, started_at)
+    except Exception:
+        logger.exception(
+            "cache FAILED %skey=%s: could not write the failed row of run %s; "
+            "its tables are not registered for `make dit-cancel`",
+            label, key_short, run_id,
+        )
+    else:
+        logger.info("cache FAILED %skey=%s -> wrote run %s (status=%s)",
+                    label, key_short, run_id, STATUS_FAILED)
 
 
 def _cached_run(
