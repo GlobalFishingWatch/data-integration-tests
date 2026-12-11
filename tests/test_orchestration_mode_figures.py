@@ -156,12 +156,19 @@ def test_pipe_segment_modes():
 
 
 def test_segment_vessel_daily_modes():
+    """The figures draw ``--chunks 4d`` and ``--slices 4d`` (``gen.CHUNK_SPEC``)."""
     from workflows.pipe_segment import segment_vessel_daily as svd
 
-    chunks = dit_slices.parse_spec(gen.CHUNK_SPEC)
+    spec = dit_slices.parse_spec(gen.CHUNK_SPEC)
     for mode in svd.MODES:
-        planned = svd.plan_slices(mode, D1, D10, tail_days=gen.TAIL_DAYS, chunks=chunks)
+        planned = svd.plan_slices(mode, D1, D10, tail_days=gen.TAIL_DAYS, chunks=spec,
+                                  slices=spec)
         assert _inclusive(planned) == gen.generic_plan(mode), mode
+    # The workflow's own check of 6_parallel's slices accepts the drawn ones.
+    assert _inclusive(svd.validate_parallel(
+        [svd.Variant(svd.MODE_BF, svd.SIDE_BASE), svd.Variant(svd.MODE_PARALLEL)],
+        slices=gen.CHUNK_SPEC, max_concurrent=None, window=(D1, D10),
+    )) == gen.generic_plan(svd.MODE_PARALLEL)
 
 
 def test_encounters_modes():

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 
 import pytest
 
@@ -128,7 +129,15 @@ def test_declared_steps_are_the_workflows_steps() -> None:
     assert fishing.CLI_ENTRYPOINT == "pipe"
 
 
-def test_owner_claims_seeded_as_claimed_never_verified() -> None:
+#: Entries a human recorded as verified, each with the Cloud Build id of the
+#: run that showed it. segment_vessel_daily: owner decision, 2026-12-11.
+VERIFIED = {("pipe-segment", "segment_vessel_daily"): "Cloud Build 4aed1654"}
+
+
+def test_owner_claims_stay_claimed_and_verified_entries_name_a_cloud_build() -> None:
+    """The owner's claims of 2026-11-24 stay claimed. Nothing is verified
+    without a Cloud Build id, and only the entries listed in ``VERIFIED``
+    (each recorded by hand) are."""
     expected = {
         ("anchorages_pipeline", "thin_port_messages"): o.PARALLEL_ALLOWED,
         ("encounters_pipeline", "create_raw_encounters"): o.PARALLEL_ALLOWED,
@@ -138,10 +147,14 @@ def test_owner_claims_seeded_as_claimed_never_verified() -> None:
     }
     # Claimed by someone other than the owner (tested below).
     claimed_elsewhere = {("anchorages_pipeline", port_visits_o.INCREMENTAL_STEP)}
+    verified = {}
     for module in ALL:
         for step in module.ORCHESTRATION.steps:
             key = (module.ORCHESTRATION.pipeline, step.step)
-            assert step.status != o.STATUS_VERIFIED, key
+            if step.status == o.STATUS_VERIFIED:
+                assert re.fullmatch(r"Cloud Build [0-9a-f]{8}", step.source), key
+                verified[key] = step.source
+                continue
             if key in claimed_elsewhere:
                 continue
             if key in expected:
@@ -150,6 +163,18 @@ def test_owner_claims_seeded_as_claimed_never_verified() -> None:
                 assert step.depends_on_previous_run is (expected[key] == o.PARALLEL_FORBIDDEN)
             else:
                 assert (step.parallel_slices, step.status) == (o.PARALLEL_UNKNOWN, o.STATUS_UNTESTED)
+    assert verified == VERIFIED
+    # No owner claim was turned into a verified entry.
+    assert not set(verified) & set(expected)
+
+
+def test_segment_vessel_daily_is_verified_for_month_slices_only() -> None:
+    step = segment_o.ORCHESTRATION.step("segment_vessel_daily")
+
+    assert (step.parallel_slices, step.depends_on_previous_run) == (o.PARALLEL_ALLOWED, False)
+    assert step.source == segment_o.SEGMENT_VESSEL_DAILY_RUN == "Cloud Build 4aed1654"
+    assert "month slices only" in step.reason
+    assert o.airflow_guidance(step).startswith("parallel")
 
 
 def test_the_incremental_port_visits_step_is_sequential_as_pr_184_claims() -> None:

@@ -19,7 +19,14 @@ What they pin:
 * the run cache: what is in the key, and that a base key does not depend on
   the head's commit;
 * ``main``'s order of steps, the exact comparison and the exit code;
-  ``--dry-run`` creates nothing; ``--job-costs``.
+  ``--dry-run`` creates nothing; ``--job-costs``;
+* ``6_parallel``: opt-in, and a run without it plans exactly what it planned
+  before the mode existed (a fingerprint computed at origin/main 1614279);
+  the slices, the refusals (flags without the mode, no sequential reference,
+  bad or single slices, more slices at once than a table's DML places), the
+  warnings (shared monthly partitions, the append rate), every slice in
+  flight at once (a barrier), the cap, a failed slice, the stop request, the
+  run cache, and the judgement against the declaration through ``main``.
 
 No docker, BigQuery, registry or git call reaches the outside: every boundary
 is patched. The static source reads use ``git show`` on local checkouts and
@@ -30,18 +37,23 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
+import hashlib
 import importlib.util
+import json
 import logging
 import os
 import re
+import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from dit import adjust, cli, composer, git_info
+from dit import adjust, cli, composer, git_info, runstate
 from dit import bq as dit_bq
+from dit import orchestration as dit_orchestration
 from dit import workflow as dit_workflow
 from dit.cache import compute_cache_key
 from dit.workflow import RunContext
@@ -86,8 +98,7 @@ def _labels(argv: list[str]) -> dict[str, str]:
 
 
 def _jobs(args, variant) -> tuple[mod.Job, ...]:
-    start, end = args.date_range
-    return mod.plan_jobs(variant, start, end, tail_days=args.tail_days, chunks=args.chunks)
+    return mod.jobs_of(args, variant)
 
 
 def _spans(args, variant) -> list[tuple[str, str]]:
@@ -566,10 +577,11 @@ def test_run_with_cache_gets_the_variants_table_ctx_and_failure_policy() -> None
     seen = []
     with patch.object(mod.dit_workflow, "run_with_cache",
                       side_effect=lambda fn, **kw: seen.append(kw) or kw["output_fqn"]):
-        tables = mod.run_all(args, suffix=SUFFIX, source=PIN)
+        results = mod.run_all(args, suffix=SUFFIX, source=PIN)
 
     base, head = seen
-    assert tables == {BASE: base["output_fqn"], HEAD_BF: head["output_fqn"]}
+    assert results.tables == {BASE: base["output_fqn"], HEAD_BF: head["output_fqn"]}
+    assert results.slice_failures == {}
     # The base's row records the base image; the head's, the run's.
     assert base["ctx"].worker_image == mod.PRODUCTION_IMAGE
     assert head["ctx"] is _CTX
@@ -1030,3 +1042,639 @@ def test_the_drift_tokens_are_one_reference_call_over_the_run() -> None:
     assert parsed.value("--bq-in-segment-identity-daily") == mod.DEFAULT_SOURCE_TABLE
     assert parsed.value("--project") == "world-fishing-827"
     assert "--window-days" not in parsed.names()
+
+
+# --------------------------------------------------------------------------
+# 6_parallel: slices at the same time
+# --------------------------------------------------------------------------
+
+PAR = mod.Variant(mod.MODE_PARALLEL)
+PAR_BASE = mod.Variant(mod.MODE_PARALLEL, mod.SIDE_BASE)
+#: The staging datalake's 15 months, the owner's planned run.
+FIFTEEN_MONTHS = ("2025-05-01", "2026-07-31")
+WITH_PAR = ("--modes", "1_bf@base,6_parallel")
+
+
+def test_the_mode_is_opt_in() -> None:
+    args = _args()
+
+    assert mod.MODES[-1] == mod.MODE_PARALLEL
+    assert mod.MODE_PARALLEL not in mod.SEQUENTIAL_MODES
+    assert not any(variant.parallel for variant in args.variants)
+    assert args.parallel_slices == ()
+    assert args.slices == mod.DEFAULT_SLICES_SPEC and args.max_concurrent_slices is None
+
+
+#: The pin and suffix the fingerprints were computed with.
+_GOLDEN_PIN = f"{GE}.pin"
+
+#: sha256 of what a run plans, for three runs without 6_parallel: every
+#: variant's docker settings, cache parameters, calls (their plan line and
+#: argv) and the pairs compared. Computed at origin/main 1614279, before
+#: 6_parallel existed, with these arguments (a script in the session's scratch
+#: directory loaded that commit's file and this one, and found them equal).
+PLAN_GOLDEN = {
+    "default": (
+        (), ("2024-12-25", "2025-01-14"),
+        "27de3a66f6c17c90bb38dd6bc27222d60c0c7797ceba1ecc614e3c4939203115"),
+    "sequential-all": (
+        ("--modes", "1_bf@base,2_bfd@base,3_bftruncate@base,4_daily@base,8_chunks@base,"
+                    "1_bf,2_bfd,3_bftruncate,4_daily,8_chunks",
+         "--compare", "all-pairs", "--chunks", "month", "--window-days", "7",
+         "--tail-days", "2"),
+        ("2024-12-25", "2025-01-14"),
+        "90a85cbfa084fbd850d2ded86cc2851d1a797f598148464887f9eed534202bc1"),
+    "fifteen-months": (
+        (), FIFTEEN_MONTHS,
+        "d3ddd8cdaad3b917fdf850ef6a3f0451213f77128806ebab58e689836ef310fb"),
+}
+
+
+def _plan_fingerprint(cli_args, window) -> str:
+    args = _args(*cli_args, window=window)
+    lines = []
+    for variant, jobs in mod._plans(args).items():
+        lines.append(variant.label)
+        lines.append(json.dumps(mod._docker_run_kwargs(args, variant), sort_keys=True))
+        lines.append(json.dumps(mod.canonical_params_dict(args, variant, source=_GOLDEN_PIN),
+                                sort_keys=True))
+        for job in jobs:
+            lines.append(mod.describe_job(args, job, suffix=SUFFIX))
+            lines.append(" ".join(mod.job_argv(args, job, suffix=SUFFIX, source=_GOLDEN_PIN)))
+    lines += [f"compare {a.label} {b.label}"
+              for a, b in mod.comparison_plan(args.variants, args.compare)]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("name", sorted(PLAN_GOLDEN))
+def test_a_run_without_6_parallel_plans_what_it_planned_before(name: str) -> None:
+    cli_args, window, expected = PLAN_GOLDEN[name]
+
+    assert _plan_fingerprint(cli_args, window) == expected
+
+
+def test_default_slices_are_the_calendar_months_of_the_window() -> None:
+    args = _args(*WITH_PAR)
+
+    assert args.parallel_slices == (
+        (D("2024-12-25"), D("2024-12-31")), (D("2025-01-01"), D("2025-01-14")))
+    assert _spans(args, PAR) == [("2024-12-25", "2024-12-31"), ("2025-01-01", "2025-01-14")]
+    assert [v.label for v in args.variants] == ["1_bf@base", "6_parallel"]
+
+
+def test_the_datalake_window_gives_15_month_slices_on_both_sides() -> None:
+    args = _args("--modes", "1_bf@base,6_parallel@base,6_parallel", window=FIFTEEN_MONTHS)
+
+    assert len(args.parallel_slices) == 15
+    assert args.parallel_slices[0] == (D("2025-05-01"), D("2025-05-31"))
+    assert args.parallel_slices[-1] == (D("2026-07-01"), D("2026-07-31"))
+    jobs = _jobs(args, PAR_BASE)
+    assert [(j.iteration, j.total) for j in jobs[:2]] == [(1, 15), (2, 15)]
+    assert _spans(args, PAR_BASE) == _spans(args, PAR)
+    # Every slice at once by default: 15, the size Cloud Build 4aed1654 measured.
+    assert mod.slices_in_flight(15, None) == 15
+    assert (mod.MAX_SLICES_IN_FLIGHT, mod.DEFAULT_MAX_CONCURRENT_SLICES) == (22, 15)
+    assert mod.parallel_warnings(args.parallel_slices, None) == []
+
+
+def test_the_owners_15_month_command_plans_71_calls_and_6_comparisons() -> None:
+    args = _args("--parallel", "--modes",
+                 "1_bf@base,1_bf,2_bfd,3_bftruncate,8_chunks,6_parallel@base,6_parallel",
+                 window=FIFTEEN_MONTHS)
+
+    plans = mod._plans(args)
+    assert {v.label: len(jobs) for v, jobs in plans.items()} == {
+        "1_bf@base": 1, "1_bf": 1, "2_bfd": 4, "3_bftruncate": 4, "8_chunks": 31,
+        "6_parallel@base": 15, "6_parallel": 15,
+    }
+    assert [(a.label, b.label) for a, b in mod.comparison_plan(args.variants, args.compare)] == [
+        ("1_bf@base", "1_bf"), ("1_bf@base", "2_bfd"), ("1_bf@base", "3_bftruncate"),
+        ("1_bf@base", "8_chunks"), ("1_bf@base", "6_parallel@base"), ("1_bf@base", "6_parallel"),
+    ]
+
+
+@pytest.mark.parametrize("cli_args, match", [
+    (("--slices", "month"), "need a 6_parallel entry"),
+    (("--max-concurrent-slices", "2"), "need a 6_parallel entry"),
+    (("--modes", "6_parallel"), "must run its calls in order"),
+    (("--modes", "6_parallel@base,6_parallel"), "must run its calls in order"),
+    ((*WITH_PAR, "--slices", "fortnight"), "unknown slice spec"),
+    ((*WITH_PAR, "--slices", '[["2024-12-25", "2024-12-31"], ["2025-01-02", "2025-01-14"]]'),
+     "in no slice"),
+    ((*WITH_PAR, "--slices", '[["2024-12-25", "2025-01-14"]]'), "same call as 1_bf"),
+    ((*WITH_PAR, "--slices", "30d"), "same call as 1_bf"),
+])
+def test_a_selection_that_cannot_test_anything_is_refused(cli_args, match: str) -> None:
+    with pytest.raises(SystemExit, match=match):
+        _args(*cli_args)
+
+
+def test_more_slices_at_once_than_a_tables_dml_places_are_refused() -> None:
+    by_day = (*WITH_PAR, "--slices", "day")
+
+    # 457 day slices: 15 at once by default, 22 at most.
+    assert mod.slices_in_flight(len(_args(*by_day, window=FIFTEEN_MONTHS).parallel_slices),
+                                None) == 15
+    _args(*by_day, "--max-concurrent-slices", "22", window=FIFTEEN_MONTHS)
+    with pytest.raises(SystemExit, match="--max-concurrent-slices 22 or less"):
+        _args(*by_day, "--max-concurrent-slices", "23", window=FIFTEEN_MONTHS)
+    # What counts is the slices at once, not the flag: 21 day slices under a cap of 50.
+    assert len(_args(*by_day, "--max-concurrent-slices", "50").parallel_slices) == 21
+    with pytest.raises(SystemExit):
+        _args(*WITH_PAR, "--max-concurrent-slices", "0")
+
+
+def test_month_slices_share_no_partition_and_weeks_do() -> None:
+    months = _args(*WITH_PAR)
+    weeks = _args(*WITH_PAR, "--slices", "week")
+
+    assert mod.shared_months(months.parallel_slices) == {}
+    assert mod.parallel_warnings(months.parallel_slices, None) == []
+    shared = mod.shared_months(weeks.parallel_slices)
+    assert {month: len(pieces) for month, pieces in shared.items()} == {
+        "2024-12": 2, "2025-01": 3}
+    (warning,) = mod.parallel_warnings(weeks.parallel_slices, None)
+    assert "2024-12 (2 slices), 2025-01 (3 slices)" in warning
+    assert "Could not serialize access" in warning and "--slices month" in warning
+
+
+def test_a_slice_over_several_months_touches_each() -> None:
+    assert mod._months(D("2024-12-25"), D("2025-02-03")) == ((2024, 11), (2025, 0), (2025, 1))
+    first, second = (D("2025-01-20"), D("2025-02-10")), (D("2025-02-11"), D("2025-03-01"))
+    assert mod.shared_months([first, second]) == {"2025-02": (first, second)}
+
+
+def test_more_slices_at_once_than_the_measured_15_warn_about_the_append_rate() -> None:
+    args = _args(*WITH_PAR, "--slices", "day", window=FIFTEEN_MONTHS)
+
+    def rate_warnings(max_concurrent):
+        return [w for w in mod.parallel_warnings(args.parallel_slices, max_concurrent)
+                if "table updates per 10 seconds" in w]
+
+    # 15 at once (the default, and the size Cloud Build 4aed1654 ran): no warning.
+    assert rate_warnings(None) == [] and rate_warnings(15) == []
+    (warning,) = rate_warnings(16)
+    assert "16 slices at once" in warning
+    assert "more than the 15 that one run has shown without a BigQuery rate-limit error" in (
+        warning)
+    assert "a measured floor, not a safe edge" in warning
+    assert "50 table updates per 10 seconds per partitioned table" in warning
+    assert "--max-concurrent-slices 15" in warning
+    assert (mod.APPEND_RATE_MEASURED_SLICES, mod.MEASURED_RUN) == (15, "4aed1654")
+
+
+def test_user_facing_text_points_to_the_run_history_not_a_build_id(capsys) -> None:
+    args = _args(*WITH_PAR, "--slices", "day", window=FIFTEEN_MONTHS)
+    warnings = " ".join(mod.parallel_warnings(args.parallel_slices, 16))
+    with pytest.raises(SystemExit):
+        mod.parse_args(["--help"])
+    help_text = capsys.readouterr().out
+
+    for text in (warnings, help_text):
+        assert mod.MEASURED_RUN not in text
+        assert "workflows/pipe_segment/README.md, run history" in " ".join(text.split())
+        assert "safe edge" in text
+
+
+def test_a_slice_is_named_in_the_plan_and_in_its_output() -> None:
+    args = _args("--modes", "1_bf@base,6_parallel@base", window=FIFTEEN_MONTHS)
+    job = _jobs(args, PAR_BASE)[2]
+
+    assert mod.describe_job(args, job, suffix=SUFFIX).startswith(
+        "6_parallel@base slice 3/15: 2025-07-01..2025-07-31 (31d); reads the copy over "
+        "2025-06-02..2025-07-31")
+    assert mod.output_prefix(job) == "[6_parallel@base slice 3/15] "
+    assert mod.output_prefix(_jobs(args, BASE)[0]) == "[1_bf@base] "
+
+
+def test_6_parallel_is_compared_with_the_reference_only() -> None:
+    args = _args("--modes", "1_bf@base,1_bf,4_daily,6_parallel@base,6_parallel",
+                 "--compare", "all-pairs")
+
+    def labels(pairs):
+        return [(a.label, b.label) for a, b in pairs]
+
+    assert labels(mod.comparison_plan(args.variants, args.compare)) == [
+        ("1_bf@base", "1_bf"), ("1_bf@base", "4_daily"), ("1_bf", "4_daily"),
+        ("1_bf@base", "6_parallel@base"), ("1_bf@base", "6_parallel"),
+    ]
+    # A variant whose slices failed is not compared.
+    assert labels(mod.comparison_plan(args.variants, args.compare, failed={PAR}))[-1] == (
+        "1_bf@base", "6_parallel@base")
+    sequential = _args()
+    assert mod.comparison_plan(sequential.variants, "all-pairs") == (
+        dit_workflow.comparison_pairs(sequential.variants, "all-pairs"))
+
+
+def test_the_cache_key_holds_the_slices_and_6_parallel_never_reads_the_cache() -> None:
+    args = _stamped(_args(*WITH_PAR))
+    args.run_context, args.image_tag = _CTX, BUILT
+
+    params = mod.canonical_params_dict(args, PAR, source=PIN)
+    assert params["mode"] == "6_parallel"
+    assert params["slices"] == (["2024-12-25", "2024-12-31"], ["2025-01-01", "2025-01-14"])
+    seen = []
+    with patch.object(mod.dit_workflow, "run_with_cache",
+                      side_effect=lambda fn, **kw: seen.append(kw) or kw["output_fqn"]):
+        mod.run_all(args, suffix=SUFFIX, source=PIN)
+    assert {kw["log_label"]: kw["use_cache"] for kw in seen} == {
+        "1_bf@base": True, "6_parallel": False}
+    assert all(kw["record_failures"] == mod.RECORDED_FAILURES for kw in seen)
+    assert issubclass(mod.ParallelSlicesFailed, mod.RECORDED_FAILURES)
+
+
+def _slices_run(args, variant, docker_run):
+    with patch.object(mod.dit_docker, "run", side_effect=docker_run):
+        mod.run_variant(args, variant, suffix=SUFFIX, source=PIN)
+
+
+def test_every_slice_is_in_flight_at_once() -> None:
+    """Every call waits on a barrier for all 15: if the slices ran one after
+    the other, the barrier would time out and the variant would fail."""
+    args = _args(*WITH_PAR, window=FIFTEEN_MONTHS)
+    args.image_tag = BUILT
+    barrier = threading.Barrier(15, timeout=30)
+    calls = []
+
+    def docker_run(image, argv, **kwargs):
+        calls.append((image, argv, kwargs))
+        barrier.wait()
+        return 0
+
+    _slices_run(args, PAR, docker_run)
+
+    assert len(calls) == 15
+    assert {image for image, _, _ in calls} == {BUILT}
+    # One table for every slice of the variant.
+    assert {_flags(argv)["--bq-out-segment-vessel-daily"][0] for _, argv, _ in calls} == {
+        mod.output_table(args, SUFFIX, PAR)}
+    assert sorted(kwargs["output_prefix"] for _, _, kwargs in calls) == sorted(
+        f"[6_parallel slice {i}/15] " for i in range(1, 16))
+    feb = next(argv for _, argv, _ in calls if "--start-date=2026-02-01" in argv)
+    assert "--end-date=2026-03-01" in feb
+    assert {key: _labels(feb)[key] for key in ("dit_mode", "dit_iteration",
+                                               "dit_total_iterations")} == {
+        "dit_mode": "6_parallel", "dit_iteration": "10", "dit_total_iterations": "15"}
+
+
+def test_the_base_slices_run_productions_image() -> None:
+    args = _args("--modes", "1_bf@base,6_parallel@base")
+    images = []
+    _slices_run(args, PAR_BASE, lambda image, argv, **kw: images.append(image) or 0)
+
+    assert images == [mod.PRODUCTION_IMAGE] * 2
+
+
+def test_max_concurrent_slices_caps_the_overlap() -> None:
+    args = _args(*WITH_PAR, "--max-concurrent-slices", "3", window=FIFTEEN_MONTHS)
+    args.image_tag = BUILT
+    lock, running, peak, calls = threading.Lock(), [0], [0], []
+
+    def docker_run(image, argv, **kwargs):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+            calls.append(argv)
+        threading.Event().wait(0.01)
+        with lock:
+            running[0] -= 1
+        return 0
+
+    _slices_run(args, PAR, docker_run)
+
+    assert len(calls) == 15 and peak[0] <= 3
+
+
+def test_a_failed_slice_fails_the_variant_after_every_slice_ran() -> None:
+    args = _args(*WITH_PAR, window=FIFTEEN_MONTHS)
+    args.image_tag = BUILT
+    calls = []
+
+    def docker_run(image, argv, **kwargs):
+        calls.append(argv)
+        if "--start-date=2025-09-01" in argv:
+            raise RuntimeError("docker is gone")
+        return 1 if "--start-date=2025-08-01" in argv else 0
+
+    with pytest.raises(mod.ParallelSlicesFailed) as raised:
+        _slices_run(args, PAR, docker_run)
+
+    assert len(calls) == 15
+    assert raised.value.variant == PAR and raised.value.total == 15
+    assert raised.value.failures == (
+        "slice 4/15 [2025-08-01, 2025-08-31]: segment-vessel-daily failed (rc=1)",
+        "slice 5/15 [2025-09-01, 2025-09-30]: RuntimeError: docker is gone",
+    )
+    assert "6_parallel: 2 of 15 slice(s) failed" in str(raised.value)
+
+
+def test_a_slice_not_started_when_the_run_is_asked_to_stop_counts_as_failed() -> None:
+    """One at a time: the first call asks the run to stop (as ``dit run``'s
+    SIGTERM handler does); the 14 slices after it are not started."""
+    args = _args(*WITH_PAR, "--max-concurrent-slices", "1", window=FIFTEEN_MONTHS)
+    args.image_tag = BUILT
+    calls = []
+
+    def docker_run(image, argv, **kwargs):
+        calls.append(argv)
+        runstate.request_stop("SIGTERM in a test")
+        return 0
+
+    with pytest.raises(mod.ParallelSlicesFailed) as raised:
+        _slices_run(args, PAR, docker_run)
+
+    assert len(calls) == 1
+    assert len(raised.value.failures) == 14
+    assert all(failure.endswith("not started: the run was asked to stop (SIGTERM in a test)")
+               for failure in raised.value.failures)
+
+
+def test_a_stop_while_slices_are_queued_starts_none_of_them() -> None:
+    """Three at once: the three first slices are in flight together (a
+    barrier), one of them asks the run to stop, and the 12 queued slices are
+    not started."""
+    args = _args(*WITH_PAR, "--max-concurrent-slices", "3", window=FIFTEEN_MONTHS)
+    args.image_tag = BUILT
+    barrier = threading.Barrier(3, timeout=30)
+    calls = []
+
+    def docker_run(image, argv, **kwargs):
+        calls.append(argv)
+        if barrier.wait() == 0:
+            runstate.request_stop("SIGTERM in a test")
+        barrier.wait()
+        return 0
+
+    with pytest.raises(mod.ParallelSlicesFailed) as raised:
+        _slices_run(args, PAR, docker_run)
+
+    assert len(calls) == 3
+    assert len(raised.value.failures) == 12
+    assert all("not started" in failure for failure in raised.value.failures)
+
+
+class _InterruptMainWait:
+    """``concurrent.futures.wait`` that raises ``KeyboardInterrupt`` in the
+    main thread once the first call has started (Ctrl-C), then lets that call
+    finish; in any other thread it waits as usual."""
+
+    def __init__(self):
+        self.started, self.release = threading.Event(), threading.Event()
+        self._wait = mod.concurrent.futures.wait
+
+    def wait(self, futures, *args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():
+            return self._wait(futures, *args, **kwargs)
+        assert self.started.wait(30)
+        self.release.set()
+        raise KeyboardInterrupt
+
+    def docker_run(self, calls):
+        def run(image, argv, **kwargs):
+            calls.append(argv)
+            self.started.set()
+            assert self.release.wait(30)
+            return 0
+        return run
+
+
+def test_ctrl_c_in_the_wait_starts_no_queued_slice() -> None:
+    args = _args(*WITH_PAR, "--max-concurrent-slices", "1", window=FIFTEEN_MONTHS)
+    args.image_tag = BUILT
+    interrupt, calls = _InterruptMainWait(), []
+
+    with (patch.object(mod.concurrent.futures, "wait", side_effect=interrupt.wait),
+          pytest.raises(KeyboardInterrupt)):
+        _slices_run(args, PAR, interrupt.docker_run(calls))
+
+    # The running slice finished; the 14 queued ones were not started.
+    assert len(calls) == 1
+    assert runstate.stop_requested() == "interrupted"
+
+
+def test_ctrl_c_in_the_wait_of_side_by_side_variants_stops_the_queued_slices() -> None:
+    """With --parallel the variants run in worker threads and the main thread
+    waits in run_all: an interrupt there stops the 6_parallel variant's queued
+    slices too."""
+    args = _stamped(_args(*WITH_PAR, "--parallel", "--max-concurrent-slices", "1",
+                          window=FIFTEEN_MONTHS))
+    args.run_context, args.image_tag = _CTX, BUILT
+    interrupt, calls = _InterruptMainWait(), []
+
+    def docker_run(image, argv, **kwargs):
+        if argv[-1].endswith("_6_parallel"):
+            return interrupt.docker_run(calls)(image, argv, **kwargs)
+        return 0
+
+    with (patch.object(dit_workflow, "read_cache", return_value=None),
+          patch.object(dit_workflow, "expires_at_for", return_value=EXPIRES),
+          patch.object(dit_workflow, "write_cache"),
+          patch.object(mod.dit_docker, "run", side_effect=docker_run),
+          patch.object(mod.concurrent.futures, "wait", side_effect=interrupt.wait),
+          pytest.raises(KeyboardInterrupt)):
+        mod.run_all(args, suffix=SUFFIX, source=PIN)
+
+    assert len(calls) == 1
+    assert runstate.stop_requested() == "interrupted"
+
+
+def test_a_failed_parallel_variant_writes_a_failed_row() -> None:
+    args = _stamped(_args(*WITH_PAR))
+    args.run_context, args.image_tag = _CTX, BUILT
+
+    def january_fails(image, argv, **kwargs):
+        return int("--start-date=2025-01-01" in argv)
+
+    with (patch.object(dit_workflow, "read_cache") as read,
+          patch.object(dit_workflow, "expires_at_for", return_value=EXPIRES),
+          patch.object(dit_workflow, "write_cache") as write,
+          patch.object(mod.dit_docker, "run", side_effect=january_fails),
+          pytest.raises(mod.ParallelSlicesFailed)):
+        mod.run_variant_cached(args, PAR, suffix=SUFFIX, source=PIN)
+
+    read.assert_not_called()
+    (row,), _ = write.call_args
+    assert row.status == "failed"
+    assert row.output_tables == [mod.output_table(args, SUFFIX, PAR)]
+
+
+def test_the_declaration_is_verified_for_month_slices_by_the_15_month_run() -> None:
+    """Owner decision, 2026-12-11: recorded by hand from Cloud Build 4aed1654."""
+    step = mod.declaration()
+
+    assert step.step == mod.STEP
+    assert (step.parallel_slices, step.depends_on_previous_run, step.status) == (
+        dit_orchestration.PARALLEL_ALLOWED, False, dit_orchestration.STATUS_VERIFIED)
+    assert step.source == f"Cloud Build {mod.MEASURED_RUN}"
+    assert "month slices only" in step.reason
+
+
+def _with_declaration(**changes) -> object:
+    """pipe-segment's declarations with the step's entry changed."""
+    orchestration = mod.ps_orchestration.ORCHESTRATION
+    return dataclasses.replace(orchestration, steps=tuple(
+        dataclasses.replace(step, **changes) if step.step == mod.STEP else step
+        for step in orchestration.steps
+    ))
+
+
+#: The step's entry as it was before the owner's decision of 2026-12-11.
+UNKNOWN = {"parallel_slices": dit_orchestration.PARALLEL_UNKNOWN,
+           "depends_on_previous_run": None,
+           "status": dit_orchestration.STATUS_UNTESTED, "source": ""}
+
+
+def _tag(fqn: str) -> str:
+    """The variant tag at the end of an output table of ``_main``'s run."""
+    return fqn.rsplit("exp_abc1234_f00d00_", 1)[1]
+
+
+def test_main_passes_identical_parallel_slices_as_declared(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    rc, b = _main("--modes", "1_bf@base,1_bf,6_parallel@base,6_parallel")
+
+    assert rc == 0
+    assert [(_tag(a), _tag(b_)) for a, b_, _ in b.compared] == [
+        ("1_bf_base", "1_bf"), ("1_bf_base", "6_parallel_base"), ("1_bf_base", "6_parallel")]
+    assert all(kw == {"keys": mod.COMPARE_KEYS, "exact": True} for _, _, kw in b.compared)
+    assert "6_parallel: pass -- the parallel slices gave the same output" in caplog.text
+    assert "As declared." in caplog.text
+    # Verified already: no hint how to record it.
+    assert mod.RECORD_HINT not in caplog.text and "records it" not in caplog.text
+    # 1 + 1 calls and 2 + 2 slices (the default window's months).
+    assert b.calls.count("docker") == 6
+
+
+def test_main_fails_on_a_difference_in_the_parallel_slices(caplog, capsys) -> None:
+    rc, b = _main(*WITH_PAR, compare_rc=lambda a, b_: int(b_.endswith("_6_parallel")))
+
+    assert rc == 1
+    assert "6_parallel: fail -- the parallel slices gave a different output" in caplog.text
+    assert "either the step has a defect under concurrent loads" in caplog.text
+    assert ("6_parallel: judged against the declaration: fail, exit 1, from a difference with "
+            "the reference") in capsys.readouterr().err
+
+
+def test_main_says_when_the_parallel_slices_did_not_differ(capsys) -> None:
+    rc, _ = _main(*WITH_PAR)
+
+    assert rc == 0
+    assert ("6_parallel: judged against the declaration: pass, exit 0, no difference from the "
+            "reference") in capsys.readouterr().err
+
+
+def test_main_with_an_unknown_declaration_uses_the_normal_rule_and_says_how_to_record(
+        caplog, capsys) -> None:
+    """The entry before 2026-12-11: identical exits 0 with the hint how to
+    record it; a difference exits 1."""
+    caplog.set_level(logging.INFO)
+    with patch.object(mod.ps_orchestration, "ORCHESTRATION", _with_declaration(**UNKNOWN)):
+        rc, _ = _main(*WITH_PAR)
+        assert rc == 0
+        assert "6_parallel: declaration unknown -- the parallel slices gave the same output" in (
+            caplog.text)
+        assert mod.RECORD_HINT in caplog.text
+        assert ("6_parallel: judged against the declaration: declaration unknown, exit 0, no "
+                "difference from the reference") in capsys.readouterr().err
+
+        rc, _ = _main(*WITH_PAR, compare_rc=lambda a, b_: int(b_.endswith("_6_parallel")))
+        assert rc == 1
+        assert ("6_parallel: judged against the declaration: declaration unknown, exit 1, "
+                "from a difference with the reference") in capsys.readouterr().err
+
+
+def test_main_with_skip_comparisons_says_no_judgement_ran_for_passed_slices(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    rc, b = _main("--modes", "1_bf@base,6_parallel@base,6_parallel", "--skip-comparisons")
+
+    assert rc == 0 and "compare" not in b.calls
+    assert ("--skip-comparisons: no comparison and no judgement for 6_parallel@base, "
+            "6_parallel (every slice passed)") in caplog.text
+
+
+def test_main_clears_a_stop_request_left_in_the_process() -> None:
+    runstate.request_stop("left over from before this run")
+
+    rc, b = _main(*WITH_PAR)
+
+    assert rc == 0
+    # The reference's call and both slices ran.
+    assert b.calls.count("docker") == 3
+    assert runstate.stop_requested() is None
+
+
+def _main_failing_slice(*cli_args: str):
+    """``main`` with the January slice of every 6_parallel variant failing."""
+    def docker_run(image, argv, **kwargs):
+        b.calls.append("docker")
+        b.docker.append((image, argv, kwargs))
+        b.ran = True
+        return int("_6_parallel" in argv[-1] and "--start-date=2025-01-01" in argv)
+
+    b = _Boundaries()
+    with b.patched(), patch.object(mod.dit_docker, "run", side_effect=docker_run):
+        rc = mod.main(["--experiment-id", "exp", "--dest-dataset", "tech_great_expectations",
+                       *cli_args])
+    return rc, b
+
+
+@pytest.mark.parametrize("parallel", [(), ("--parallel",)])
+def test_main_judges_a_failed_slice_and_still_compares_the_others(parallel, caplog,
+                                                                  capsys) -> None:
+    rc, b = _main_failing_slice("--modes", "1_bf@base,1_bf,6_parallel", *parallel)
+
+    assert rc == 1
+    # Both slices ran; the other pair is compared; the failed variant is
+    # neither checked nor compared.
+    assert b.calls.count("docker") == 4
+    assert [(_tag(a), _tag(b_)) for a, b_, _ in b.compared] == [("1_bf_base", "1_bf")]
+    assert b.calls.count("keys") == 2
+    assert "6_parallel: fail -- at least one parallel slice failed" in caplog.text
+    summary = capsys.readouterr().err
+    assert "6_parallel: 1 of 2 slice(s) failed; not compared" in summary
+    assert ("6_parallel: judged against the declaration: fail, exit 1, from failed slices") in (
+        summary)
+
+
+def test_main_with_an_unknown_declaration_fails_on_a_failed_slice(capsys) -> None:
+    with patch.object(mod.ps_orchestration, "ORCHESTRATION", _with_declaration(**UNKNOWN)):
+        rc, _ = _main_failing_slice("--modes", "1_bf@base,6_parallel")
+
+    assert rc == 1
+    assert ("6_parallel: judged against the declaration: declaration unknown, exit 1, from "
+            "failed slices") in capsys.readouterr().err
+
+
+def test_main_judges_a_failed_slice_also_with_skip_comparisons() -> None:
+    rc, b = _main_failing_slice("--modes", "1_bf@base,6_parallel", "--skip-comparisons")
+
+    assert rc == 1 and "compare" not in b.calls and "keys" not in b.calls
+
+
+def test_main_with_a_forbidden_declaration_reads_a_difference_as_declared(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    forbidden = _with_declaration(parallel_slices=dit_orchestration.PARALLEL_FORBIDDEN)
+    with patch.object(mod.ps_orchestration, "ORCHESTRATION", forbidden):
+        rc, _ = _main(*WITH_PAR, compare_rc=lambda a, b_: int(b_.endswith("_6_parallel")))
+        assert rc == 0
+        assert "as declared" in caplog.text
+        # A difference of a sequential variant still fails next to it.
+        rc, _ = _main("--modes", "1_bf@base,1_bf,6_parallel",
+                      compare_rc=lambda a, b_: int(b_.endswith("_1_bf")))
+        assert rc == 1
+
+
+def test_dry_run_states_the_slices_the_judgement_and_the_warnings(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    rc, b = _main("--dry-run", *WITH_PAR, "--slices", "week")
+
+    assert rc == 0 and "docker" not in b.calls
+    assert "6_parallel slices (week): 2024-12-25..2024-12-29, 2024-12-30..2025-01-05" in (
+        caplog.text)
+    assert "variant 6_parallel: 4 slice(s), 4 at once" in caplog.text
+    assert ("compare 1_bf@base vs 6_parallel exactly on seg_id, ssvid, day, judged against "
+            "the declaration: segment_vessel_daily parallel slices allowed (verified, Cloud "
+            "Build 4aed1654)") in caplog.text
+    assert "6_parallel slice 4/4: 2025-01-13..2025-01-14" in caplog.text
+    (warning,) = [r for r in caplog.records if "share monthly partitions" in r.getMessage()]
+    assert warning.levelname == "WARNING"

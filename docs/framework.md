@@ -157,7 +157,7 @@ A mode is a trigger pattern: one way of orchestrating the pipeline over a date w
 | `3_bftruncate` | A full backfill, then the tail days run again on top of it. |
 | `4_daily` | Every day its own job (pipe-segment: opt-in in `ais.py`, in the default of `segment_vessel_daily.py`). |
 | `4_mutate_recover` | Daily runs on a restricted input, then a recovery (pipe-gaps; opt-in with its own flag). |
-| `6_parallel` | Slices loaded concurrently (port visits step 1; see "Parallel slices"). |
+| `6_parallel` | Slices loaded concurrently (port visits step 1; `segment_vessel_daily.py`, both sides; see "Parallel slices"). |
 | `7_bfdrerun` | `2_bfd`, then the tail days again, in order (port visits; opt-in). |
 | `8_chunks` | Consecutive chunks of the window, in order (`segment_vessel_daily.py`). |
 
@@ -632,7 +632,7 @@ One file per pipeline, `workflows/<pkg>/orchestration.py`, holds a `dit.orchestr
 | `status` | `verified` (the source is a Cloud Build id), `claimed` (the source says who and when), `untested` |
 | `reason` | Why, in words |
 
-Nothing writes `verified` automatically. A result reaches a declaration only through a human edit. Today every declaration is a claim or untested. The seeded table is in [`plan.md`](plan.md) § "Orchestration capabilities".
+Nothing writes `verified` automatically. A result reaches a declaration only through a human edit. Today one declaration is `verified`: pipe-segment's `segment_vessel_daily`, allowed, independent of the previous run, source Cloud Build `4aed1654` (owner decision, 2026-12-11; shown for month slices only). Every other declaration is a claim or untested. The seeded table is in [`plan.md`](plan.md) § "Orchestration capabilities".
 
 ### The judgement
 
@@ -677,7 +677,7 @@ A forbidden step is still run, as a negative test. A failed job is only weak evi
 
 `check_chain` is the counterpart for jobs that run one after the other, each continuing what the jobs before it wrote: the first starts the window, there is no gap, and the last ends the window, so a rerun continues to the end. The incremental variants of `workflows/pipe_segment/ais.py` and `workflows/port_visits/ais.py` (pipe-anchorages PR #184) check every plan with it before anything runs.
 
-One consumer today: mode `6_parallel` of `workflows/port_visits/ais.py`, for its first step. It has not been run.
+Two consumers today: mode `6_parallel` of `workflows/port_visits/ais.py`, for its first step, compared with `1_bf` (not run yet); and mode `6_parallel` of `workflows/pipe_segment/segment_vessel_daily.py` (2026-12-10), on both sides, compared with the run's reference (`1_bf@base` by default), run on the staging datalake's 15 months the same day (Cloud Build `4aed1654`: no difference, no BigQuery limit error). The second also bounds the slices at once by BigQuery's DML places per table (2 running, 20 queued: at most 22; default 15, the most a run has shown without a limit error, not a safe edge) and warns when slices share a monthly partition of its output table ([`workflows/pipe_segment/README.md`](../workflows/pipe_segment/README.md) § "`6_parallel`: slices at the same time").
 
 ---
 
@@ -721,7 +721,7 @@ This guide was written from the code. It was not checked by running anything. In
 Things the code itself says are unverified, and that matter when you rely on them:
 
 - Per-side adjustments have not been used in a run. The table edits are tested with synthetic interfaces only.
-- The parallel-slices mode has not been submitted. Every orchestration declaration is a claim.
+- Port visits' parallel-slices mode has not been submitted; `segment_vessel_daily.py`'s ran once (2026-12-10), and the owner recorded that run (2026-12-11): the one `verified` declaration, for month slices only. Every other orchestration declaration is a claim or untested.
 - `dataflow.jobs.cancel` and table deletion by `cancel_run` under the Cloud Build identity are tested with mocks.
 - The SIGTERM trap looks for jobs in one region only.
 

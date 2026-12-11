@@ -22,7 +22,7 @@ This table is the source of truth for DIT's default version against production's
 | Does a change alter the output? (two refs, same inputs) | a cross-version wrapper: `port_visits/cross_version_ais.py`, `pipe_events/cross_version_fishing.py`, `pipe_segment/identity_match_key.py` |
 | Does my change match what production wrote? | `port_visits/cross_version_ais.py --baseline-production` (port visits only) |
 | Does a recovery backfill after an outage end in the clean state? | `pipe_gaps/outage_recovery.py --synthetic-outage` |
-| Can a step load slices of a window in parallel? | `port_visits/ais.py --modes 1_bf,6_parallel --steps thin_port_messages` (the only test of an orchestration declaration so far) |
+| Can a step load slices of a window in parallel? | `port_visits/ais.py --modes 1_bf,6_parallel --steps thin_port_messages`; `pipe_segment/segment_vessel_daily.py --modes 1_bf@base,6_parallel@base,6_parallel` (2026-12-10; run on the staging datalake's 15 months the same day, Cloud Build `4aed1654`: no difference). Port visits' has not run |
 | Does a change to pipe-segment's `segment-vessel-daily` write what production's release writes, however the window is cut? | `pipe_segment/segment_vessel_daily.py` (PR #257 against v6.1.1; run on staging and on production input, all IDENTICAL) |
 | Does an incremental mode give what a full rebuild gives, against the base version? | variants in the mode-equivalence workflow: `pipe_segment/ais.py` (`--incremental`, PR #227; run), `port_visits/ais.py` (`--incremental`, pipe-anchorages PR #184; run on staging and on April 2026 production data) |
 | Does DIT still run what production runs? | `workflows/composer_drift.py` (reads composer, runs nothing) |
@@ -43,7 +43,7 @@ For encounters and pipe-events, a mode-equivalence run tests the old version DIT
 | [`encounters/vms.py`](encounters/vms.py) | as `encounters/ais.py` (same code, VMS defaults) | as above | none | no | `encounters/vms`, not in sync | as above |
 | [`pipe_segment/identity_match_key.py`](pipe_segment/identity_match_key.py) | bindings pairwise over eight output tables of the six-step segment group, per-table keys | `--binding name=ref` | by copy: `normalized_messages` over the run's dates | no | `pipe_segment/identity_match_key`, in sync; plus a frozen spec for v5.0.3 | `segment`: forbidden (claimed); five steps unknown |
 | [`pipe_segment/ais.py`](pipe_segment/ais.py) | (mode, segmenter) variants pairwise on `segments`, `messages_segmented`, `fragments`; the variants side by side by default since 2026-12-10 (`--no-parallel`: one after the other), each variant's jobs in order | `1_bf`, `2_bfd`, `3_bftruncate`, opt-in `4_daily`; segmenter `incremental` or `full-history` | by copy, as above | no | `pipe_segment/ais`, in sync | as above |
-| [`pipe_segment/segment_vessel_daily.py`](pipe_segment/segment_vessel_daily.py) | (mode, side) variants of the v6 `segment-vessel-daily` step, each with the reference `1_bf@base` (or every pair), exactly, key `seg_id`, `ssvid`, `day` | `1_bf`, `2_bfd`, `3_bftruncate`, `4_daily`, `8_chunks` (`--chunks`); `@base` on production's v6.1.1 image | by copy: `segment_identity_daily` over the window plus its 29-day lookback | yes | `pipe_segment/segment_vessel_daily`, in sync | `segment_vessel_daily`: unknown |
+| [`pipe_segment/segment_vessel_daily.py`](pipe_segment/segment_vessel_daily.py) | (mode, side) variants of the v6 `segment-vessel-daily` step, each with the reference `1_bf@base` (or every pair), exactly, key `seg_id`, `ssvid`, `day` | `1_bf`, `2_bfd`, `3_bftruncate`, `4_daily`, `8_chunks` (`--chunks`); opt-in `6_parallel` (`--slices`, compared with the reference only and judged against the declaration); `@base` on production's v6.1.1 image | by copy: `segment_identity_daily` over the window plus its 29-day lookback | yes; `6_parallel` never reads it | `pipe_segment/segment_vessel_daily`, in sync | `segment_vessel_daily`: allowed (verified, Cloud Build `4aed1654`, month slices) |
 
 Notes on the columns:
 
@@ -75,7 +75,7 @@ A run on the datalake is not comparable with a 2020 result: other vessels, years
 
 ## Orchestration declarations (`orchestration.py`)
 
-Each package has an `orchestration.py` declaring, per pipeline step, whether slices of a window may load in parallel, whether a run depends on the previous one, and on what evidence (`verified` with a Cloud Build id, `claimed` with its source, `untested`). The type and the judgement of a test outcome live in `dit.orchestration`; how the declarations map to Airflow (`depends_on_past`, `max_active_runs`) is in [`docs/plan.md`](../docs/plan.md) § "Orchestration capabilities". Seeded 2026-11-24 from the owner's statements; no declaration is `verified` yet. A run's result is recorded by editing the file, never automatically.
+Each package has an `orchestration.py` declaring, per pipeline step, whether slices of a window may load in parallel, whether a run depends on the previous one, and on what evidence (`verified` with a Cloud Build id, `claimed` with its source, `untested`). The type and the judgement of a test outcome live in `dit.orchestration`; how the declarations map to Airflow (`depends_on_past`, `max_active_runs`) is in [`docs/plan.md`](../docs/plan.md) § "Orchestration capabilities". Seeded 2026-11-24 from the owner's statements. One declaration is `verified`: pipe-segment's `segment_vessel_daily` (owner decision, 2026-12-11, from Cloud Build `4aed1654`; month slices). A run's result is recorded by editing the file, never automatically.
 
 | File | Steps declared | Tested by |
 |---|---|---|
@@ -83,7 +83,7 @@ Each package has an `orchestration.py` declaring, per pipeline step, whether sli
 | `encounters/orchestration.py` | `create_raw_encounters` (allowed, claimed), `merge_encounters` (unknown) | nothing yet |
 | `pipe_events/orchestration.py` | `incremental_events` (forbidden, claimed), three more (unknown) | nothing yet |
 | `pipe_gaps/orchestration.py` | `detect` (forbidden, claimed with "probably") | nothing yet |
-| `pipe_segment/orchestration.py` | `segment` (forbidden, claimed), five more (unknown) | nothing yet |
+| `pipe_segment/orchestration.py` | `segment` (forbidden, claimed), `segment_vessel_daily` (allowed, independent of the previous run; verified, Cloud Build `4aed1654`, for month slices), four more (unknown) | `segment_vessel_daily`: `segment_vessel_daily.py --modes 1_bf@base,6_parallel@base,6_parallel` (run 2026-12-10, `4aed1654`: no difference; recorded by the owner 2026-12-11) |
 
 ## Drift check against production (`composer_drift.py`)
 
@@ -240,3 +240,15 @@ the release in the image), so the three copies differ in what they check, not
 only in their messages. Its slices are a pure `mode_slices` too, the shape of
 port visits', not `dit.slices`: three shapes in a dozen lines. Neither is
 extracted here.
+
+### Note (2026-12-10): a second parallel-slices mode
+
+`pipe_segment/segment_vessel_daily.py` has `6_parallel` now, the second
+consumer of `dit.slices.check_partition` and `dit.orchestration.judge`. What
+runs the slices is copied from `port_visits/ais.py`, not lifted: submit them all
+to a thread pool, await them, list the failures in a `ParallelSlicesFailed`,
+judge the outcome. The two differ in what a slice is (a docker call of a Beam
+step against a BigQuery SQL call), in the reference (`1_bf` against the first
+selected variant), and in their checks (port visits bounds workers by the vCPU
+budget; this one bounds slices at once by BigQuery's DML places per table). A
+third consumer would decide the shape of a shared helper.
