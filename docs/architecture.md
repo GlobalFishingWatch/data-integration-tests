@@ -83,9 +83,11 @@ A workflow file holds what is specific to a pipeline: the steps' command lines, 
 
 ```mermaid
 flowchart TB
-    cli["dit.cli<br/><i>dit run, cache-cancel, composer-dag</i>"]
+    cli["dit.cli<br/><i>dit run, cache-cancel, runlog enrich, composer-dag</i>"]
     wf["workflows/&lt;pkg&gt;/&lt;name&gt;.py<br/><i>main(argv) returns an exit code</i>"]
+    runlog["dit.runlog, dit.dataflow_jobs<br/><i>run log: dit_run_log, dit_run_units</i>"]
     cli --> wf
+    cli --> runlog
 
     subgraph HARNESS["Run harness"]
         direction TB
@@ -97,6 +99,7 @@ flowchart TB
         workflow --> image
         workflow --> cache
     end
+    workflow --> runlog
 
     subgraph EXEC["Execution"]
         direction TB
@@ -132,6 +135,7 @@ flowchart TB
     wf --> DATA
     wf --> SYNC
     wf --> ORCH
+    compare --> runlog
 ```
 
 Module by module: [`framework.md`](framework.md) § 14.

@@ -262,9 +262,41 @@ def airflow_guidance(declaration) -> str: ...
 
 See § "Orchestration capabilities" below.
 
+### `dit.runlog` and `dit.dataflow_jobs` (2026-12-11)
+
+```python
+# dit.runlog -- every function best effort: never raises an Exception
+RUN_LOG_TABLE, RUN_UNITS_TABLE      # tech_great_expectations.dit_run_log, dit_run_units
+def start(workflow_path, argv) -> str | None: ...              # dit run; the invocation id
+def capture_parse_args(module) -> None: ...                    # dit run; keeps the parsed namespace
+def finish(*, result=None, error=None) -> None: ...            # dit run; finished row + Dataflow jobs
+def note_run_context(ctx, *, pipeline=None, runner=None) -> None: ...   # resolve_run_context
+def record_execution(unit, *, run_id, status, started_at, finished_at=None,
+                     output_tables=(), error=None, details=None) -> None: ...  # run_with_cache, outputs_expire
+def record_comparison(table_a, table_b, *, rc, summary, started_at, finished_at=None,
+                      details=None) -> None: ...               # compare_tables
+def note(key, value) -> None: ...                              # a workflow's own extras
+def enrich(invocation, *, run_ids=(), region=None, since=None, until=None,
+           budget_s=600.0) -> int: ...                         # dit runlog enrich
+# dit.dataflow_jobs -- read only
+def collect(run_ids, *, region, since, until=None, budget_s=120.0) -> Collection: ...  # never raises
+```
+
+**Decisions** (owner request of 2026-12-11; record of why in the Plan changelog of the same day, design and queries in [`run-log.md`](run-log.md)):
+
+- **New tables, not wider `dit_runs`.** `dit_runs` is the cache and the cleanup registry, written only by the four workflows with a cache, one row per cached unit; giving it run-level rows or other units would change what a cache lookup and `cancel_run` read. Two new tables: run level (`dit_run_log`) and unit level (`dit_run_units`), joined by `invocation_id`; `dit_runs` joins through `run_ids`.
+- **Append-only event rows, never updated.** A killed run keeps its `started` row; nothing conflicts; `enrich` appends.
+- **Streaming inserts**, not DML: no query job per row (the job metadata view stays clean), about a second per write, and the streaming buffer does not matter without updates. `ignore_unknown_values`, so code may write a field before its column exists.
+- **Typed columns for common queries, JSON for the rest** (`config`, `details`): most additions need no migration.
+- **Capture centrally.** `dit run` (start, finish, the parsed arguments through a wrapper around the module's `parse_args`) and the shared library calls every workflow already makes (`resolve_run_context`, `run_with_cache`, `outputs_expire`, `compare_tables`). No workflow file changes; `note` exists for later needs.
+- **Bounded and best effort.** A write timeout and a circuit breaker per table; a deadline on the Dataflow collection; skipped on SIGTERM.
+- **Tables from a migration** (`migrations/003_run_log.sql`, applied by the owner), as `dit_runs`; runs do no DDL. Until it is applied the first write fails once and the log stays off for that run.
+- **Dataflow from the API, not gcloud**, through `google-auth`'s `AuthorizedSession`: four small GETs per job, eight jobs at a time. Jobs are found by listing the window's `dit-` jobs and reading their labels, because the list call returns none.
+- **Not collected**: Cloud Monitoring time series, per-stage element counts, GitHub pull requests (reasons in [`run-log.md`](run-log.md) § "Not collected").
+
 ### Workflow entry-point convention
 
-A workflow file is a Python module with a `main(argv: Sequence[str] | None = None) -> int` entry point. `dit run <path>` discovers and invokes it; an in-repo workflow can call its own `main()` from a pytest fixture without going through the CLI.
+A workflow file is a Python module with a `main(argv: Sequence[str] | None = None) -> int` entry point. `dit run <path>` discovers and invokes it; an in-repo workflow can call its own `main()` from a pytest fixture without going through the CLI. Since 2026-12-11 `dit run` also wraps a module-level `parse_args`, when there is one, to keep the namespace it returns for the run log (`dit.runlog.capture_parse_args`), and reads a module-level `PIPELINE_NAME`.
 
 ## Phase 1 — Refactor: pipe-gaps moves to the shared repo
 

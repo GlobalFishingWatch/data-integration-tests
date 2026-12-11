@@ -40,7 +40,7 @@ CREATE TABLE `world-fishing-827.tech_great_expectations.dit_runs` (
   -- outputs the run produced (everything dit-cancel + cache-reuse needs)
   output_tables    ARRAY<STRING>,       -- FQN: "project.dataset.table"
   dataflow_job_ids ARRAY<STRING>,
-  cloud_build_id   STRING,              -- nullable; null for local runs
+  cloud_build_id   STRING,              -- nullable; null for local runs. Null for every row before 2026-12-11: cloudbuild-dit.yaml did not pass BUILD_ID into the build step (fixed then)
 
   -- timing / status
   started_at       TIMESTAMP NOT NULL,

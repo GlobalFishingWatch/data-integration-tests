@@ -6,6 +6,38 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-11: a run log in BigQuery
+
+Owner request of 2026-12-11: track every DIT run in BigQuery, with its whole configuration, the most relevant execution details and its results. Design, what each workflow records and example queries: [`docs/run-log.md`](docs/run-log.md).
+
+#### Added
+- **Run log**: every `dit run` writes to two append-only tables in `world-fishing-827.tech_great_expectations` (`migrations/003_run_log.sql`, applied once by the owner):
+  - `dit_run_log`, one row per event of an invocation: `started` (argv, Cloud Build id, DIT and pipeline commits and refs, `git describe`, package versions, the `DIT_*` environment), `run_context` (each run id with its commit, images and digest), `finished` (status, exit code, duration, error and traceback, the parsed arguments as the workflow left them, comparison counts) and `dataflow` (how the job collection went);
+  - `dit_run_units`, one row per `execution` (a mode, variant or binding, with its cache outcome), `comparison` (table-check's row counts and verdict, and its whole JSON summary) and `dataflow_job` (state, times, machine type, maximum and peak workers, vCPU, memory and disk totals, shuffle, worker pool start and stop, per-stage timings, error messages).
+- No workflow file changed: `dit run` records the run and wraps the workflow module's `parse_args`; `resolve_run_context`, `run_with_cache`, `outputs_expire` and `compare_tables` record the units. A binding started by a cross-version wrapper logs under the wrapper's invocation.
+- `dit runlog enrich <invocation_id>`: collects a run's Dataflow jobs again and appends their rows (for a run cut short, cancelled or killed).
+- `DIT_NO_RUN_LOG` switches the log off; `DIT_RUN_LOG_DATAFLOW_SECONDS` bounds the Dataflow collection at the end of a run (default 120 s in Cloud Build, 30 s elsewhere; 0 skips it).
+- Writes survive a short outage: a transient failure keeps the rows and retries after a 60-second cool-off, and the 60 s budget for failed writes counts only trouble since the last write that landed. A row rejected as invalid is dropped alone, logged at error level (`RUN LOG ROW REJECTED`), while the other rows of its request land; only a permanent HTTP error (no table, no permission, a bad request) or invalid rows in two writes in a row switch a table off for the run (`RUN LOG: cannot write`). Requests stay within BigQuery's streaming limits (at most 100 rows and about 5 MB each). While a cancelled build unwinds, unit rows wait until the `finished` row is written.
+- Every row carries its insert id as `row_id`: BigQuery deduplicates a resent row for about a minute only, so the example queries take one row per `row_id`. The migration adds the column with `ADD COLUMN IF NOT EXISTS` too, so re-running it on tables from an earlier version of the file converges them.
+- An insert error the writer cannot read (no usable row index or reason) drops nothing: the rows are kept for the retry, with a warning. Held rows dropped beyond the 500-row cap are counted in a warning.
+- A comparison whose `table-check` could not start is logged as a comparison with status `error` (and counted in `comparisons_error`) before the error is raised as before.
+- New modules `dit.runlog` and `dit.dataflow_jobs` (read-only Dataflow API calls).
+
+#### Fixed
+- **`dit_runs.cloud_build_id` was never filled** (109 rows since 2026-01-01, none with a build id, checked 2026-12-11): `run_with_cache` read the `BUILD_ID` environment variable, which `cloudbuild-dit.yaml` never set. The build step now passes `BUILD_ID` and the build's substitutions (`DIT_BUILD_WORKFLOW`, `DIT_BUILD_PIPELINE`, `DIT_BUILD_ARGS`, `DIT_BUILD_REF`, `DIT_BUILD_DIT_REF`, `DIT_BUILD_BEAM_VERSION`, `DIT_BUILD_DITBOX_IMAGE`). Additive: nothing else reads them.
+
+#### Notes
+- Recording never changes a run: not its exit code, its error, its outputs or its cache keys (no workflow file and no cache-key code changed; tests compare the cache row with the log on and off). Every write is best effort, with a deadline; a table switched off is left alone for the rest of the run (and the Dataflow collection is then skipped, as it is while the unit table cools off). `dit_runs.cloud_build_id` starts being filled for Cloud Build runs; it is in no cache key.
+- Personal email addresses in recorded text (Google API errors name the caller) are written as `<email>`; service accounts are kept. URLs lose their user information (`https://user:token@host`). Work artifacts (personal scratch dataset names, branch names, experiment ids) are recorded as given.
+- **The Cloud Build smoke test, after the migration, gates the merge** (`docs/run-log.md` § "Checking it in Cloud Build"): `config` and `details` must land as JSON objects, with no rejected row.
+- **Found, not fixed:** `cancel_run` (`make dit-cancel`, the SIGTERM trap) finds a run's Dataflow jobs with `gcloud dataflow jobs list --filter=labels.dit_run_id=...`, which matches nothing: Dataflow's list call returns no labels (checked 2026-12-11). So those paths cancel no Dataflow job; they still drop the run's recorded tables.
+
+#### Verified
+- The full suite (2,869 passed, 6 skipped, 3 xfailed; 194 tests new, among them one per shipped workflow checking that `dit run` captures its parsed arguments). The Dataflow list order, read only: newest first by `createTime` over 1,000 jobs, with 28 inversions of under 0.8 s (the API documents no order, so the listing stops only after two pages more than an hour older than the window). A real SIGTERM to a logged local `dit run`: exit 143 kept, `finished` row `cancelled`. The DDL validated by a BigQuery dry run, nothing created; every SQL example of `docs/run-log.md` validated by dry runs against stand-ins of the new tables. The Dataflow collection, read-only from a laptop against one past run (`pipe_segment/ais.py`, 2026-12-10): 6 of 6 jobs found among 300 listed, every field filled, 5.7 s. A real workflow's `--dry-run` through `dit run` with the writer replaced by a file: `started` and `finished` rows with 43 parsed arguments.
+
+#### Not verified
+- Nothing ran in Cloud Build and no row was written to BigQuery: the inserts as `automated-testing@`, its Dataflow read permissions, and the `finished` row of a cancelled build (Cloud Build's grace period after SIGTERM) are unchecked. The smoke commands are in `docs/run-log.md` § "Checking it in Cloud Build".
+
 ### 2026-12-11: `segment_vessel_daily` recorded as verified
 
 #### Changed

@@ -3,6 +3,11 @@
 This module is deliberately a shim. New comparison features (tolerances,
 output formats, dimensional breakdowns, ignore-columns) belong upstream in
 ``table_identical_checks``; do not grow them here.
+
+Each comparison is also written to the run log (``dit.runlog.record_comparison``:
+table-check's own JSON summary, which this module reads anyway, with its row
+counts and verdict). That is logging, not a comparison feature; it is best
+effort and a no-op outside ``dit run``.
 """
 
 from __future__ import annotations
@@ -12,7 +17,10 @@ import logging
 import subprocess
 import tempfile
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
+
+from dit import runlog
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +101,16 @@ def compare_tables(
 
     target_a = f"{table_a}{view_suffix}"
     target_b = f"{table_b}{view_suffix}"
+    started_at = datetime.now(timezone.utc)
+    options = {"keys": list(keys), "exact": exact, "tolerance": dict(tolerance or {})}
+
+    def log(rc: int, summary: dict | None, exit_code: int) -> int:
+        # The run log's comparison row, from the summary table-check already
+        # wrote (best effort; a no-op outside `dit run`).
+        runlog.record_comparison(target_a, target_b, rc=rc, summary=summary,
+                                 started_at=started_at,
+                                 details={**options, "table_check_exit_code": exit_code})
+        return rc
 
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
         json_path = Path(f.name)
@@ -114,20 +132,30 @@ def compare_tables(
             cmd += ["--tolerance=0", "--rel-tolerance=0"]
 
         logger.info("running: %s", " ".join(cmd))
-        result = subprocess.run(cmd, check=False)
+        try:
+            result = subprocess.run(cmd, check=False)
+        except Exception as exc:
+            # table-check could not even start (not installed, ...): log a
+            # comparison row with the error, then raise as before.
+            runlog.record_comparison(
+                target_a, target_b, rc=1, summary=None, started_at=started_at,
+                details={**options, "error_class": type(exc).__name__,
+                         "error_message": str(exc)[:2000]},
+            )
+            raise
 
         if not json_path.exists() or json_path.stat().st_size == 0:
             # Subprocess didn't produce a summary -- treat as failure.
             logger.warning("table-check produced no JSON output; falling back to exit code rc=%d",
                            result.returncode)
-            return result.returncode or 1
+            return log(result.returncode or 1, None, result.returncode)
 
         try:
             data = json.loads(json_path.read_text())
         except json.JSONDecodeError as exc:
             logger.warning("table-check JSON unparseable (%s); falling back to exit code rc=%d",
                            exc, result.returncode)
-            return result.returncode or 1
+            return log(result.returncode or 1, None, result.returncode)
 
         diff_rows = (
             int(data.get("rows_only_in_a", 0))
@@ -139,6 +167,7 @@ def compare_tables(
         # Clamp to 0/1 so callers using this as a sys.exit() code don't hit
         # OS truncation (exit codes are mod-256); see the docstring for the
         # full reasoning.
-        return 1 if diff_rows > 0 else 0
+        return log(1 if diff_rows > 0 else 0, data if isinstance(data, dict) else None,
+                   result.returncode)
     finally:
         json_path.unlink(missing_ok=True)

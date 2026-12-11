@@ -13,11 +13,12 @@ import os
 import signal
 import sys
 import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 import click
 
-from dit import runstate
+from dit import runlog, runstate
 
 
 @click.group()
@@ -229,6 +230,11 @@ def run(workflow_path: Path, workflow_args: tuple[str, ...]) -> None:
     Installs a SIGTERM trap first: a cancelled run (Cloud Build cancellation,
     force-push to a PR-triggered build) tears down its own Dataflow jobs
     instead of orphaning them. See :func:`_on_sigterm`.
+
+    Every run is recorded in the run log (:mod:`dit.runlog`): a ``started``
+    row before the workflow loads, a ``finished`` row (and the run's Dataflow
+    jobs) after it ends, however it ends. Best effort: the log never changes
+    the exit code or the error. ``DIT_NO_RUN_LOG`` switches it off.
     """
     _install_sigterm_handler()
     _ensure_workflows_root_on_path(workflow_path)
@@ -237,17 +243,29 @@ def run(workflow_path: Path, workflow_args: tuple[str, ...]) -> None:
         click.echo(f"could not load workflow at {workflow_path}", err=True)
         sys.exit(2)
 
-    module = _exec_workflow_module(spec)
+    runlog.start(workflow_path, workflow_args)
+    result = None
+    error: BaseException | None = None
+    try:
+        module = _exec_workflow_module(spec)
 
-    workflow_main = getattr(module, "main", None)
-    if workflow_main is None:
-        click.echo(
-            f"workflow {workflow_path} has no main() entry point",
-            err=True,
-        )
-        sys.exit(2)
+        workflow_main = getattr(module, "main", None)
+        if workflow_main is None:
+            click.echo(
+                f"workflow {workflow_path} has no main() entry point",
+                err=True,
+            )
+            sys.exit(2)
 
-    sys.exit(workflow_main(list(workflow_args)))
+        runlog.capture_parse_args(module)
+        result = workflow_main(list(workflow_args))
+    except BaseException as exc:  # recorded, then re-raised unchanged
+        error = exc
+        raise
+    finally:
+        runlog.finish(result=result, error=error)
+
+    sys.exit(result)
 
 
 @main.command("cache-cancel")
@@ -275,6 +293,52 @@ def cache_cancel(run_id: str, region: str | None) -> None:
     except ValueError as e:
         click.echo(str(e), err=True)
         sys.exit(1)
+
+
+@main.group("runlog")
+def runlog_group() -> None:
+    """The run log (tech_great_expectations.dit_run_log and dit_run_units)."""
+
+
+def _utc_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+@runlog_group.command("enrich")
+@click.argument("invocation_id")
+@click.option("--run-id", "run_ids", multiple=True,
+              help="A run id of the invocation (repeatable). Default: from the run log.")
+@click.option("--region", default=None,
+              help="Dataflow region. Default: the run's --dataflow-region, else us-central1.")
+@click.option("--since", default=None,
+              help="ISO time the run started (UTC if no zone). Default: from the run log.")
+@click.option("--until", default=None,
+              help="ISO time the run ended. Default: its finished row, else now.")
+@click.option("--budget-seconds", default=600.0, show_default=True, type=float,
+              help="Stop reading Dataflow after this many seconds.")
+def runlog_enrich(
+    invocation_id: str, run_ids: tuple[str, ...], region: str | None,
+    since: str | None, until: str | None, budget_seconds: float,
+) -> None:
+    """Collect the Dataflow jobs of INVOCATION_ID again and append their rows.
+
+    For a run whose collection at its end was cut short (its `dataflow` row
+    says complete=false), cancelled, or killed. Reads the run log for the run
+    ids and time window (one small query) unless --run-id and --since are both
+    given. Appends; queries take each job's latest row. Read-only on Dataflow.
+    """
+    try:
+        written = runlog.enrich(
+            invocation_id, run_ids=run_ids, region=region, since=_utc_time(since),
+            until=_utc_time(until), budget_s=budget_seconds,
+        )
+    except ValueError as e:
+        click.echo(str(e), err=True)
+        sys.exit(1)
+    click.echo(f"invocation {invocation_id}: {written} Dataflow job row(s) written")
 
 
 @main.command("composer-dag")
