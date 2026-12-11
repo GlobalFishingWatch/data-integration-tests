@@ -154,6 +154,43 @@ def test_redact_env_keeps_an_allowlist_and_redacts_secrets():
     }
 
 
+def test_scrub_replaces_personal_email_addresses():
+    text = ("User someone.else@example.org does not have bigquery.jobs.create; "
+            "as automated-testing@world-fishing-827.iam.gserviceaccount.com; "
+            "remote git@github.com:o/r.git")
+    assert runlog.scrub(text, home="") == (
+        "User <email> does not have bigquery.jobs.create; "
+        "as automated-testing@world-fishing-827.iam.gserviceaccount.com; "
+        "remote git@github.com:o/r.git"
+    )
+
+
+def test_an_error_message_is_scrubbed_in_the_finished_row(session, run_log):
+    runlog.finish(error=RuntimeError("403: someone@example.org lacks access"))
+    (row,) = _rows(run_log, event=runlog.EVENT_FINISHED)
+    assert "someone@example.org" not in json.dumps(row)
+    assert "<email>" in row["error_message"]
+
+
+def test_the_builds_args_are_redacted_as_argv():
+    env = {"DIT_BUILD_ARGS": "--modes 1_bf --api-token s3cret --source 'a b'"}
+    assert runlog.redact_env(env) == {
+        "DIT_BUILD_ARGS": f"--modes 1_bf --api-token '{runlog.REDACTED}' --source 'a b'",
+    }
+    assert runlog.redact_env({"DIT_BUILD_ARGS": "--x 'unbalanced"}) == {
+        "DIT_BUILD_ARGS": runlog.REDACTED,
+    }
+
+
+@pytest.mark.parametrize(("key", "secret"), [
+    ("auth", True), ("--auth-header", True), ("x_auth", True), ("authorization", True),
+    ("oauth_client", True), ("public_authorizations", False), ("author", False),
+    ("compare_keys", False), ("cache_key", False), ("service_account", False),
+])
+def test_secret_keys(key, secret):
+    assert runlog.is_secret_key(key) is secret
+
+
 def test_sanitize_remote_drops_credentials():
     assert runlog.sanitize_remote("https://user:pw@github.com/o/r.git") == \
         "https://github.com/o/r.git"
@@ -467,6 +504,16 @@ def test_a_zero_budget_skips_the_collection(session, run_log, monkeypatch):
     assert "skipped" in _json(event, "details")["note"]
 
 
+def test_no_collection_once_a_table_cannot_be_written(session, run_log, monkeypatch):
+    # E.g. before the migration is applied: rows would go nowhere, so Dataflow
+    # is not read for up to the budget.
+    runlog.note_run_context(_ctx())
+    monkeypatch.setitem(runlog._writer.broken, runlog.RUN_UNITS_TABLE, "NotFound")
+    with patch.object(dataflow_jobs, "collect") as collect:
+        runlog.finish(result=0)
+    collect.assert_not_called()
+
+
 def test_the_real_collection_failing_is_only_a_row(session, run_log):
     # conftest makes the Dataflow session refuse to be built: a run on a
     # machine without credentials.
@@ -637,6 +684,29 @@ def test_run_with_cache_logs_a_failure_and_still_raises_it(session, run_log):
     assert [r["status"] for r in rows] == [runlog.UNIT_FAILED, runlog.UNIT_FAILED]
     # The cache rows are as before: a failed row for a recorded failure only.
     assert [w.status for w in written] == [dit_workflow.STATUS_FAILED]
+
+
+def test_the_failed_cache_row_is_written_before_the_log_row(session, run_log):
+    def fail():
+        raise Failed("slice failed")
+
+    with pytest.raises(Failed):
+        _run_with_cache(execute_fn=fail, record_failures=(Failed,),
+                        written=_Recorder(run_log))
+    order = [table for table, _ in run_log if table in ("dit_runs", runlog.RUN_UNITS_TABLE)]
+    assert order == ["dit_runs", runlog.RUN_UNITS_TABLE]
+
+
+class _Recorder(list):
+    """Appends cache rows to the run-log list, to see the order of writes."""
+
+    def __init__(self, run_log):
+        super().__init__()
+        self._run_log = run_log
+
+    def append(self, row):
+        self._run_log.append(("dit_runs", {"status": row.status}))
+        super().append(row)
 
 
 def test_the_log_does_not_change_the_cache_row(session, run_log):

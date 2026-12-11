@@ -1571,11 +1571,11 @@ def run_with_cache(
                             label=log_label or key_short, log_unit=False):
             execute_fn(**execute_kwargs)
     except BaseException as exc:
+        # The cleanup row first (cancel_run needs it), the log row after.
+        if isinstance(exc, record_failures):
+            _record_failed_run(record, started_at, label=label, key_short=key_short,
+                               run_id=ctx.run_id)
         log_unit(exc)
-        if not isinstance(exc, record_failures):
-            raise
-        _record_failed_run(record, started_at, label=label, key_short=key_short,
-                           run_id=ctx.run_id)
         raise
     record(STATUS_SUCCEEDED, started_at)
     log_unit(None)

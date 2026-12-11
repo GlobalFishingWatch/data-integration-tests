@@ -118,10 +118,12 @@ steps:
       # workflow's caller-supplied named volume (`gcp`) instead, populated
       # locally via `gcloud auth application-default login`.
       - 'DIT_CLOUD_MODE=1'
-      # The build's id and its substitutions, for the run log (src/dit/runlog.py)
-      # and dit_runs.cloud_build_id. Cloud Build substitutes these in the config
-      # only; a step's environment has none of them unless they are passed here.
-      # Additive: nothing else in DIT reads them.
+      # The build's id and its substitutions, for the run log (src/dit/runlog.py).
+      # Cloud Build substitutes these in the config only; a step's environment
+      # has none of them unless they are passed here. BUILD_ID also fills
+      # dit_runs.cloud_build_id (dit.workflow.run_with_cache reads it), which was
+      # NULL for every cloud run before 2026-12-11; it is in no cache key. The
+      # DIT_BUILD_* variables are read by the run log only.
       - 'BUILD_ID=$BUILD_ID'
       - 'DIT_BUILD_WORKFLOW=${_WORKFLOW}'
       - 'DIT_BUILD_PIPELINE=${_PIPELINE}'

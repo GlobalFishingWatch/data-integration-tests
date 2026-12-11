@@ -50,8 +50,10 @@ under the parent's invocation ("attached").
 
 **Never recorded**: credentials. The environment is an allowlist (``DIT_*``,
 ``BUILD_ID``), any key that looks like a secret is redacted,
-in the environment, argv and the parsed arguments, and the home directory is
-written as ``~``. No user name, host name or account email.
+in the environment, argv (also the build's ``DIT_BUILD_ARGS``) and the parsed
+arguments, the home directory is written as ``~``, and email addresses other
+than service accounts' as ``<email>`` (Google API errors name the caller). No
+user name or host name.
 """
 
 from __future__ import annotations
@@ -138,12 +140,30 @@ _INTERRUPT_EXIT_CODE = 130
 
 #: Environment keys kept besides ``DIT_*``.
 ENV_KEYS = ("BUILD_ID",)
-#: A key (env var, flag, attribute) whose value is never recorded.
+#: A key (env var, flag, attribute) whose value is never recorded. ``auth``
+#: and ``authorization`` only as words of their own (``auth``,
+#: ``--auth-header``, ``authorization``), so names such as
+#: ``public_authorizations`` are kept.
 SECRET_RE = re.compile(
-    r"token|secret|passw|credential|private|api_?key|access_?key|account_?key|key_?file|auth",
+    r"token|secret|passw|credential|private|api_?key|access_?key|account_?key|key_?file"
+    r"|oauth|(?:^|[_-])auth(?:orization)?(?:[_-]|$)",
     re.IGNORECASE,
 )
 REDACTED = "<redacted>"
+#: The environment variable holding the build's ``_ARGS``: its value is argv,
+#: so it is redacted as argv is.
+ARGS_ENV = "DIT_BUILD_ARGS"
+#: An email address. Kept: service accounts (not personal, and useful when a
+#: permission fails) and ``git@`` (remote URLs). Anything else becomes
+#: ``<email>``: Google API errors name the caller's account.
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+
+
+def _email(match: re.Match[str]) -> str:
+    text = match.group(0)
+    if text.lower().endswith(".gserviceaccount.com") or text.startswith("git@"):
+        return text
+    return "<email>"
 
 #: Distributions whose versions are recorded when installed.
 PACKAGES = (
@@ -178,11 +198,14 @@ def _home() -> str:
 
 
 def scrub(text: str, home: str | None = None) -> str:
-    """``text`` with the home directory written as ``~`` and cut to
+    """``text`` with the home directory written as ``~``, personal email
+    addresses as ``<email>`` (:data:`_EMAIL_RE`), and cut to
     :data:`MAX_STRING_CHARS`."""
     home = _home() if home is None else home
     if home and home != "/" and home in text:
         text = text.replace(home, "~")
+    if "@" in text:
+        text = _EMAIL_RE.sub(_email, text)
     if len(text) > MAX_STRING_CHARS:
         text = text[:MAX_STRING_CHARS] + f"...[{len(text) - MAX_STRING_CHARS} chars cut]"
     return text
@@ -283,11 +306,28 @@ def redact_argv(argv: Sequence[str], home: str | None = None) -> list[str]:
     return out
 
 
+def _redact_args_value(value: str, home: str | None) -> str:
+    """A command line held in one string, redacted as argv is. Pure."""
+    import shlex
+
+    try:
+        return shlex.join(redact_argv(shlex.split(value), home))
+    except ValueError:  # unbalanced quotes: keep nothing rather than guess
+        return REDACTED
+
+
 def redact_env(environ: Mapping[str, str], home: str | None = None) -> dict[str, str]:
     """The ``DIT_*`` and :data:`ENV_KEYS` variables of ``environ``, secrets
-    redacted. Pure."""
+    redacted; :data:`ARGS_ENV` redacted as argv. Pure."""
+    def value(key: str, raw: str) -> str:
+        if is_secret_key(key):
+            return REDACTED
+        if key == ARGS_ENV:
+            return _redact_args_value(raw, home)
+        return scrub(raw, home)
+
     return {
-        k: (REDACTED if is_secret_key(k) else scrub(str(v), home))
+        k: value(k, str(v))
         for k, v in sorted(environ.items())
         if k.startswith("DIT_") or k in ENV_KEYS
     }
@@ -810,6 +850,9 @@ def finish(*, result: Any = None, error: BaseException | None = None) -> None:
             _write(RUN_LOG_TABLE, rows)
             return
         _write(RUN_LOG_TABLE, rows)
+        if session.parsed is None:
+            logger.info("run log: the workflow's parsed arguments were not captured (its "
+                        "main does not call a module-level parse_args); config is empty")
         if run_ids and getattr(session.parsed, "runner", None) not in LOCAL_RUNNERS:
             collect_and_record(session, run_ids, since=session.started_at, until=finished_at,
                                region=dataflow_region(session.parsed),
@@ -891,7 +934,15 @@ def collect_and_record(session: _Session, run_ids: Sequence[str], *, since: date
                        until: datetime | None, region: str, budget_s: float,
                        collected_by: str) -> int:
     """Collect the Dataflow jobs of ``run_ids`` and write a ``dataflow_job``
-    row each and one ``dataflow`` event row. Returns the jobs written."""
+    row each and one ``dataflow`` event row. Returns the jobs written.
+    Skipped when a write to either table has already failed in this process
+    (the circuit breaker): its rows would go nowhere, so reading Dataflow for
+    up to ``budget_s`` would only lengthen the run."""
+    broken = [t for t in (RUN_LOG_TABLE, RUN_UNITS_TABLE) if t in _writer.broken]
+    if broken:
+        logger.info("run log: Dataflow jobs not collected: %s cannot be written",
+                    ", ".join(broken))
+        return 0
     if budget_s <= 0:
         _write(RUN_LOG_TABLE, [_dataflow_event_row(
             session, run_ids, None, f"skipped: {DATAFLOW_BUDGET_ENV}=0",
