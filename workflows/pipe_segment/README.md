@@ -35,7 +35,9 @@ day before its range. It has two segmenters:
 
 The owner's statement that `segment` must run sequentially (no parallel
 slices) is recorded in [`orchestration.py`](orchestration.py), as `claimed`,
-not verified. The other five steps are `unknown`. It is about the jobs that
+not verified. `segment_vessel_daily` is `verified` since 2026-12-11 (parallel
+slices allowed, for month slices; § "`6_parallel`: slices at the same time").
+The other four steps are `unknown`. The segmenter's claim is about the jobs that
 build one set of tables: `ais.py` runs its variants side by side by default
 since 2026-12-10, but each variant has its own tables and runs its jobs in
 order.
@@ -193,8 +195,14 @@ BigQuery limit error (Cloud Build `4aed1654`; "The 15-month run" below).
 day's output reads only `segment_identity_daily` over `[D - 29, D]`, never
 the step's own output (`src/pipe_segment/pipelines/segment_vessel_daily/main.py`,
 `assets/queries/segment_vessel_daily.sql.j2`, read with `git show`). So the
-days are independent at the data level. The step's declaration is `unknown`
-(`orchestration.py`); this mode tests it.
+days are independent at the data level. This mode tests it.
+
+**The declaration, since 2026-12-11** (owner decision): `allowed`,
+independent of the previous run, `verified`, source Cloud Build `4aed1654` (the
+15-month run below). Its scope: month slices of the staging datalake.
+Slices within one month (which delete and append in one partition at once)
+are untested; the plan still warns about them. Before the decision the entry
+was `unknown` and `untested`.
 
 **What it does.**
 
@@ -214,9 +222,11 @@ days are independent at the data level. The step's declaration is `unknown`
   entries alone is refused.
 - The outcome (identical, different, or a slice failed) is judged against
   the declaration (`dit.orchestration.judge`, [`docs/framework.md`](../../docs/framework.md)
-  § 11). With `unknown`, a difference or a failed slice exits 1. The log says
-  how a passing run can be recorded: by hand, in `orchestration.py`. Nothing
-  changes the declaration automatically.
+  § 11). With `allowed`, identical passes, and a difference or a failed slice
+  fails (exit 1): either the step has a defect under concurrent loads, or the
+  declaration is wrong. (With `unknown`, as before 2026-12-11, the exit codes
+  are the same and the log says how to record a passing run.) Nothing changes
+  the declaration automatically.
 - A failed slice does not stop the others. Once all are done, the failures
   are listed, the variant is neither checked nor compared, and its run-cache
   row is written with status `failed` (so `make dit-cancel` finds the table).
@@ -291,7 +301,7 @@ no partition, and 15 at once is the default, so the plan warns about nothing.
 run `727a0df3fb4e`, experiment `pr257-dl15`, DIT 763df70; § "Run history"):
 build 19:18 to 19:48 UTC, 30 minutes. All 6 comparisons IDENTICAL against
 `1_bf@base`, 315,115 rows each; both `6_parallel` variants judged against the
-`unknown` declaration: exit 0, no difference. The copy was 0.23 GB (BigQuery
+declaration as it was then, `unknown`: exit 0, no difference. The copy was 0.23 GB (BigQuery
 dry run). Times from the log:
 
 | Variant | Calls | Time |
@@ -303,8 +313,9 @@ dry run). Times from the log:
 | `8_chunks` | 31 calls in order | to 19:30:55 |
 
 So 15 slices at once ran v6.1.1's 457 day queries about 9 times faster than
-one call. The declaration is still `unknown`: one passing run is evidence the
-owner may record by hand in `orchestration.py` (with the Cloud Build id).
+one call. On 2026-12-11 the owner recorded this run in `orchestration.py`:
+`segment_vessel_daily` is `verified`, parallel slices allowed, for month
+slices (above). A run judged against it now reads "pass" when identical.
 
 ### Input and pin
 
@@ -440,9 +451,10 @@ production's input (§ "Run history").
 - Checked by `4aed1654` (2026-12-10): `6_parallel` on both sides, 15 month
   slices at once per table, identical to `1_bf@base`, with no BigQuery limit
   error, and gfw-common's 412 retry of the metadata update held (20 retries,
-  all recovered). Not checked: slices that share a month (whether a `DELETE`
-  matching no row conflicts), more than 15 at once, a failed slice or a cancel
-  on a real build (tested against mocks only).
+  all recovered). The owner recorded it on 2026-12-11: the step's declaration
+  is `verified` (allowed, for month slices). Not checked: slices that share a
+  month (whether a `DELETE` matching no row conflicts), more than 15 at once,
+  a failed slice or a cancel on a real build (tested against mocks only).
 
 ## No satellite timing offsets in DIT
 
@@ -741,5 +753,5 @@ columns of `segments` and `fragments` are compared as multisets by
 | [`adjustments.py`](adjustments.py) | Declared per-side adjustments of pipe-segment's interface, and the version reads |
 | [`segment_vessel_daily.py`](segment_vessel_daily.py) | Mode equivalence, base against head, of the v6 `segment-vessel-daily` step (pipe-segment PR #257 against v6.1.1) |
 | [`composer_drift.py`](composer_drift.py) | Drift specs of both older workflows against the AIS v3 DAG, plus the frozen v5.0.3 spec, and of `segment_vessel_daily.py` against the AIS v5 DAG |
-| [`orchestration.py`](orchestration.py) | Orchestration declarations of the six steps |
+| [`orchestration.py`](orchestration.py) | Orchestration declarations of the six steps (`segment_vessel_daily` verified since 2026-12-11) |
 | [`RUN_INSTRUCTIONS.md`](RUN_INSTRUCTIONS.md) | Setup, commands, how to read results, cleanup, troubleshooting |

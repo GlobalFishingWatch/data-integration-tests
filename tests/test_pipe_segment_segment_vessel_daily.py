@@ -1498,12 +1498,30 @@ def test_a_failed_parallel_variant_writes_a_failed_row() -> None:
     assert row.output_tables == [mod.output_table(args, SUFFIX, PAR)]
 
 
-def test_the_declaration_is_unknown_and_untouched() -> None:
+def test_the_declaration_is_verified_for_month_slices_by_the_15_month_run() -> None:
+    """Owner decision, 2026-12-11: recorded by hand from Cloud Build 4aed1654."""
     step = mod.declaration()
 
     assert step.step == mod.STEP
-    assert (step.parallel_slices, step.status) == (
-        dit_orchestration.PARALLEL_UNKNOWN, dit_orchestration.STATUS_UNTESTED)
+    assert (step.parallel_slices, step.depends_on_previous_run, step.status) == (
+        dit_orchestration.PARALLEL_ALLOWED, False, dit_orchestration.STATUS_VERIFIED)
+    assert step.source == f"Cloud Build {mod.MEASURED_RUN}"
+    assert "month slices only" in step.reason
+
+
+def _with_declaration(**changes) -> object:
+    """pipe-segment's declarations with the step's entry changed."""
+    orchestration = mod.ps_orchestration.ORCHESTRATION
+    return dataclasses.replace(orchestration, steps=tuple(
+        dataclasses.replace(step, **changes) if step.step == mod.STEP else step
+        for step in orchestration.steps
+    ))
+
+
+#: The step's entry as it was before the owner's decision of 2026-12-11.
+UNKNOWN = {"parallel_slices": dit_orchestration.PARALLEL_UNKNOWN,
+           "depends_on_previous_run": None,
+           "status": dit_orchestration.STATUS_UNTESTED, "source": ""}
 
 
 def _tag(fqn: str) -> str:
@@ -1511,7 +1529,7 @@ def _tag(fqn: str) -> str:
     return fqn.rsplit("exp_abc1234_f00d00_", 1)[1]
 
 
-def test_main_passes_identical_parallel_slices_and_says_how_to_record_it(caplog) -> None:
+def test_main_passes_identical_parallel_slices_as_declared(caplog) -> None:
     caplog.set_level(logging.INFO)
     rc, b = _main("--modes", "1_bf@base,1_bf,6_parallel@base,6_parallel")
 
@@ -1519,9 +1537,10 @@ def test_main_passes_identical_parallel_slices_and_says_how_to_record_it(caplog)
     assert [(_tag(a), _tag(b_)) for a, b_, _ in b.compared] == [
         ("1_bf_base", "1_bf"), ("1_bf_base", "6_parallel_base"), ("1_bf_base", "6_parallel")]
     assert all(kw == {"keys": mod.COMPARE_KEYS, "exact": True} for _, _, kw in b.compared)
-    assert "6_parallel: declaration unknown -- the parallel slices gave the same output" in (
-        caplog.text)
-    assert mod.RECORD_HINT in caplog.text
+    assert "6_parallel: pass -- the parallel slices gave the same output" in caplog.text
+    assert "As declared." in caplog.text
+    # Verified already: no hint how to record it.
+    assert mod.RECORD_HINT not in caplog.text and "records it" not in caplog.text
     # 1 + 1 calls and 2 + 2 slices (the default window's months).
     assert b.calls.count("docker") == 6
 
@@ -1530,18 +1549,38 @@ def test_main_fails_on_a_difference_in_the_parallel_slices(caplog, capsys) -> No
     rc, b = _main(*WITH_PAR, compare_rc=lambda a, b_: int(b_.endswith("_6_parallel")))
 
     assert rc == 1
-    assert "6_parallel: declaration unknown -- the parallel slices gave a different output" in (
-        caplog.text)
-    assert ("6_parallel: judged against the declaration: declaration unknown, exit 1, from a "
-            "difference with the reference") in capsys.readouterr().err
+    assert "6_parallel: fail -- the parallel slices gave a different output" in caplog.text
+    assert "either the step has a defect under concurrent loads" in caplog.text
+    assert ("6_parallel: judged against the declaration: fail, exit 1, from a difference with "
+            "the reference") in capsys.readouterr().err
 
 
 def test_main_says_when_the_parallel_slices_did_not_differ(capsys) -> None:
     rc, _ = _main(*WITH_PAR)
 
     assert rc == 0
-    assert ("6_parallel: judged against the declaration: declaration unknown, exit 0, no "
-            "difference from the reference") in capsys.readouterr().err
+    assert ("6_parallel: judged against the declaration: pass, exit 0, no difference from the "
+            "reference") in capsys.readouterr().err
+
+
+def test_main_with_an_unknown_declaration_uses_the_normal_rule_and_says_how_to_record(
+        caplog, capsys) -> None:
+    """The entry before 2026-12-11: identical exits 0 with the hint how to
+    record it; a difference exits 1."""
+    caplog.set_level(logging.INFO)
+    with patch.object(mod.ps_orchestration, "ORCHESTRATION", _with_declaration(**UNKNOWN)):
+        rc, _ = _main(*WITH_PAR)
+        assert rc == 0
+        assert "6_parallel: declaration unknown -- the parallel slices gave the same output" in (
+            caplog.text)
+        assert mod.RECORD_HINT in caplog.text
+        assert ("6_parallel: judged against the declaration: declaration unknown, exit 0, no "
+                "difference from the reference") in capsys.readouterr().err
+
+        rc, _ = _main(*WITH_PAR, compare_rc=lambda a, b_: int(b_.endswith("_6_parallel")))
+        assert rc == 1
+        assert ("6_parallel: judged against the declaration: declaration unknown, exit 1, "
+                "from a difference with the reference") in capsys.readouterr().err
 
 
 def test_main_with_skip_comparisons_says_no_judgement_ran_for_passed_slices(caplog) -> None:
@@ -1590,11 +1629,20 @@ def test_main_judges_a_failed_slice_and_still_compares_the_others(parallel, capl
     assert b.calls.count("docker") == 4
     assert [(_tag(a), _tag(b_)) for a, b_, _ in b.compared] == [("1_bf_base", "1_bf")]
     assert b.calls.count("keys") == 2
-    assert "6_parallel: declaration unknown -- at least one parallel slice failed" in caplog.text
+    assert "6_parallel: fail -- at least one parallel slice failed" in caplog.text
     summary = capsys.readouterr().err
     assert "6_parallel: 1 of 2 slice(s) failed; not compared" in summary
+    assert ("6_parallel: judged against the declaration: fail, exit 1, from failed slices") in (
+        summary)
+
+
+def test_main_with_an_unknown_declaration_fails_on_a_failed_slice(capsys) -> None:
+    with patch.object(mod.ps_orchestration, "ORCHESTRATION", _with_declaration(**UNKNOWN)):
+        rc, _ = _main_failing_slice("--modes", "1_bf@base,6_parallel")
+
+    assert rc == 1
     assert ("6_parallel: judged against the declaration: declaration unknown, exit 1, from "
-            "failed slices") in summary
+            "failed slices") in capsys.readouterr().err
 
 
 def test_main_judges_a_failed_slice_also_with_skip_comparisons() -> None:
@@ -1603,18 +1651,10 @@ def test_main_judges_a_failed_slice_also_with_skip_comparisons() -> None:
     assert rc == 1 and "compare" not in b.calls and "keys" not in b.calls
 
 
-def _forbidden() -> object:
-    orchestration = mod.ps_orchestration.ORCHESTRATION
-    return dataclasses.replace(orchestration, steps=tuple(
-        dataclasses.replace(step, parallel_slices=dit_orchestration.PARALLEL_FORBIDDEN)
-        if step.step == mod.STEP else step
-        for step in orchestration.steps
-    ))
-
-
 def test_main_with_a_forbidden_declaration_reads_a_difference_as_declared(caplog) -> None:
     caplog.set_level(logging.INFO)
-    with patch.object(mod.ps_orchestration, "ORCHESTRATION", _forbidden()):
+    forbidden = _with_declaration(parallel_slices=dit_orchestration.PARALLEL_FORBIDDEN)
+    with patch.object(mod.ps_orchestration, "ORCHESTRATION", forbidden):
         rc, _ = _main(*WITH_PAR, compare_rc=lambda a, b_: int(b_.endswith("_6_parallel")))
         assert rc == 0
         assert "as declared" in caplog.text
@@ -1633,8 +1673,8 @@ def test_dry_run_states_the_slices_the_judgement_and_the_warnings(caplog) -> Non
         caplog.text)
     assert "variant 6_parallel: 4 slice(s), 4 at once" in caplog.text
     assert ("compare 1_bf@base vs 6_parallel exactly on seg_id, ssvid, day, judged against "
-            "the declaration: segment_vessel_daily parallel slices unknown (untested, no "
-            "source)") in caplog.text
+            "the declaration: segment_vessel_daily parallel slices allowed (verified, Cloud "
+            "Build 4aed1654)") in caplog.text
     assert "6_parallel slice 4/4: 2025-01-13..2025-01-14" in caplog.text
     (warning,) = [r for r in caplog.records if "share monthly partitions" in r.getMessage()]
     assert warning.levelname == "WARNING"

@@ -632,7 +632,7 @@ One file per pipeline, `workflows/<pkg>/orchestration.py`, holds a `dit.orchestr
 | `status` | `verified` (the source is a Cloud Build id), `claimed` (the source says who and when), `untested` |
 | `reason` | Why, in words |
 
-Nothing writes `verified` automatically. A result reaches a declaration only through a human edit. Today every declaration is a claim or untested. The seeded table is in [`plan.md`](plan.md) § "Orchestration capabilities".
+Nothing writes `verified` automatically. A result reaches a declaration only through a human edit. Today one declaration is `verified`: pipe-segment's `segment_vessel_daily`, allowed, independent of the previous run, source Cloud Build `4aed1654` (owner decision, 2026-12-11; shown for month slices only). Every other declaration is a claim or untested. The seeded table is in [`plan.md`](plan.md) § "Orchestration capabilities".
 
 ### The judgement
 
@@ -721,7 +721,7 @@ This guide was written from the code. It was not checked by running anything. In
 Things the code itself says are unverified, and that matter when you rely on them:
 
 - Per-side adjustments have not been used in a run. The table edits are tested with synthetic interfaces only.
-- Port visits' parallel-slices mode has not been submitted; `segment_vessel_daily.py`'s ran once (2026-12-10). Every orchestration declaration is a claim or untested: no run is recorded in one yet.
+- Port visits' parallel-slices mode has not been submitted; `segment_vessel_daily.py`'s ran once (2026-12-10), and the owner recorded that run (2026-12-11): the one `verified` declaration, for month slices only. Every other orchestration declaration is a claim or untested.
 - `dataflow.jobs.cancel` and table deletion by `cancel_run` under the Cloud Build identity are tested with mocks.
 - The SIGTERM trap looks for jobs in one region only.
 

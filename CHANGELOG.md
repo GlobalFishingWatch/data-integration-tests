@@ -6,9 +6,16 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-11: `segment_vessel_daily` recorded as verified
+
+#### Changed
+- **`workflows/pipe_segment/orchestration.py`: pipe-segment's `segment_vessel_daily` step is `verified`** (owner decision, 2026-12-11): parallel slices `allowed`, independent of the previous run, source Cloud Build `4aed1654` (`SEGMENT_VESSEL_DAILY_RUN`), the 15-month run of `segment_vessel_daily.py`'s `6_parallel` below. The first verified declaration in DIT. Scope: month slices of the staging datalake; slices within one month, which delete and append in one partition at once, are untested (the plan still warns about them).
+- **What a `6_parallel` run of the workflow now reports:** identical reads "pass" (exit 0), with no hint how to record it; a difference or a failed slice reads "fail" (exit 1: a defect under concurrent loads, or a wrong declaration). The exit codes are those of before; the wording follows the declaration.
+- The orchestration tests keep their intent: the owner's claims of 2026-11-24 stay `claimed`, and an entry is `verified` only with a Cloud Build id, listed in the test.
+
 ### 2026-12-10: `6_parallel` in `pipe_segment/segment_vessel_daily.py`
 
-Owner request of 2026-12-10: test whether pipe-segment's `segment-vessel-daily` step can load slices of a window at the same time, as port visits' `6_parallel` does for its first step. At v6.1.1 and at PR #257's head each day's output reads only the input over `[D - 29, D]`, never the step's own output (read with `git show`), so the days are independent at the data level. The step's declaration stays `unknown`. Run the same day on the staging datalake's 15 months (Verified, below).
+Owner request of 2026-12-10: test whether pipe-segment's `segment-vessel-daily` step can load slices of a window at the same time, as port visits' `6_parallel` does for its first step. At v6.1.1 and at PR #257's head each day's output reads only the input over `[D - 29, D]`, never the step's own output (read with `git show`), so the days are independent at the data level. The step's declaration stayed `unknown` (recorded as `verified` on 2026-12-11, above). Run the same day on the staging datalake's 15 months (Verified, below).
 
 #### Added
 - **Mode `6_parallel`, opt-in, on both sides** (`6_parallel` on the head, `6_parallel@base` on production's v6.1.1 image): the window cut into slices (`--slices`, a `dit.slices` spec, default `month`) whose calls run at the same time, every slice into the variant's one table.

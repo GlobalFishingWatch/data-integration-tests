@@ -104,8 +104,11 @@ Parallel slices: ``6_parallel``
 At v6.1.1 and at the PR head each day's output reads only the input over
 ``[D - 29, D]``, never the step's own output (``main.py``,
 ``segment_vessel_daily.sql.j2``): days are independent at the data level, so
-slices could load at the same time. The step's declaration says ``unknown``
-(``workflows/pipe_segment/orchestration.py``); this mode tests it.
+slices could load at the same time. This mode tests it. The step's
+declaration (``workflows/pipe_segment/orchestration.py``) is ``allowed``,
+independent of the previous run, ``verified``: the owner recorded Cloud Build
+4aed1654 on 2026-12-11 (15 month slices of the staging datalake, identical to
+one call). Shown for month slices only; slices within one month are untested.
 
 * One call per slice, every slice into the variant's one table; ``6_parallel@base``
   runs production's image. ``--max-concurrent-slices`` caps how many run at
@@ -116,8 +119,10 @@ slices could load at the same time. The step's declaration says ``unknown``
   the other variants), which must run its calls in order: a selection of
   ``6_parallel`` variants alone is refused. The outcome (identical, different,
   or a slice failed) is judged against the declaration
-  (``dit.orchestration.judge``); with ``unknown`` a difference or a failure
-  exits 1. The declaration is not changed: a passing run is recorded by hand.
+  (``dit.orchestration.judge``). With ``allowed``, identical passes and a
+  difference or a failed slice fails (exit 1); with ``unknown`` the outcome is
+  the same, and the log says how to record a passing run. Nothing changes the
+  declaration automatically.
 * A failed slice is an outcome, not a crash: every slice is awaited, the
   failures are listed, the variant is not compared, and its run-cache row is
   written with status ``failed``. The mode never reads the run cache.
