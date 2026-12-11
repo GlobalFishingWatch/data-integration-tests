@@ -91,6 +91,9 @@ RUN_IDS_FILE_ENV = "DIT_RUN_LOG_RUN_IDS_FILE"
 DATAFLOW_BUDGET_ENV = "DIT_RUN_LOG_DATAFLOW_SECONDS"
 DEFAULT_DATAFLOW_BUDGET_S = 120.0
 DEFAULT_DATAFLOW_REGION = "us-central1"
+#: ``--runner`` values with which a run submits no Dataflow job (DirectRunner
+#: in a container or in-process), so no job is looked for.
+LOCAL_RUNNERS = ("docker", "DirectRunner")
 
 #: Seconds one insert call may wait on the network, and all its retries.
 WRITE_TIMEOUT_S = 10.0
@@ -621,10 +624,19 @@ def capture_parse_args(module: Any) -> None:
     or the namespace and extra argv of the cross-version wrappers), for the
     ``finished`` row. The namespace object is kept, not copied, so the row
     shows it as the workflow left it: sources and dates filled from the
-    cohort, worker caps, the run context. No-op when the log is off."""
+    cohort, worker caps, the run context. Also takes the module's
+    ``PIPELINE_NAME`` as the run's pipeline until a run context names one.
+    No-op when the log is off."""
     try:
+        session = _session
+        if session is None:
+            return
+        # The pipeline, for runs that resolve no run context (dry runs).
+        name = getattr(module, "PIPELINE_NAME", None)
+        if isinstance(name, str) and not session.pipeline:
+            session.pipeline = name
         original = getattr(module, "parse_args", None)
-        if _session is None or not callable(original):
+        if not callable(original):
             return
 
         @functools.wraps(original)
@@ -785,14 +797,20 @@ def finish(*, result: Any = None, error: BaseException | None = None) -> None:
         status = run_status(exit_code, error, stop_reason)
         run_ids = _all_run_ids(session)
         finished_at = _now()
-        _write(RUN_LOG_TABLE, [finished_row(
+        rows = [finished_row(
             session, exit_code=exit_code, status=status, error=error,
             stop_reason=stop_reason, run_ids=run_ids, finished_at=finished_at,
-        )])
+        )]
         if status == STATUS_CANCELLED:
-            reason = "skipped: cancelled (run `dit runlog enrich` later)"
-            _write(RUN_LOG_TABLE, [_dataflow_event_row(session, run_ids, None, reason)])
-        elif run_ids and getattr(session.parsed, "runner", None) != "docker":
+            # One write only: the grace period after SIGTERM is short, and
+            # cancelling the jobs (the handler, already done) comes first.
+            if run_ids:
+                reason = "skipped: cancelled (run `dit runlog enrich` later)"
+                rows.append(_dataflow_event_row(session, run_ids, None, reason))
+            _write(RUN_LOG_TABLE, rows)
+            return
+        _write(RUN_LOG_TABLE, rows)
+        if run_ids and getattr(session.parsed, "runner", None) not in LOCAL_RUNNERS:
             collect_and_record(session, run_ids, since=session.started_at, until=finished_at,
                                region=dataflow_region(session.parsed),
                                budget_s=dataflow_budget(), collected_by="dit run")
@@ -847,7 +865,7 @@ def dataflow_job_row(session: _Session, job: Any, *, collected_by: str) -> dict[
         "status": job.short_state or None,
         "started_at": ts(job.create_time),
         "finished_at": ts(job.end_time),
-        "duration_s": job.duration_s,
+        "duration_s": round(job.duration_s, 3) if job.duration_s is not None else None,
         "job_id": job.job_id,
         "region": job.region,
         "machine_type": job.machine_type,

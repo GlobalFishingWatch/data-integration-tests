@@ -288,7 +288,7 @@ make dit-cancel RUN_ID=<12-hex id>      # or: dit cache-cancel <id> [--region <r
 
 `dit.cache.cancel_run` does three things, in this order:
 
-1. Finds the run's Dataflow jobs by the label `dit_run_id=<id>` and cancels those not yet finished. This comes first because a run that is still going has jobs but no row yet.
+1. Finds the run's Dataflow jobs by the label `dit_run_id=<id>` and cancels those not yet finished. This comes first because a run that is still going has jobs but no row yet. **Found 2026-12-11, not fixed:** it lists the jobs with `gcloud dataflow jobs list --filter=labels.dit_run_id=<id>`, and Dataflow's list call returns no labels (checked against the API with every `view`), so the filter matches nothing: checked with gcloud 594.0.1 on a run whose jobs carry the label. Until that is fixed, this step cancels no job. The run log finds a run's jobs another way ([`run-log.md`](run-log.md) § "Dataflow jobs"); the same helper could serve here.
 2. Deletes the tables recorded on the run's rows. Only values of the form `project.dataset.table` are deleted. Anything else is skipped with a warning.
 3. Marks the rows `cancelled`.
 
@@ -313,6 +313,18 @@ Every output table a run writes expires (owner decision 2026-12-03). `tech_great
 Before it lists the run's jobs, the handler sets the run's stop request (`dit.runstate.request_stop`, since 2026-12-10). Threads that submit jobs one after the other check it before each job (`pipe_segment/ais.py`'s variants, which also set it on their first failure), so a thread between two jobs submits none after the listing. Best effort: a thread that checked just before may still submit. The request is a plain flag, not a `threading.Event`, so the handler never blocks on a lock.
 
 Design: [`run-cache.md`](run-cache.md). Milestones: [`run-cache-impl.md`](run-cache-impl.md).
+
+### The run log
+
+Separate from `dit_runs` (owner request 2026-12-11): every `dit run` is recorded in two append-only tables in `tech_great_expectations`, `dit_run_log` (one row per event of an invocation: `started`, `run_context`, `finished`, `dataflow`) and `dit_run_units` (one row per `execution`, `comparison` and `dataflow_job`), joined by `invocation_id` (`migrations/003_run_log.sql`). `dit_runs` stays the cache and the cleanup registry, unchanged in meaning; the log joins it through `run_ids`.
+
+- **Where it is captured.** `dit run` writes `started` before the workflow loads and `finished` after it ends, however it ends, and wraps the workflow module's `parse_args` to keep the namespace it returns (so the `finished` row's `config` holds the parsed arguments as the workflow left them). `resolve_run_context` writes a `run_context` row per run id; `run_with_cache` and `outputs_expire` an `execution` row per mode, variant or binding; `compare_tables` a `comparison` row with table-check's counts from its JSON summary. No workflow file changed. At the end, the run's Dataflow jobs are read from the Dataflow API (`dit.dataflow_jobs`) and written as `dataflow_job` rows: times, worker pool, resource totals, stage timings, peak workers, errors. `dit runlog enrich <invocation_id>` collects them again later.
+- **Child processes.** The cross-version wrappers run their bindings as `python <workflow>.py`; those inherit `DIT_INVOCATION_ID` and log under the parent's invocation, and append their run ids to a file the parent reads, so its Dataflow collection finds their jobs.
+- **Never fails a run.** Streaming inserts with a 10-second timeout; after the first failed write to a table, that table is left alone for the rest of the process, with one warning. Every function catches its own errors. The Dataflow collection has a deadline (`DIT_RUN_LOG_DATAFLOW_SECONDS`, default 120); on SIGTERM it is skipped. Off outside `dit run` and with `DIT_NO_RUN_LOG`.
+- **No secrets.** The environment is an allowlist (`DIT_*`, `BUILD_ID`); values of keys that look like secrets are redacted in the environment, argv and the parsed arguments; the home directory is written as `~`.
+- **The build's id.** `cloudbuild-dit.yaml` passes `BUILD_ID` and the build's substitutions (`DIT_BUILD_*`) into the step's environment. Before 2026-12-11 it passed neither, so `dit_runs.cloud_build_id` was never filled.
+
+What each workflow records, the reasons for what is not collected, and example queries: [`run-log.md`](run-log.md).
 
 ---
 
@@ -507,7 +519,7 @@ Read from [`cloudbuild-dit.yaml`](../cloudbuild-dit.yaml). One step, in the `dit
 3. Install the pipeline with `uv`: from `git+file:///workspace@<REF>` when `REF` is set, else editable from `/workspace`. When a Beam version is given it is applied as a constraint.
 4. Run `dit run /workspace/.dit/<WORKFLOW> <ARGS>` from `/workspace`.
 
-The build runs as `automated-testing@world-fishing-827`, for at most 24 hours. Its environment carries `DIT_PIPELINE_COMMIT`, `DIT_UNREVIEWED` and `DIT_CLOUD_MODE=1`.
+The build runs as `automated-testing@world-fishing-827`, for at most 24 hours. Its environment carries `DIT_PIPELINE_COMMIT`, `DIT_UNREVIEWED` and `DIT_CLOUD_MODE=1`, and since 2026-12-11 `BUILD_ID` and the build's substitutions as `DIT_BUILD_WORKFLOW`, `DIT_BUILD_PIPELINE`, `DIT_BUILD_ARGS`, `DIT_BUILD_REF`, `DIT_BUILD_DIT_REF`, `DIT_BUILD_BEAM_VERSION` and `DIT_BUILD_DITBOX_IMAGE`, for the run log and `dit_runs.cloud_build_id` (§ 6).
 
 ### ditbox
 
@@ -723,7 +735,9 @@ Things the code itself says are unverified, and that matter when you rely on the
 - Per-side adjustments have not been used in a run. The table edits are tested with synthetic interfaces only.
 - Port visits' parallel-slices mode has not been submitted; `segment_vessel_daily.py`'s ran once (2026-12-10), and the owner recorded that run (2026-12-11): the one `verified` declaration, for month slices only. Every other orchestration declaration is a claim or untested.
 - `dataflow.jobs.cancel` and table deletion by `cancel_run` under the Cloud Build identity are tested with mocks.
+- `cancel_run`'s job discovery matches no job at all (§ 6, Cleanup), so the SIGTERM trap and `make dit-cancel` cancel no Dataflow job. Found 2026-12-11; not fixed.
 - The SIGTERM trap looks for jobs in one region only.
+- The run log (§ 6) has not run in Cloud Build: not checked are the streaming inserts as `automated-testing@`, its Dataflow read permissions, and Cloud Build's grace period after SIGTERM for the `finished` row. Its Dataflow collection was checked read-only from a laptop against one past run.
 
 Per-workflow gaps are in each pipeline's page (§ "Known limits and open items" of [`pipe_segment`](../workflows/pipe_segment/README.md), [`port_visits`](../workflows/port_visits/README.md), [`encounters`](../workflows/encounters/README.md), [`pipe_gaps`](../workflows/pipe_gaps/README.md), [`pipe_events`](../workflows/pipe_events/README.md); index: [`workflows/README.md`](../workflows/README.md)) and in [`README.md`](../README.md) § Roadmap.
 
@@ -733,7 +747,9 @@ Per-workflow gaps are in each pipeline's page (§ "Known limits and open items" 
 
 | Module | Role |
 |---|---|
-| `dit.cli` | `dit run`, `dit cache-cancel`, `dit composer-dag`; the SIGTERM trap |
+| `dit.cli` | `dit run`, `dit cache-cancel`, `dit runlog enrich`, `dit composer-dag`; the SIGTERM trap |
+| `dit.runlog` | The run log: `dit_run_log` and `dit_run_units` (start, run context, finish, units), best effort |
+| `dit.dataflow_jobs` | Reads a run's Dataflow jobs from the Dataflow API (read only): times, sizing, metrics, stages, autoscaling, errors |
 | `dit.workflow` | Shared arguments, worker cap, vCPU budget and sizing, experiment id, mode parsing, `resolve_run_context`, `run_with_cache` |
 | `dit.runners.docker`, `dit.runners.dataflow` | The two runners |
 | `dit.compare` | The shim over `table-check summary` |

@@ -448,6 +448,15 @@ def test_finish_reads_the_run_ids_of_child_processes(session, run_log, monkeypat
     assert row["run_ids"] == ["childrid"]
 
 
+@pytest.mark.parametrize("runner", ["docker", "DirectRunner"])
+def test_a_local_runner_submits_no_job_so_none_is_looked_for(session, run_log, runner):
+    runlog._remember_parsed(argparse.Namespace(runner=runner))
+    runlog.note_run_context(_ctx())
+    with patch.object(dataflow_jobs, "collect") as collect:
+        runlog.finish(result=0)
+    collect.assert_not_called()
+
+
 def test_a_zero_budget_skips_the_collection(session, run_log, monkeypatch):
     monkeypatch.setenv(runlog.DATAFLOW_BUDGET_ENV, "0")
     runlog.note_run_context(_ctx())
@@ -699,6 +708,8 @@ def test_compare_tables_returns_the_same_with_and_without_the_log(session, run_l
 WORKFLOW = """\
 import argparse
 
+PIPELINE_NAME = "demo-pipe"
+
 
 def parse_args(argv):
     p = argparse.ArgumentParser()
@@ -750,6 +761,7 @@ def test_dit_run_logs_every_run_and_keeps_its_exit_code(workflow_file, run_log, 
     assert started["argv"][:4] == ["--mode", "2_bfd", "--api-token", runlog.REDACTED]
     assert finished["status"] == status
     assert finished["exit_code"] == exit_code
+    assert finished["pipeline"] == "demo-pipe"  # the module's PIPELINE_NAME
     config = _json(finished, "config")
     assert config["mode"] == "2_bfd"
     assert config["api_token"] == runlog.REDACTED

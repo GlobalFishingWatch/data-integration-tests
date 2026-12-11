@@ -179,6 +179,8 @@ make dit-cloud PIPELINE=pipe-gaps REF=<sha> WORKFLOW=workflows/pipe_gaps/mode_eq
 
 Every run executes a pushed ref, so this works for anyone with read access to the pipeline repo. For a snapshot whose ref was deleted, the row's `pipeline_commit_parent` still names the commit the tree was based on.
 
+Since 2026-12-11 the run log holds more: argv, the parsed arguments, the Cloud Build id and substitutions, images and digests, every unit's outcome and every Dataflow job, for every workflow, not only those with a cache ([`run-log.md`](run-log.md), with queries).
+
 ### E. Cancelling a run
 
 ```bash
@@ -188,6 +190,8 @@ make dit-cancel RUN_ID=<run id>          # or: dit cache-cancel <run id> [--regi
 The run id is the 12 hex characters the workflow logs as `run_id=`. The command cancels the run's Dataflow jobs, deletes the tables recorded for it, and marks its rows `cancelled`. It covers all modes of the run and can be repeated safely. Details and limits: [`framework.md`](framework.md) § 6, Cleanup.
 
 Cancelling the Cloud Build does the same for the jobs: `dit run` traps the signal and cleans up.
+
+Found 2026-12-11, not fixed: the job discovery of both matches no job (Dataflow's list call returns no labels), so neither cancels a Dataflow job today; cancel them in the console or with `gcloud dataflow jobs cancel`. The tables are still dropped. Details: [`framework.md`](framework.md) § 6, Cleanup.
 
 ### F. Snapshotting by hand
 

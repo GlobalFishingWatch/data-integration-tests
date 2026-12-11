@@ -6,6 +6,32 @@ The project is pre-1.0. New entries land under `[Unreleased]`; when a meaningful
 
 ## [Unreleased]
 
+### 2026-12-11: a run log in BigQuery
+
+Owner request of 2026-12-11: track every DIT run in BigQuery, with its whole configuration, the most relevant execution details and its results. Design, what each workflow records and example queries: [`docs/run-log.md`](docs/run-log.md).
+
+#### Added
+- **Run log**: every `dit run` writes to two append-only tables in `world-fishing-827.tech_great_expectations` (`migrations/003_run_log.sql`, applied once by the owner):
+  - `dit_run_log`, one row per event of an invocation: `started` (argv, Cloud Build id, DIT and pipeline commits and refs, `git describe`, package versions, the `DIT_*` environment), `run_context` (each run id with its commit, images and digest), `finished` (status, exit code, duration, error and traceback, the parsed arguments as the workflow left them, comparison counts) and `dataflow` (how the job collection went);
+  - `dit_run_units`, one row per `execution` (a mode, variant or binding, with its cache outcome), `comparison` (table-check's row counts and verdict, and its whole JSON summary) and `dataflow_job` (state, times, machine type, maximum and peak workers, vCPU, memory and disk totals, shuffle, worker pool start and stop, per-stage timings, error messages).
+- No workflow file changed: `dit run` records the run and wraps the workflow module's `parse_args`; `resolve_run_context`, `run_with_cache`, `outputs_expire` and `compare_tables` record the units. A binding started by a cross-version wrapper logs under the wrapper's invocation.
+- `dit runlog enrich <invocation_id>`: collects a run's Dataflow jobs again and appends their rows (for a run cut short, cancelled or killed).
+- `DIT_NO_RUN_LOG` switches the log off; `DIT_RUN_LOG_DATAFLOW_SECONDS` (default 120, 0 to skip) bounds the Dataflow collection at the end of a run.
+- New modules `dit.runlog` and `dit.dataflow_jobs` (read-only Dataflow API calls).
+
+#### Fixed
+- **`dit_runs.cloud_build_id` was never filled** (109 rows since 2026-01-01, none with a build id, checked 2026-12-11): `run_with_cache` read the `BUILD_ID` environment variable, which `cloudbuild-dit.yaml` never set. The build step now passes `BUILD_ID` and the build's substitutions (`DIT_BUILD_WORKFLOW`, `DIT_BUILD_PIPELINE`, `DIT_BUILD_ARGS`, `DIT_BUILD_REF`, `DIT_BUILD_DIT_REF`, `DIT_BUILD_BEAM_VERSION`, `DIT_BUILD_DITBOX_IMAGE`). Additive: nothing else reads them.
+
+#### Notes
+- Recording never changes a run: not its exit code, its error, its outputs or its cache keys (no workflow file and no cache-key code changed; tests compare the cache row with the log on and off). Every write is best effort, with a timeout, and a table whose first write fails is left alone for the rest of the run.
+- **Found, not fixed:** `cancel_run` (`make dit-cancel`, the SIGTERM trap) finds a run's Dataflow jobs with `gcloud dataflow jobs list --filter=labels.dit_run_id=...`, which matches nothing: Dataflow's list call returns no labels (checked 2026-12-11). So those paths cancel no Dataflow job; they still drop the run's recorded tables.
+
+#### Verified
+- The full suite (2,770 passed, 6 skipped, 3 xfailed; 95 tests new). The DDL validated by a BigQuery dry run, nothing created; every SQL example of `docs/run-log.md` validated by dry runs against stand-ins of the new tables. The Dataflow collection, read-only from a laptop against one past run (`pipe_segment/ais.py`, 2026-12-10): 6 of 6 jobs found among 300 listed, every field filled, 5.7 s. A real workflow's `--dry-run` through `dit run` with the writer replaced by a file: `started` and `finished` rows with 43 parsed arguments.
+
+#### Not verified
+- Nothing ran in Cloud Build and no row was written to BigQuery: the inserts as `automated-testing@`, its Dataflow read permissions, and the `finished` row of a cancelled build (Cloud Build's grace period after SIGTERM) are unchecked. The smoke commands are in `docs/run-log.md` § "Checking it in Cloud Build".
+
 ### 2026-12-11: `segment_vessel_daily` recorded as verified
 
 #### Changed
